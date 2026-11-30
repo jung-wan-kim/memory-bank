@@ -42,9 +42,10 @@ function ownLocale() {
 import net2 from "node:net";
 import fs3 from "node:fs";
 import path4 from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync as spawnSync2 } from "node:child_process";
 
 // src/shared-identity.ts
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs2 from "node:fs";
 import path3 from "node:path";
@@ -216,7 +217,24 @@ function isAlive(pid) {
   }
 }
 var ORPHAN_LOCK_MIN_AGE_MS = 1e3;
-function startLockHolder(lockPath) {
+var RELAY_COMMAND_PATTERN = /(?:^|[/\s])(?:node|nodejs|tsx|bun|deno)(?:\s|$)|mcp-server|memory-bank|shared-server|relay/i;
+function psCommandOf(pid) {
+  const res = spawnSync("ps", ["-o", "command=", "-p", String(pid)], {
+    env: { PATH: "/bin:/usr/bin", LC_ALL: "C" },
+    encoding: "utf8",
+    timeout: 1500
+  });
+  if (res.error || res.status !== 0 || typeof res.stdout !== "string") return null;
+  const trimmed = res.stdout.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+function isRelayHolderProcess(pid, inspectCommand = psCommandOf) {
+  if (pid === process.pid) return true;
+  const cmd = inspectCommand(pid);
+  if (cmd === null || cmd.trim().length === 0) return true;
+  return RELAY_COMMAND_PATTERN.test(cmd.trim());
+}
+function startLockHolder(lockPath, inspectCommand) {
   let ageMs;
   let text;
   try {
@@ -226,7 +244,7 @@ function startLockHolder(lockPath) {
     return null;
   }
   const holder = Number(text.trim());
-  const alive = Number.isInteger(holder) && holder > 1 && isAlive(holder);
+  const alive = Number.isInteger(holder) && holder > 1 && isAlive(holder) && isRelayHolderProcess(holder, inspectCommand);
   return { alive, ageMs, orphan: !alive && ageMs > ORPHAN_LOCK_MIN_AGE_MS };
 }
 
@@ -479,7 +497,7 @@ function spawnServer(mode) {
 }
 async function endUnresponsiveServer(mode, pid) {
   if (pid === null || !Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
-  const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 });
+  const ps = spawnSync2("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 });
   const command = ps.status === 0 ? String(ps.stdout) : "";
   if (!command.includes("shared-server.js") || !command.includes(sharedServerArg(mode.identity))) return false;
   console.error(`[memory-bank relay] shared server ${pid} does not answer \u2014 ending it`);
@@ -909,4 +927,4 @@ main().catch((error) => {
   console.error("Server error:", error);
   process.exit(1);
 });
-// memory-bank-bundle-stamp v1 inputs=d46f58df49f24df406e85de2ceae8ad78c28930d6555e45611073308d5e5ea05 body=d66bb15a3861798b0f88305c1f84f01c61c02264770af292e58f4aed43086616
+// memory-bank-bundle-stamp v1 inputs=e3fec783b80c54b57fa73f6652bbf4331d98e80a4ba3c454597c494ac4b4472d body=79feaad1a77719d67a99c22fbe1e59a277747e432f67d2f11687642407934421

@@ -66,18 +66,25 @@ export declare const sharedServerArg: (identity: string) => string;
 /** Whether a process with this pid exists (one that exists but is not ours to signal counts). */
 export declare function isAlive(pid: number): boolean;
 /**
- * The start lock as it is on disk: whether the process named in it exists, how old the file is, and whether
- * it is an orphan (no holder, and not brand new). null when there is no lock file.
+ * Whether a live PID could plausibly be a relay / Node process holding our start lock.
+ * When a killed relay's PID is reused by an unrelated OS process (e.g. `/bin/sleep`, Finder), `isAlive(pid)`
+ * alone would keep waiting up to `maxAgeMs` (45s > MCP 30s handshake timeout). If `ps` fails or returns an
+ * empty string on a live PID, conservatively return `true` so a real relay's lock is never stolen by mistake.
+ */
+export declare function isRelayHolderProcess(pid: number, inspectCommand?: (pid: number) => string | null): boolean;
+/**
+ * The start lock as it is on disk: whether the process named in it exists (and is not a reused non-Node PID),
+ * how old the file is, and whether it is an orphan (no holder, and not brand new). null when there is no lock file.
  *
  * A relay takes the lock to start a server and gives it back when the server answers. One that is killed in
  * between cannot give it back — both sides read that state through here: the next relay that needs to start
  * a server (it replaces an orphan), and a server that is already serving (it removes one, since sessions that
  * find a server answering never look at the lock).
  */
-export declare function startLockHolder(lockPath: string): {
+export declare function startLockHolder(lockPath: string, inspectCommand?: (pid: number) => string | null): {
     alive: boolean;
     ageMs: number;
     orphan: boolean;
 } | null;
 /** Remove the start lock when it is an orphan. true when a file was removed. */
-export declare function removeOrphanStartLock(lockPath: string): boolean;
+export declare function removeOrphanStartLock(lockPath: string, inspectCommand?: (pid: number) => string | null): boolean;

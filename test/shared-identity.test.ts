@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,6 +8,7 @@ import {
   CHILD_ENV_MAX_VALUE_BYTES,
   childEnvFor,
   distFingerprint,
+  isRelayHolderProcess,
   removeOrphanStartLock,
   serverEnvFor,
   serverEnvKind,
@@ -227,6 +229,35 @@ describe('the start lock — a relay killed while it held it', () => {
     for (const junk of ['', 'not-a-pid', '-1', '0', '1']) {
       const file = lockAt('junk.lock', junk, 5_000);
       expect(startLockHolder(file), junk).toMatchObject({ alive: false, orphan: true });
+    }
+  });
+
+  it('TC-LOCK-001 (H-001, A-001): a lock whose PID was reused by a live non-Node process is treated as an orphan once >1s old, while ps failure stays conservative', () => {
+    const sleeper = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+    try {
+      expect(sleeper.pid).toBeDefined();
+      const pid = String(sleeper.pid!);
+
+      // Brand-new (<1s) lock with non-Node PID is still protected from premature removal (TC-NEG-001).
+      const brandNew = lockAt('reused-fresh.lock', pid, 0);
+      expect(startLockHolder(brandNew)).toMatchObject({ alive: false, orphan: false });
+      expect(removeOrphanStartLock(brandNew)).toBe(false);
+
+      // Aged (>1s) lock with live non-Node `/bin/sleep` PID is recognized as orphan and reclaimed immediately.
+      const reused = lockAt('reused-old.lock', pid, 5_000);
+      expect(startLockHolder(reused)).toMatchObject({ alive: false, orphan: true });
+      expect(removeOrphanStartLock(reused)).toBe(true);
+      expect(fs.existsSync(reused)).toBe(false);
+
+      // A-001 conservative guard: if `ps` fails or returns empty on a live PID, do NOT steal the lock.
+      const conservative = lockAt('reused-ps-failed.lock', pid, 5_000);
+      expect(startLockHolder(conservative, () => null)).toMatchObject({ alive: true, orphan: false });
+      expect(startLockHolder(conservative, () => '   ')).toMatchObject({ alive: true, orphan: false });
+      expect(removeOrphanStartLock(conservative, () => null)).toBe(false);
+      expect(isRelayHolderProcess(sleeper.pid!, () => '/opt/homebrew/bin/node /path/dist/mcp-server.js')).toBe(true);
+      expect(isRelayHolderProcess(sleeper.pid!, () => '/bin/sleep 30')).toBe(false);
+    } finally {
+      sleeper.kill('SIGKILL');
     }
   });
 });

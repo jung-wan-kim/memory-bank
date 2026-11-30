@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -228,16 +229,48 @@ export function isAlive(pid: number): boolean {
 /** A lock file whose holder is gone is nobody's once it is this old: before that its pid may not be written yet. */
 const ORPHAN_LOCK_MIN_AGE_MS = 1_000;
 
+const RELAY_COMMAND_PATTERN = /(?:^|[/\s])(?:node|nodejs|tsx|bun|deno)(?:\s|$)|mcp-server|memory-bank|shared-server|relay/i;
+
+function psCommandOf(pid: number): string | null {
+  const res = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' },
+    encoding: 'utf8',
+    timeout: 1_500,
+  });
+  if (res.error || res.status !== 0 || typeof res.stdout !== 'string') return null;
+  const trimmed = res.stdout.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
- * The start lock as it is on disk: whether the process named in it exists, how old the file is, and whether
- * it is an orphan (no holder, and not brand new). null when there is no lock file.
+ * Whether a live PID could plausibly be a relay / Node process holding our start lock.
+ * When a killed relay's PID is reused by an unrelated OS process (e.g. `/bin/sleep`, Finder), `isAlive(pid)`
+ * alone would keep waiting up to `maxAgeMs` (45s > MCP 30s handshake timeout). If `ps` fails or returns an
+ * empty string on a live PID, conservatively return `true` so a real relay's lock is never stolen by mistake.
+ */
+export function isRelayHolderProcess(
+  pid: number,
+  inspectCommand: (pid: number) => string | null = psCommandOf,
+): boolean {
+  if (pid === process.pid) return true;
+  const cmd = inspectCommand(pid);
+  if (cmd === null || cmd.trim().length === 0) return true;
+  return RELAY_COMMAND_PATTERN.test(cmd.trim());
+}
+
+/**
+ * The start lock as it is on disk: whether the process named in it exists (and is not a reused non-Node PID),
+ * how old the file is, and whether it is an orphan (no holder, and not brand new). null when there is no lock file.
  *
  * A relay takes the lock to start a server and gives it back when the server answers. One that is killed in
  * between cannot give it back — both sides read that state through here: the next relay that needs to start
  * a server (it replaces an orphan), and a server that is already serving (it removes one, since sessions that
  * find a server answering never look at the lock).
  */
-export function startLockHolder(lockPath: string): { alive: boolean; ageMs: number; orphan: boolean } | null {
+export function startLockHolder(
+  lockPath: string,
+  inspectCommand?: (pid: number) => string | null,
+): { alive: boolean; ageMs: number; orphan: boolean } | null {
   let ageMs: number;
   let text: string;
   try {
@@ -247,12 +280,18 @@ export function startLockHolder(lockPath: string): { alive: boolean; ageMs: numb
     return null;
   }
   const holder = Number(text.trim());
-  const alive = Number.isInteger(holder) && holder > 1 && isAlive(holder);
+  const alive = Number.isInteger(holder)
+    && holder > 1
+    && isAlive(holder)
+    && isRelayHolderProcess(holder, inspectCommand);
   return { alive, ageMs, orphan: !alive && ageMs > ORPHAN_LOCK_MIN_AGE_MS };
 }
 
 /** Remove the start lock when it is an orphan. true when a file was removed. */
-export function removeOrphanStartLock(lockPath: string): boolean {
-  if (startLockHolder(lockPath)?.orphan !== true) return false;
+export function removeOrphanStartLock(
+  lockPath: string,
+  inspectCommand?: (pid: number) => string | null,
+): boolean {
+  if (startLockHolder(lockPath, inspectCommand)?.orphan !== true) return false;
   try { fs.unlinkSync(lockPath); return true; } catch { return false; }
 }

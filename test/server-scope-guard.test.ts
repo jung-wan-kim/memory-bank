@@ -180,9 +180,12 @@ describe('TC-SCOPE-005 — a server does not lend a session its own process defa
   const AGENT_SDK = /['"]@anthropic-ai\/claude-agent-sdk['"]/;
   const ANTHROPIC_SDK = /['"]@anthropic-ai\/sdk['"]/;
 
-  it('it starts a process in two places: the dependency repair, and the LLM call — which is given the session environment', () => {
-    // npm install for a broken install: it needs PATH and a home, nothing of a session
-    expect(importers(closure, CHILD_PROCESS)).toEqual(['src/deps-heal.ts']);
+  it('it starts a process in three registered places: dependency repair, start-lock PID command check (fixed C env), and the LLM call (session env)', () => {
+    // npm install for a broken install + fixed-env `ps` check for PID reuse on a stale start lock
+    expect(importers(closure, CHILD_PROCESS).sort()).toEqual(['src/deps-heal.ts', 'src/shared-identity.ts']);
+    const identitySrc = fs.readFileSync(src('shared-identity.ts'), 'utf8');
+    expect(identitySrc.match(/\bspawnSync\(/g), 'one fixed-env ps probe in shared-identity').toHaveLength(1);
+    expect(identitySrc).toContain("env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' }");
     expect(importers(closure, AGENT_SDK)).toEqual(['src/llm.ts']);
     expect(importers(closure, ANTHROPIC_SDK)).toEqual(['src/llm.ts']);
     const llm = fs.readFileSync(src('llm.ts'), 'utf8');
