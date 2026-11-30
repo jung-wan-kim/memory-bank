@@ -5,7 +5,7 @@ import { parseGuarded } from './conversation-guard.js';
 import { indexExchanges } from './index-exchanges.js';
 import { initEmbeddings } from './embeddings.js';
 import { summarizeConversation } from './summarizer.js';
-import { getArchiveDir, getExcludedProjects, isExcludedProject, getProjectsDir } from './paths.js';
+import { getAgentSources, getArchiveDir, getExcludedProjects, isExcludedProject, getProjectsDir } from './paths.js';
 import { archiveFileExists, statArchiveFile } from './archive-io.js';
 /**
  * Copy source → archive unless a current copy (plain or .zst) already exists.
@@ -144,56 +144,64 @@ export async function indexConversations(limitToProject, maxConversations, concu
 }
 export async function indexSession(sessionId, concurrency = 1, noSummaries = false) {
     console.log(`Indexing session: ${sessionId}`);
-    // Find the conversation file for this session
-    const PROJECTS_DIR = getProjectsDir();
+    // Find the conversation file for this session across configured coding agent roots
+    const sources = process.env.TEST_PROJECTS_DIR
+        ? [{ name: 'claude-code', sourceDir: getProjectsDir() }]
+        : getAgentSources();
     const ARCHIVE_DIR = getArchiveDir(); // Now uses paths.ts
-    const projects = fs.readdirSync(PROJECTS_DIR);
     const excludedProjects = getExcludedProjects();
     let found = false;
-    for (const project of projects) {
-        if (isExcludedProject(project, excludedProjects))
-            continue;
-        const projectPath = path.join(PROJECTS_DIR, project);
-        if (!fs.statSync(projectPath).isDirectory())
-            continue;
-        const files = fs.readdirSync(projectPath).filter(f => f.includes(sessionId) && f.endsWith('.jsonl'));
-        if (files.length > 0) {
-            found = true;
-            const file = files[0];
-            const sourcePath = path.join(projectPath, file);
-            const db = initDatabase();
-            await initEmbeddings();
-            const projectArchive = path.join(ARCHIVE_DIR, project);
-            fs.mkdirSync(projectArchive, { recursive: true });
-            const archivePath = path.join(projectArchive, file);
-            // Archive
-            archiveIfStale(sourcePath, archivePath);
-            // Parse and summarize
-            const { exchanges, excluded } = await parseGuarded(sourcePath, project, archivePath);
-            if (excluded) {
-                console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
-            }
-            else if (exchanges.length > 0) {
-                // Generate summary (unless --no-summaries)
-                const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
-                if (!noSummaries && !archiveFileExists(summaryPath)) {
-                    // A failed summary must not cost the exchange index. No summary file
-                    // is written, so the next sync summarizes this conversation again.
-                    try {
-                        const summary = await summarizeConversation(exchanges);
-                        fs.writeFileSync(summaryPath, summary, 'utf-8');
-                        console.log(`Summary: ${summary.split(/\s+/).length} words`);
-                    }
-                    catch (error) {
-                        console.error(`Summary failed (indexing continues; next sync retries it): ${error instanceof Error ? error.message : String(error)}`);
-                    }
-                }
-                // Index (guards + already-indexed check: indexExchanges)
-                await indexExchanges(db, exchanges);
-                console.log(`✅ Indexed session ${sessionId}: ${exchanges.length} exchanges`);
-            }
-            db.close();
+    for (const agentSource of sources) {
+        if (found)
             break;
+        if (!fs.existsSync(agentSource.sourceDir))
+            continue;
+        const projects = fs.readdirSync(agentSource.sourceDir);
+        for (const project of projects) {
+            if (isExcludedProject(project, excludedProjects))
+                continue;
+            const projectPath = path.join(agentSource.sourceDir, project);
+            if (!fs.statSync(projectPath).isDirectory())
+                continue;
+            const files = fs.readdirSync(projectPath).filter(f => f.includes(sessionId) && f.endsWith('.jsonl'));
+            if (files.length > 0) {
+                found = true;
+                const file = files[0];
+                const sourcePath = path.join(projectPath, file);
+                const db = initDatabase();
+                await initEmbeddings();
+                const projectArchive = path.join(ARCHIVE_DIR, project);
+                fs.mkdirSync(projectArchive, { recursive: true });
+                const archivePath = path.join(projectArchive, file);
+                // Archive
+                archiveIfStale(sourcePath, archivePath);
+                // Parse and summarize
+                const { exchanges, excluded } = await parseGuarded(sourcePath, project, archivePath);
+                if (excluded) {
+                    console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
+                }
+                else if (exchanges.length > 0) {
+                    // Generate summary (unless --no-summaries)
+                    const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
+                    if (!noSummaries && !archiveFileExists(summaryPath)) {
+                        // A failed summary must not cost the exchange index. No summary file
+                        // is written, so the next sync summarizes this conversation again.
+                        try {
+                            const summary = await summarizeConversation(exchanges);
+                            fs.writeFileSync(summaryPath, summary, 'utf-8');
+                            console.log(`Summary: ${summary.split(/\s+/).length} words`);
+                        }
+                        catch (error) {
+                            console.error(`Summary failed (indexing continues; next sync retries it): ${error instanceof Error ? error.message : String(error)}`);
+                        }
+                    }
+                    // Index (guards + already-indexed check: indexExchanges)
+                    await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
+                    console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
+                }
+                db.close();
+                break;
+            }
         }
     }
     if (!found) {

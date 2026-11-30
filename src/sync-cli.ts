@@ -1,5 +1,5 @@
-import { syncConversations } from './sync.js';
-import { getArchiveDir } from './paths.js';
+import { syncConversations, type SyncResult } from './sync.js';
+import { getAgentSources, getArchiveDir } from './paths.js';
 import { parseLockMeta, decideTakeover } from './version-guard.js';
 import { appendSyncLog } from './sync-log.js';
 import path from 'path';
@@ -243,15 +243,30 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
-const sourceDir = path.join(os.homedir(), '.claude', 'projects');
+const agentSources = getAgentSources();
 const destDir = getArchiveDir();
 
 console.log('Syncing conversations...');
-console.log(`Source: ${sourceDir}`);
+for (const src of agentSources) {
+  console.log(`Source (${src.name}): ${src.sourceDir}`);
+}
 console.log(`Destination: ${destDir}\n`);
 
+async function syncAllSources(): Promise<SyncResult> {
+  const agg: SyncResult = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [] };
+  for (const src of agentSources) {
+    const r = await syncConversations(src.sourceDir, destDir, { codingAgent: src.name });
+    agg.copied += r.copied;
+    agg.skipped += r.skipped;
+    agg.indexed += r.indexed;
+    agg.summarized += r.summarized;
+    agg.errors.push(...r.errors);
+  }
+  return agg;
+}
+
 __syncStartedAt = Date.now();
-syncConversations(sourceDir, destDir)
+syncAllSources()
   .then(result => {
     // The hook runs this detached with stdio ignored — the log line is the only trace.
     appendSyncLog({

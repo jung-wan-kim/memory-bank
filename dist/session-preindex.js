@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseGuarded } from './conversation-guard.js';
-import { getExcludedProjects, getProjectsDir, isExcludedProject } from './paths.js';
+import { getAgentSources, getExcludedProjects, getProjectsDir, isExcludedProject } from './paths.js';
 /**
  * Index one session's transcript right before its facts are extracted.
  *
@@ -30,26 +30,30 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * non-excluded project folder holding a .jsonl whose name contains the id), or null.
  */
 export function findSessionTranscript(sessionId) {
-    const projectsDir = getProjectsDir();
-    let projects;
-    try {
-        projects = fs.readdirSync(projectsDir);
-    }
-    catch (e) {
-        if (e.code === 'ENOENT')
-            return null; // no transcripts root at all
-        throw e;
-    }
+    const roots = process.env.TEST_PROJECTS_DIR
+        ? [getProjectsDir()]
+        : getAgentSources().map((s) => s.sourceDir);
     const excluded = getExcludedProjects();
-    for (const project of projects) {
-        if (isExcludedProject(project, excluded))
-            continue;
-        const projectPath = path.join(projectsDir, project);
-        if (!fs.statSync(projectPath).isDirectory())
-            continue;
-        const file = fs.readdirSync(projectPath).find((f) => f.includes(sessionId) && f.endsWith('.jsonl'));
-        if (file)
-            return path.join(projectPath, file);
+    for (const projectsDir of roots) {
+        let projects;
+        try {
+            projects = fs.readdirSync(projectsDir);
+        }
+        catch (e) {
+            if (e.code === 'ENOENT')
+                continue;
+            throw e;
+        }
+        for (const project of projects) {
+            if (isExcludedProject(project, excluded))
+                continue;
+            const projectPath = path.join(projectsDir, project);
+            if (!fs.statSync(projectPath).isDirectory())
+                continue;
+            const file = fs.readdirSync(projectPath).find((f) => f.includes(sessionId) && f.endsWith('.jsonl'));
+            if (file)
+                return path.join(projectPath, file);
+        }
     }
     return null;
 }
