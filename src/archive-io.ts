@@ -345,7 +345,15 @@ async function* decompressedZstdChunks(resolved: string): AsyncGenerator<Buffer>
       zstd.createZstdDecompress!(),
       () => { /* the error surfaces on the iterator */ },
     );
-    for await (const chunk of decoded) yield chunk as Buffer;
+    const isCutTail = layout.cutFrameAt !== null
+      && range.start === layout.cutFrameAt
+      && layout.problem !== null
+      && layout.problem !== 'it does not start with a zstd frame';
+    try {
+      for await (const chunk of decoded) yield chunk as Buffer;
+    } catch (err) {
+      if (!isCutTail || (err as NodeJS.ErrnoException)?.syscall !== undefined) throw err;
+    }
   }
   if (layout.problem) throw incompleteZstdError(resolved, layout.problem);
 }

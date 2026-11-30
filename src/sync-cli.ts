@@ -248,7 +248,7 @@ const destDir = getArchiveDir();
 
 console.log('Syncing conversations...');
 for (const src of agentSources) {
-  console.log(`Source (${src.name}): ${src.sourceDir}`);
+  console.log(`Source: ${src.sourceDir} (${src.name})`);
 }
 console.log(`Destination: ${destDir}\n`);
 

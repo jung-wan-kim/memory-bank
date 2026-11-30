@@ -302,8 +302,18 @@ async function* decompressedZstdChunks(resolved) {
         // pipeline() carries a source error (the file swapped by the external
         // compressor between resolve and open) and a decoder error to the iterator.
         const decoded = pipeline(fs.createReadStream(resolved, { start: range.start, end: range.end - 1 }), zstd.createZstdDecompress(), () => { });
-        for await (const chunk of decoded)
-            yield chunk;
+        const isCutTail = layout.cutFrameAt !== null
+            && range.start === layout.cutFrameAt
+            && layout.problem !== null
+            && layout.problem !== 'it does not start with a zstd frame';
+        try {
+            for await (const chunk of decoded)
+                yield chunk;
+        }
+        catch (err) {
+            if (!isCutTail || err?.syscall !== undefined)
+                throw err;
+        }
     }
     if (layout.problem)
         throw incompleteZstdError(resolved, layout.problem);
