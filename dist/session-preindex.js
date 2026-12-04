@@ -50,9 +50,20 @@ export function findSessionTranscript(sessionId) {
             const projectPath = path.join(projectsDir, project);
             if (!fs.statSync(projectPath).isDirectory())
                 continue;
-            const file = fs.readdirSync(projectPath).find((f) => f.includes(sessionId) && f.endsWith('.jsonl'));
+            const entries = fs.readdirSync(projectPath, { withFileTypes: true });
+            const file = entries.find((e) => e.isFile() && e.name.includes(sessionId) && e.name.endsWith('.jsonl'));
             if (file)
-                return path.join(projectPath, file);
+                return path.join(projectPath, file.name);
+            for (const e of entries) {
+                if (!e.isDirectory())
+                    continue;
+                const subDir = path.join(projectPath, e.name, 'subagents');
+                if (!fs.existsSync(subDir))
+                    continue;
+                const subFile = fs.readdirSync(subDir).find((f) => f.includes(sessionId) && f.endsWith('.jsonl'));
+                if (subFile)
+                    return path.join(subDir, subFile);
+            }
         }
     }
     return null;

@@ -281,6 +281,8 @@ async function main() {
       const pendingFact = probe('pendingFact', () => db.prepare(`
         SELECT 1 FROM facts f WHERE f.is_active = 1 AND (
           f.embedding_version != ?
+          OR f.embedding IS NULL
+          OR NOT EXISTS (SELECT 1 FROM vec_facts_rowids vf WHERE vf.id = f.id)
           OR (f.fact_kr IS NOT NULL AND f.fact_kr != ''
               AND NOT EXISTS (SELECT 1 FROM vec_facts_kr_rowids v WHERE v.id = f.id))
         ) LIMIT 1

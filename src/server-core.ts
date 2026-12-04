@@ -42,7 +42,7 @@ import { askAvatar } from './avatar-responder.js';
 import path from 'path';
 import os from 'os';
 import { resolveReadableConversation, ACCESS_DENIED_MESSAGE } from './read-guard.js';
-import { getArchiveDir } from './paths.js';
+import { getArchiveDir, getAgentSources } from './paths.js';
 import { sessionContext, sessionLlmEnv, sessionProject, type SessionContext } from './session-context.js';
 
 // Zod Schemas for Input Validation
@@ -595,6 +595,7 @@ async function handleCallTool(ctx: SessionContext, request: CallToolRequest) {
       const realFile = resolveReadTarget(params.path, [
         getArchiveDir(),
         path.join(os.homedir(), '.claude', 'projects'),
+        ...getAgentSources().map((s) => s.sourceDir),
       ], ctx.cwd);
 
       // Read and format the requested line range as a stream: the cost follows

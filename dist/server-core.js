@@ -21,7 +21,7 @@ import { askAvatar } from './avatar-responder.js';
 import path from 'path';
 import os from 'os';
 import { resolveReadableConversation, ACCESS_DENIED_MESSAGE } from './read-guard.js';
-import { getArchiveDir } from './paths.js';
+import { getArchiveDir, getAgentSources } from './paths.js';
 import { sessionContext, sessionLlmEnv, sessionProject } from './session-context.js';
 // Zod Schemas for Input Validation
 const SearchModeEnum = z.enum(['vector', 'text', 'both']);
@@ -540,6 +540,7 @@ async function handleCallTool(ctx, request) {
             const realFile = resolveReadTarget(params.path, [
                 getArchiveDir(),
                 path.join(os.homedir(), '.claude', 'projects'),
+                ...getAgentSources().map((s) => s.sourceDir),
             ], ctx.cwd);
             // Read and format the requested line range as a stream: the cost follows
             // the range, not the file (whole-file reads failed on files over 512MB),

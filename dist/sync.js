@@ -71,7 +71,22 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         const stat = fs.statSync(projectPath);
         if (!stat.isDirectory())
             continue;
-        const files = fs.readdirSync(projectPath).filter(f => f.endsWith('.jsonl'));
+        const files = [];
+        for (const entry of fs.readdirSync(projectPath, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+                files.push(entry.name);
+            }
+            else if (entry.isDirectory()) {
+                const subagentsDir = path.join(projectPath, entry.name, 'subagents');
+                if (fs.existsSync(subagentsDir) && fs.statSync(subagentsDir).isDirectory()) {
+                    for (const sub of fs.readdirSync(subagentsDir)) {
+                        if (sub.endsWith('.jsonl')) {
+                            files.push(path.join(entry.name, 'subagents', sub));
+                        }
+                    }
+                }
+            }
+        }
         for (const file of files) {
             const srcFile = path.join(projectPath, file);
             const destFile = path.join(destDir, project, file);
@@ -115,7 +130,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         try {
             for (const file of filesToIndex) {
                 try {
-                    const project = path.basename(path.dirname(file));
+                    const project = path.relative(destDir, file).split(path.sep)[0] || path.basename(path.dirname(file));
                     // One pass: parse + exclusion markers. A file that cannot be read to
                     // the end throws here — it is reported below and NOT indexed this
                     // run (an unreadable file was once indexed as "no marker found").
