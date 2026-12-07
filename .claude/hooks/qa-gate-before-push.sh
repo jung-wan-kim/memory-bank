@@ -492,10 +492,175 @@ if ls "$PROJECT_ROOT"/.claude/auto-issue/issue-*/acceptance-contract.md >/dev/nu
    || ls -d "$PROJECT_ROOT"/.claude/auto-issue/issue-*/ >/dev/null 2>&1; then
   ACC_AUTO_ISSUE=1
 fi
+# === QA SCOPE GATE (영향 범위 QA — 2026-12-08 사용자 지시: "특정부분만 수정된건데 전체 QA증거를 들이밀게 되어있어?") ===
+# qa-scenario-gen(QA 스코프 micro/feature/full)·qa-cycle(기본 --scope feature)·init-project(Feature-scope QA vs
+# full-regression) 는 기능 작업의 QA 를 영향 범위로, 전체 회귀는 릴리스에만 두는데 이 게이트는 계획서 전체(심각도별 TC
+# 전 건·TC-E2E 전 건·AC 전 건)를 분모로 셌다. 실측(teamclaude-cloud, 2026-12-07): 화면 한 곳 수정에 TC 166·E2E 8·AC 40 을
+# 요구해 파이프라인 단계가 증거 대신 "push 검사를 이번 한 번 예외로 둘까요?"를 거듭 물었다.
+# .qa-evidence.json 의 qa_scope 가 영향 범위를 선언하면 분모를 그 범위로 바꾼다. 선언은 이 push 의 실제 변경
+# 파일(ACC_RANGE_FILES)에 결속된다: ① 변경 파일마다 그 파일을 검증한 계획서 TC(시험·문서·하네스 파일만 none+이유 허용)
+# ② 범위 TC 는 계획서에 있는 id ③ 범위 TC 전 건 PASS + 증거 ④ UI 변경이면 계획서의 E2E 저니 중 1건 이상.
+# qa_scope 가 없거나 mode=full-regression 이면 종전대로 계획서 전체. 해제(=종전 전체 기준): QA_SCOPE_GATE=0
+# 검사 로직은 아래 PYSCOPE 단일 정본 — ~/.claude/scripts/qa-scope-gate-selftest.sh 가 이 블록을 뽑아 픽스처로 돌린다.
+QA_SCOPE_MODE=full; SCOPE_CRIT=0; SCOPE_HIGH=0; SCOPE_MED=0; SCOPE_E2E=0; SCOPE_ACS=""
+if [ "${QA_SCOPE_GATE:-1}" != "0" ] && [ -f "$BROWSER_EVIDENCE" ] && [ -f "$PROJECT_ROOT/docs/qa-test-plan.md" ]; then
+  SCOPE_OUT=$(QA_EVIDENCE="$BROWSER_EVIDENCE" SCOPE_PLAN="$PROJECT_ROOT/docs/qa-test-plan.md" SCOPE_FILES="$ACC_RANGE_FILES" SCOPE_UI="${ACC_UI_CHANGED:-0}" python3 - <<'PYSCOPE' 2>&1
+import json, os, re, stat, sys
+def out(s):
+    print(s); sys.exit(0)
+def _read(p, limit):
+    st = os.lstat(p)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        raise ValueError('정규 파일이 아니거나 크기 초과')
+    with open(p, encoding='utf-8', errors='replace') as f:
+        return f.read()
+try:
+    d = json.loads(_read(os.environ['QA_EVIDENCE'], 2 * 1024 * 1024))
+except Exception as e:
+    out('BLOCK:.qa-evidence.json 읽기 실패: %s' % e.__class__.__name__)
+if not isinstance(d, dict):
+    out('BLOCK:evidence 루트가 객체가 아님')
+sc = d.get('qa_scope')
+if sc is None:
+    out('FULL')
+if not isinstance(sc, dict):
+    out('BLOCK:qa_scope 가 객체가 아님')
+mode = str(sc.get('mode', '')).strip()
+if mode == 'full-regression':
+    out('FULL')
+if mode not in ('feature', 'micro'):
+    out('BLOCK:qa_scope.mode=%r — feature|micro|full-regression 만' % mode)
+try:
+    txt = _read(os.environ['SCOPE_PLAN'], 4 * 1024 * 1024)
+except Exception as e:
+    out('BLOCK:qa-test-plan.md 읽기 실패: %s' % e)
+# 계획서의 TC: 제목(#### TC-…) 또는 표 첫 칸(| TC-… |). 심각도: 제목 구획 안의 '심각도' 줄, 표는 그 행의 CRITICAL|HIGH|MEDIUM|LOW 칸.
+TCID = r'TC-[A-Za-z0-9][A-Za-z0-9_-]*'
+sev = {}
+cur = None
+for line in txt.splitlines():
+    m = re.match(r'^#{2,5}[ \t]+(%s)' % TCID, line)
+    if m:
+        cur = m.group(1).upper(); sev.setdefault(cur, None); continue
+    if re.match(r'^#{1,5}[ \t]', line):
+        cur = None; continue
+    m = re.match(r'^\|[ \t]*(%s)[ \t]*\|(.*)$' % TCID, line)
+    if m:
+        tid = m.group(1).upper()
+        lv = next((c.strip().upper() for c in m.group(2).split('|') if c.strip().upper() in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')), None)
+        if sev.get(tid) is None:
+            sev[tid] = lv
+        continue
+    if cur and sev.get(cur) is None:
+        m = re.search(r'심각도\W*(CRITICAL|HIGH|MEDIUM|LOW)', line)
+        if m:
+            sev[cur] = m.group(1)
+raw = sc.get('tcs')
+if not isinstance(raw, list):
+    out('BLOCK:qa_scope.tcs 가 배열이 아님')
+tcs = []
+for t in raw:
+    u = str(t).strip().upper()
+    if not re.fullmatch(r'TC-[A-Z0-9][A-Z0-9_-]*', u):
+        out('BLOCK:qa_scope.tcs 에 TC id 가 아닌 값: %r' % str(t)[:40])
+    if u not in tcs:
+        tcs.append(u)
+unknown = [t for t in tcs if t not in sev]
+if unknown:
+    out('BLOCK:계획서에 없는 TC %d건: %s' % (len(unknown), ','.join(unknown[:6])))
+def unq(f):
+    # git 이 따옴표로 감싼 경로("docs/\355\225\234.md")를 실제 경로로
+    f = f.strip()
+    if len(f) >= 2 and f[0] == '"' and f[-1] == '"':
+        try:
+            return f[1:-1].encode('latin1').decode('unicode_escape').encode('latin1').decode('utf-8')
+        except Exception:
+            return f[1:-1]
+    return f
+INERT = re.compile(r'\.(md|markdown|txt|rst|adoc|png|jpe?g|gif|webp|ico|pdf|mp4|mov|woff2?|ttf|eot|snap)$|^(LICENSE|NOTICE|CHANGELOG|\.gitignore|\.gitattributes)$', re.I)
+QA_ART = re.compile(r'^(\.qa-cycle-passed|\.qa-evidence\.json|\.qa-evidence/|\.qa-artifacts/|\.codex-review-)', re.I)
+NONE_OK = re.compile(r'(^|/)(tests?|__tests__|specs?|e2e|docs?|\.github|\.githooks|\.claude)/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py|dart)$|(^|/)test_[^/]*\.py$|(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|Cargo\.lock|go\.sum)$', re.I)
+changed = [unq(f) for f in os.environ.get('SCOPE_FILES', '').splitlines() if f.strip()]
+need = [f for f in changed if not INERT.search(f) and not QA_ART.match(f)]
+imp = sc.get('impact')
+if not isinstance(imp, list):
+    out('BLOCK:qa_scope.impact 가 배열이 아님 — 변경 파일마다 그 파일을 검증한 TC 를 적어야 함')
+mapped = {}
+probs = []
+for e in imp:
+    if not isinstance(e, dict):
+        probs.append('impact 항목이 객체가 아님'); continue
+    f = unq(str(e.get('file', '')))
+    if not f:
+        probs.append('impact 항목에 file 없음'); continue
+    et = e.get('tcs'); why = str(e.get('none', '') or '').strip()
+    if et:
+        if not isinstance(et, list):
+            probs.append('%s: tcs 가 배열이 아님' % f); continue
+        ids = [str(x).strip().upper() for x in et]
+        outside = [x for x in ids if x not in tcs]
+        if outside:
+            probs.append('%s: 범위(qa_scope.tcs)에 없는 TC %s' % (f, ','.join(outside[:3])))
+        mapped[f] = ids
+    elif why:
+        if not NONE_OK.search(f):
+            probs.append('%s: 제품 코드는 TC 없이(none) 둘 수 없음 — 이 파일을 검증한 TC 를 적거나 계획서에 TC 를 보강(qa-scenario-gen delta)' % f)
+        mapped[f] = []
+    else:
+        probs.append('%s: tcs 도 none(이유)도 없음' % f)
+missing = [f for f in need if f not in mapped]
+if missing:
+    probs.append('이 push 의 변경 파일 %d개가 impact 에 없음: %s' % (len(missing), ', '.join(missing[:6])))
+if probs:
+    out('BLOCK:' + '; '.join(probs[:6]))
+if [f for f in need if not NONE_OK.search(f)] and not tcs:
+    out('BLOCK:제품 코드가 바뀌었는데 범위 TC 0건')
+res = sc.get('results')
+if not isinstance(res, list):
+    out('BLOCK:qa_scope.results 가 배열이 아님 — 범위 TC 마다 {id, passed, evidence}')
+ok = set()
+for r in res:
+    if isinstance(r, dict) and r.get('passed') is True and str(r.get('evidence', '')).strip():
+        ok.add(str(r.get('id', '')).strip().upper())
+notrun = [t for t in tcs if t not in ok]
+if notrun:
+    out('BLOCK:범위 TC %d건에 PASS 증거 없음: %s' % (len(notrun), ','.join(notrun[:6])))
+e2e_plan = [t for t in sev if t.startswith('TC-E2E-')]
+e2e_scope = [t for t in tcs if t.startswith('TC-E2E-')]
+if os.environ.get('SCOPE_UI', '0') not in ('', '0') and e2e_plan and not e2e_scope:
+    out('BLOCK:UI 가 바뀌었는데 범위에 E2E 저니(TC-E2E-*)가 없음 — 계획서 E2E %d건 중 바뀐 화면을 지나는 저니를 넣어야 함' % len(e2e_plan))
+cnt = dict((k, sum(1 for t in tcs if sev.get(t) == k)) for k in ('CRITICAL', 'HIGH', 'MEDIUM'))
+acs = []
+for aid, rest in re.findall(r'(?m)^[-*][ \t]+(AC-[0-9]{1,4})[ \t]*:(.*)', txt):
+    if set(x.upper() for x in re.findall(TCID, rest)) & set(tcs) and aid.upper() not in acs:
+        acs.append(aid.upper())
+print('SCOPE|%s|%d|%d|%d|%d|%s' % (mode, cnt['CRITICAL'], cnt['HIGH'], cnt['MEDIUM'], len(e2e_scope), ','.join(acs)))
+PYSCOPE
+)
+  SCOPE_RC=$?
+  if [ "$SCOPE_RC" -ne 0 ] && ! printf '%s' "$SCOPE_OUT" | grep -q '^BLOCK:'; then
+    SCOPE_OUT="BLOCK:영향 범위 검증기 실행 실패(rc=$SCOPE_RC) — fail-closed"
+  fi
+  case "$SCOPE_OUT" in
+    BLOCK:*)
+      echo "HARD BLOCK: QA 영향 범위(qa_scope) 검증 실패 — ${SCOPE_OUT#BLOCK:}"
+      echo "  선언을 고치거나 qa_scope 를 빼고 계획서 전체 기준으로 QA 하세요. 해제(=전체 기준): QA_SCOPE_GATE=0"
+      exit 2 ;;
+    SCOPE\|*)
+      IFS='|' read -r _scope_tag QA_SCOPE_MODE SCOPE_CRIT SCOPE_HIGH SCOPE_MED SCOPE_E2E SCOPE_ACS <<SCOPEEOF
+$SCOPE_OUT
+SCOPEEOF
+      echo "  QA 영향 범위(${QA_SCOPE_MODE}): 범위 TC CRITICAL ${SCOPE_CRIT} · HIGH ${SCOPE_HIGH} · MEDIUM ${SCOPE_MED} · E2E ${SCOPE_E2E} · AC ${SCOPE_ACS:-없음} — 계획서 전체 대신 이 범위로 셉니다" ;;
+    FULL) : ;;
+    *)
+      echo "HARD BLOCK: QA 영향 범위 검증기 출력이 형식 밖 — fail-closed: $(printf '%s' "$SCOPE_OUT" | head -c 300)"
+      exit 2 ;;
+  esac
+fi
 if [ "${ACCEPTANCE_GATE:-1}" != "0" ] && { [ "${ACC_UI_CHANGED:-0}" -gt 0 ] || [ -f "$BROWSER_EVIDENCE" ] || [ "${ACC_AUTO_ISSUE:-0}" -eq 1 ]; }; then
   ACC_HEAD=$(git rev-parse HEAD 2>/dev/null)   # full 40자 — evidence head 가 short(7+)든 full 이든 접두 매칭 가능(Codex: short cur 는 full head 접두 불가 버그)
   REQUIRE_EVIDENCE=0; [ "${ACC_UI_CHANGED:-0}" -gt 0 ] && REQUIRE_EVIDENCE=1
-  ACC_FAIL=$(QA_EVIDENCE="$BROWSER_EVIDENCE" ACC_HEAD="$ACC_HEAD" REQUIRE_EVIDENCE="$REQUIRE_EVIDENCE" ACC_AUTO_ISSUE="$ACC_AUTO_ISSUE" ACC_PLAN="$PROJECT_ROOT/docs/qa-test-plan.md" ACC_ROOT="$PROJECT_ROOT" python3 - <<'PYACC' 2>&1
+  ACC_FAIL=$(QA_EVIDENCE="$BROWSER_EVIDENCE" ACC_SCOPE_MODE="$QA_SCOPE_MODE" ACC_SCOPE_ACS="$SCOPE_ACS" ACC_HEAD="$ACC_HEAD" REQUIRE_EVIDENCE="$REQUIRE_EVIDENCE" ACC_AUTO_ISSUE="$ACC_AUTO_ISSUE" ACC_PLAN="$PROJECT_ROOT/docs/qa-test-plan.md" ACC_ROOT="$PROJECT_ROOT" python3 - <<'PYACC' 2>&1
 import json, os, stat, sys, time
 
 def _open_regular(path, max_bytes=4 * 1024 * 1024, errors='strict'):
@@ -607,11 +772,15 @@ try:
             for cand in (str(a.get('id', '')).strip().upper(), str(a.get('criterion', '')).strip().upper()):
                 m2 = re.match(r'[ \t]*(AC-[0-9]{1,4})\b', cand)
                 if m2: ev_ids.add(m2.group(1))
-        missing = [x for x in plan_ids if x not in ev_ids]
+        # 영향 범위(QA SCOPE GATE): 범위 TC 에 매핑된 AC 만 — 계획서 전체 AC 는 full-regression 에서.
+        _smode = os.environ.get('ACC_SCOPE_MODE', 'full') or 'full'
+        _sacs = set(x for x in os.environ.get('ACC_SCOPE_ACS', '').split(',') if x)
+        _req = plan_ids if _smode == 'full' else [x for x in plan_ids if x in _sacs]
+        missing = [x for x in _req if x not in ev_ids]
         if unmapped:
             probs.append('plan AC %d건 TC 미매핑(각 AC 라인에 TC-... 매핑 필수): %s' % (len(unmapped), ','.join(unmapped[:5])))
         if missing:
-            probs.append('plan 수용기준(AC) %d건 acceptance_verified 미커버: %s' % (len(missing), ','.join(missing[:8])))
+            probs.append('plan 수용기준(AC) %d건 acceptance_verified 미커버%s: %s' % (len(missing), '' if _smode == 'full' else ' (영향 범위 %s 의 AC)' % _smode, ','.join(missing[:8])))
     elif _is_auto_issue and os.environ.get('ACCEPTANCE_GATE', '1') != '0':
         probs.append('auto-issue 경유인데 qa-test-plan 수용 기준 매핑(- AC-NNN:) 0건 — qa-scenario-gen 으로 계약 AC 를 plan 에 승계한 뒤 재시도')
     # 🚨 계약↔plan 동등성(acceptance_contract.py check) — 계약 파일이 있으면 ac_lines 유무와 무관하게 검사.
@@ -1250,6 +1419,8 @@ if [ -f "$QA_PLAN" ]; then
   PLAN_CRITICAL=$(grep -c "심각도.*CRITICAL" "$QA_PLAN" 2>/dev/null); [ -n "${PLAN_CRITICAL}" ] || PLAN_CRITICAL=0
   PLAN_HIGH=$(grep -c "심각도.*HIGH" "$QA_PLAN" 2>/dev/null); [ -n "${PLAN_HIGH}" ] || PLAN_HIGH=0
   PLAN_MEDIUM=$(grep -c "심각도.*MEDIUM" "$QA_PLAN" 2>/dev/null); [ -n "${PLAN_MEDIUM}" ] || PLAN_MEDIUM=0
+  # 영향 범위(QA SCOPE GATE 가 검증한 qa_scope): 분모는 계획서 전체가 아니라 범위 TC 의 심각도별 수
+  if [ "${QA_SCOPE_MODE:-full}" != "full" ]; then PLAN_CRITICAL=${SCOPE_CRIT:-0}; PLAN_HIGH=${SCOPE_HIGH:-0}; PLAN_MEDIUM=${SCOPE_MED:-0}; fi
 
   # .qa-cycle-passed에 TC 메타데이터가 있는지 확인 — HARD BLOCK (WARNING 아님)
   if ! echo "$CONTENT" | grep -q "CRITICAL:"; then
@@ -1300,6 +1471,7 @@ if [ -f "$QA_PLAN" ]; then
 
   # E2E TC 검증 (2026-07-24): qa-test-plan.md 에 TC-E2E 존재 시 'E2E: n/n' 전수 라인 필수
   PLAN_E2E=$(grep -c "^#### TC-E2E-" "$QA_PLAN" 2>/dev/null); [ -n "${PLAN_E2E}" ] || PLAN_E2E=0
+  [ "${QA_SCOPE_MODE:-full}" != "full" ] && PLAN_E2E=${SCOPE_E2E:-0}
   if [ "${PLAN_E2E:-0}" -gt 0 ]; then
     EXEC_E2E=$(echo "$CONTENT" | grep "E2E:" | grep -o "[0-9]*/[0-9]*" | head -1)
     if [ -z "$EXEC_E2E" ]; then

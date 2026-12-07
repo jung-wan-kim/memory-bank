@@ -52,7 +52,7 @@ _PROJ_TAG=""
 _PROJ_ALGO=""
 _TAG_REASON=""
 _derive_project_tag() {
-  local _top="" _d _src _src_ok _salt_f _t _salt _hash
+  local _top="" _d _src _src_ok _salt_f _t _salt _hash _cf _ck _cp
 
   _d=$(pwd -P 2>/dev/null) || _d=""
   while [ -n "$_d" ] && [ "$_d" != "/" ]; do
@@ -78,7 +78,9 @@ _derive_project_tag() {
       rm -f "$_t" 2>/dev/null
     fi
   fi
-  _salt=$(< "$_salt_f") 2>/dev/null || _salt=""   # [perf] cat 실행 없이 읽기 — 끝 줄바꿈 제거까지 동일
+  _salt=""
+  # [perf 2026-11-11] 명령 치환 $(< 파일) 대신 read — bash 3.2 는 $(<) 에서도 하위 셸을 만든다. 끝 줄바꿈 없는 파일이라 read 가 1 을 내도 값은 들어온다.
+  [ -r "$_salt_f" ] && { IFS= read -r _salt < "$_salt_f" || :; } 2>/dev/null
   case "${#_salt}:$_salt" in                # 형식 검증 — 64 hex 아니면 무효
     64:*[!0-9a-f]*) _salt="" ;;
     64:*) : ;;
@@ -89,7 +91,33 @@ _derive_project_tag() {
   #    (salt 있음) AND (sha 도구 있음). 하나라도 없으면 상수 마커를 낸다 — 무염 파생값은
   #    그 자체가 오프라인 대조 오라클이기 때문.
   _hash=""
+  # [perf 2026-11-11] 태그 해시 캐시 — 같은 (salt, 경로)의 해시는 변하지 않는데 훅 실행마다 openssl 을 띄웠다(실측 약 8ms/회,
+  #   Bash 호출 한 번에 래퍼가 14~21번 돈다). 로그 파일 옆 tag-cache-<salt 앞 8자>/<경로 이름> 에 두 줄로 둔다 — 첫 줄 16자 hex, 둘째 줄 그 값을 만든 경로:
+  #   · salt 가 바뀌면 폴더 이름이 달라져 옛 캐시는 읽히지 않는다 · 값은 읽을 때 16자 소문자 hex 인지 검사하고 아니면 버리고 다시 계산한다
+  #   · 둘째 줄이 지금 경로와 글자 그대로 같을 때만 쓴다 — 대소문자·유니코드 정규화를 무시하는 파일시스템(APFS)에서는 서로 다른 경로 문자열
+  #     ('/Users/A/p' 와 '/users/a/p' · NFC 와 NFD 한글)이 같은 캐시 파일이 되어, 먼저 쓴 쪽의 태그가 다른 표기에도 실렸다(2026-11-11 실측).
+  #     다르면 다시 계산해 덮어쓴다. 한 줄짜리 옛 캐시(경로 없음)도 같은 길로 한 번 다시 계산돼 두 줄로 바뀐다
+  #   · 임시 경로(/tmp·/var/folders — 일회용 폴더)와 줄바꿈이 든 경로는 캐시하지 않는다 · 이름이 너무 길어 쓰기에 실패하면 캐시 없이 종전대로 계산한다
+  #   · 경로→태그 대응이 이 기기 안에만 생긴다 — 폴더 700 · 파일 600 으로 써서 salt(600)처럼 소유자만 읽는다(폴더 이름에는 salt 64자 중
+  #     앞 8자가 드러난다). 로그에는 종전처럼 태그만 실린다.
+  _cf=""
   if [ -n "$_salt" ]; then
+    case "$_src/" in
+      /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) : ;;
+      *$'\n'*) : ;;
+      *)
+        _ck="${_src//%/%25}"; _ck="${_ck//\//%2F}"
+        [ "${#_ck}" -le 200 ] && _cf="${LOG_FILE%/*}/tag-cache-${_salt:0:8}/$_ck"
+        ;;
+    esac
+    if [ -n "$_cf" ] && [ -r "$_cf" ]; then
+      _cp=""
+      { { IFS= read -r _hash && IFS= read -r _cp; } < "$_cf" || :; } 2>/dev/null
+      case "${#_hash}:$_hash" in 16:*[!0-9a-f]*) _hash="" ;; 16:*) : ;; *) _hash="" ;; esac
+      [ "$_cp" = "$_src" ] || _hash=""
+    fi
+  fi
+  if [ -n "$_salt" ] && [ -z "$_hash" ]; then
     # [perf 2026-09-28] shasum 은 perl 스크립트라 기동만 수십 ms — 같은 SHA-256 을 C 바이너리 openssl 로 먼저 계산한다.
     #   절대경로 고정(PATH 비신뢰). 출력은 판마다 "hex" / "(stdin)= hex" / "SHA2-256(stdin)= hex" 라 마지막 토큰만 취하고,
     #   64자 소문자 hex 가 아니면 버리고 아래 기존 경로(shasum → sha256sum)로 간다 — 태그 값은 어느 경로든 동일.
@@ -98,6 +126,15 @@ _derive_project_tag() {
     case "${#_hash}:$_hash" in 64:*[!0-9a-f]*) _hash="" ;; 64:*) _hash="${_hash:0:16}" ;; *) _hash="" ;; esac
     [ -z "$_hash" ] && _hash=$(printf '%s\n%s' "$_salt" "$_src" | PATH=/usr/bin:/bin shasum -a 256 2>/dev/null | cut -c1-16)
     [ -z "$_hash" ] && _hash=$(printf '%s\n%s' "$_salt" "$_src" | PATH=/usr/bin:/bin sha256sum 2>/dev/null | cut -c1-16)
+    # 계산에 성공했으면 캐시에 적는다(같은 폴더의 임시 이름 → mv 로 교체. 실패는 무시 — 다음에도 계산하면 된다).
+    #   폴더 700 · 파일 600: 하위 셸 안에서만 umask 077 을 걸고, 이미 있는 폴더(종전 755)도 chmod 로 조인다 — 조이지 못하면 적지 않는다.
+    #   이 길은 캐시가 없거나 못 쓸 때만 지난다(openssl 을 띄우는 바로 그 경우) — 캐시를 읽는 평소 경로에는 프로세스가 늘지 않는다.
+    case "${#_hash}:$_hash" in
+      16:*[!0-9a-f]*) : ;;
+      16:*) if [ -n "$_cf" ]; then
+              ( umask 077; mkdir -p "${_cf%/*}" && chmod 700 "${_cf%/*}" && printf '%s\n%s\n' "$_hash" "$_src" > "$_cf.$$" && mv -f "$_cf.$$" "$_cf" ) 2>/dev/null || :
+            fi ;;
+    esac
   fi
 
   _PROJ_TAG=""; _PROJ_ALGO=""; _TAG_REASON=""
@@ -199,7 +236,31 @@ if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "${CLAUDE_PROJECT_DIR}" ]; then
 fi
 
 # Buffer stdin (hook may consume it)
+# 2026-11-11: fd 0 이 닫힌 채(<&-) 불리면 아래 명령 치환의 파이프가 비어 있는 0번을 차지해, cat 이 제 출력 파이프를 읽으며 끝나지 않았다
+#   (HEAD 판도 같다 — 8초 제한에 걸려 프로세스 그룹을 죽여야 했다). 닫혀 있으면 /dev/null 로 연다. 검사는 내장 명령의 리다이렉트 한 번이라
+#   프로세스를 띄우지 않는다 — 열려 있는 평소 경로(Claude Code 는 훅에 항상 stdin 을 준다)는 그대로다.
+#   0번을 다른 번호(9)로 복제해 본다: '<&0' 은 같은 번호라 bash 가 복제를 건너뛰어 닫혀 있어도 성공한다(3.2·5.2 실측). 9번은 이 명령에만 걸리고 되돌려진다.
+{ true 9<&0; } 2>/dev/null || exec </dev/null
 STDIN_BUF=$(cat 2>/dev/null || true)
+
+# [perf 2026-11-11] 서브에이전트 호출 표지 — 안쪽 훅이 인터프리터를 띄우기 전에 빠질 수 있게 환경변수로 알린다.
+#   최상위 키만 본다. Claude Code 는 agent_id·agent_type 을 hook_event_name 보다 앞, 값이 전부 문자열인 구간에 싣는다
+#   (2026-11-11 실측 8건의 키 순서: session_id, transcript_path, cwd, scratchpad_dir, prompt_id, permission_mode, agent_id, agent_type,
+#   effort, hook_event_name, tool_name, tool_input, tool_response, …). JSON 문자열 안의 따옴표는 \" 로 이스케이프되므로 그 구간에 맨
+#   글자로 나오는 "agent_id":" 는 키일 수밖에 없다 — tool_input·tool_response 안에 같은 이름의 키가 있어도 그쪽은 보지 않는다.
+#   hook_event_name 이 앞 4KB 안에 없으면(수동 시험 입력·형식 변경) 표지를 달지 않는다 — 안쪽 훅이 종전대로 스스로 판정한다.
+#   값이 빈 문자열이면 달지 않는다. 물려받은 값이 판정을 흐리지 않게 먼저 지운다.
+unset HOOK_RUN_AGENT_CALL
+_AG_HEAD="${STDIN_BUF:0:4096}"
+case "$_AG_HEAD" in
+  *'"hook_event_name":'*)
+    _AG_HEAD="${_AG_HEAD%%\"hook_event_name\":*}"
+    case "$_AG_HEAD" in
+      *'"agent_id":"'[!\"]*|*'"agent_type":"'[!\"]*) export HOOK_RUN_AGENT_CALL=1 ;;
+    esac
+    ;;
+esac
+unset _AG_HEAD
 
 # Execute the real hook with original stdin
 if [ -n "$STDIN_BUF" ]; then
@@ -244,13 +305,16 @@ if [ -n "$STDIN_BUF" ]; then
 fi
 
 # --- scope classification (fixed vocabulary: user|project|other) ---
-# HOOK_PATH_RAW 가 $HOME/.claude/hooks/ 하위(절대경로) 면 user, "./" 로 시작하거나
+# HOOK_PATH_RAW 가 $HOME/.claude/hooks/ 또는 $HOME/.claude/scripts/ 하위(절대경로) 면 user, "./" 로 시작하거나
 # $PWD/.claude/hooks/ 하위면 project, 그 외는 other. 순수 문자열 판정(경로 미실존이어도 안전) —
 # 관측용 분류이지 보안 경계가 아니다.
 SCOPE="other"
 if [ -n "$HOOK_PATH_RAW" ]; then
   case "$HOOK_PATH_RAW" in
-    "$HOME"/.claude/hooks/*)
+    "$HOME"/.claude/hooks/*|"$HOME"/.claude/scripts/*)
+      # 2026-11-11: user 설정이 ~/.claude/scripts/ 아래 스크립트를 훅으로 거는 것이 4종 있다(mass-deletion-guard·qa-inventory-gate·
+      #   settings-hook-target-exists-lint·auto-apply-project-permissions). 종전에는 other 로 남아 dead-hook-report 가
+      #   '등록됐는데 한 번도 안 돈 훅'으로 읽었다(그 보고는 scope=user 인 줄만 발화로 센다).
       SCOPE="user"
       ;;
     ./*|"$PWD"/.claude/hooks/*)
@@ -274,7 +338,13 @@ fi
 {
   _LOG_DIR="${LOG_FILE%/*}"
   [ -d "$_LOG_DIR" ] || mkdir -p "$_LOG_DIR" 2>/dev/null || true
-  TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # [perf 2026-11-11] bash 4.2+ 는 내장 printf 로 UTC 시각을 만든다(date 실행 약 7ms 절약). /bin/bash 3.2(프로젝트 스코프 shebang)나 내장이
+  #   빈 값을 내면 종전대로 date.
+  TS=""
+  if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 2 ]; }; then
+    TZ=UTC printf -v TS '%(%Y-%m-%dT%H:%M:%SZ)T' -1 || TS=""
+  fi
+  case "$TS" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;; *) TS=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;; esac
   _derive_project_tag
   _EXTRA=""
   [ -n "$SESSION_ID_EXTRACTED" ] && _EXTRA="${_EXTRA},\"session_id\":\"${SESSION_ID_EXTRACTED}\""
