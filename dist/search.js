@@ -7,7 +7,7 @@ import { getRelatedFacts } from './ontology-db.js';
 import { clipLine, summarizeRelated } from './related-format.js';
 import fs from 'fs';
 import readline from 'readline';
-import { readArchiveFile, createArchiveReadStream, statArchiveFile } from './archive-io.js';
+import { readArchiveFile, createArchiveReadStream, statArchiveFile, summaryPathFor } from './archive-io.js';
 // Module-level cached connection for the search read path. searchConversations
 // runs inside long-lived MCP server processes where re-running initDatabase()'s
 // full DDL/migration pass and re-opening the file on EVERY search call is pure
@@ -742,13 +742,12 @@ export async function searchConversationsDetailed(query, options = {}) {
             lineEnd: row.line_end,
             codingAgent: row.coding_agent || 'claude-code',
         };
-        // Try to load summary if available
-        const summaryPath = row.archive_path.replace('.jsonl', '-summary.txt');
+        // An unsupported archive path has no summary. Never read it as one.
         let summary;
         try {
-            summary = readArchiveFile(summaryPath).trim();
+            summary = readArchiveFile(summaryPathFor(row.archive_path)).trim();
         }
-        catch { /* absent */ }
+        catch { /* absent or unsupported */ }
         // A failed summary call that was written out as the summary is not shown as one.
         if (summary !== undefined && isErrorSummary(summary))
             summary = undefined;
@@ -1140,7 +1139,7 @@ export async function getKnowledgeContext(query, project, limit = 5) {
         const domainName = catInfo ? (catInfo.domainName ?? 'Unclassified') : 'Unclassified';
         const catName = catInfo ? catInfo.categoryName : 'Unclassified';
         // Expand via 1-hop graph traversal — a few neighbours, short (a hub fact has had 106 of them, 76K chars).
-        const related = summarizeRelated(getRelatedFacts(db, fact.id, 1));
+        const related = summarizeRelated(getRelatedFacts(db, fact.id, 1, undefined, undefined, project));
         const relatedFacts = related.shown.map((line) => ({
             fact: line.text,
             relationType: line.relationType,

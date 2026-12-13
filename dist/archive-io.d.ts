@@ -2,6 +2,25 @@ import fs from 'fs';
 import { Readable } from 'stream';
 /** Strip a trailing `.zst` so archive filenames compare in canonical form. */
 export declare function canonicalArchiveName(fileName: string): string;
+/** The directory itself can contain ".jsonl". Only replace the final suffix. */
+export declare function summaryPathFor(archivePath: string): string;
+export declare function writeSummary(dest: string, summary: string): void;
+export interface CopyComparisons {
+    previous: Set<string>;
+    verified: Set<string>;
+}
+export declare function loadComparisons(file: string): CopyComparisons;
+export declare function saveComparisons(file: string, { previous, verified }: CopyComparisons): void;
+/** An interrupted copy leaves the last archive readable. */
+export declare function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons): boolean;
+export interface ArchiveIndexWork {
+    file: string;
+    copied: boolean;
+    generations: string[];
+}
+export declare function archiveIndexPending(file: string): boolean;
+export declare function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons): ArchiveIndexWork;
+export declare function finishArchiveIndex(work: ArchiveIndexWork): void;
 /**
  * Resolve the on-disk file for an archive path, trying both the plain and
  * `.zst`-compressed variants. When both exist the NEWER one wins (an active

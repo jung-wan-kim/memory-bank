@@ -15,7 +15,7 @@ import { instructionLikeReason, recordImportedFact, syncFactRefusal } from './im
  * 51 (2026-11-11), so the bound changes no real row. It is a sanity bound, not
  * a ranking defence — a planted line can still claim a count up to it.
  */
-export const MAX_IMPORTED_CONSOLIDATED_COUNT = 100;
+export const MAX_IMPORTED_CONSOLIDATED_COUNT = 100; // configurable-ok: preserve the existing bound on imported ranking metadata
 /** The count to store for a sync-file value: an integer in 1..MAX_IMPORTED_CONSOLIDATED_COUNT. An absent value is 1. */
 function importedConsolidatedCount(value) {
     if (value === undefined || value === null)
@@ -139,6 +139,9 @@ export async function importFromSync() {
     // Check if sync files exist
     const factsPath = path.join(syncDir, 'facts.jsonl');
     if (!fs.existsSync(factsPath)) {
+        result.filesNotMatchingMeta = syncFilesNotMatchingMeta(syncDir);
+        if (result.filesNotMatchingMeta.length)
+            appendImportLog({ action: 'skipped', files_not_matching_meta: result.filesNotMatchingMeta });
         return result;
     }
     const db = initDatabase();
@@ -197,8 +200,9 @@ export async function importFromSync() {
             }
         }
         // Import facts (need to generate embeddings for new ones)
-        const newFacts = [];
-        const seenInBatch = new Set();
+        const pending = new Map();
+        const seenIds = new Map();
+        const contentKey = (f) => JSON.stringify([f.fact, f.scope_type, f.scope_project ?? '']);
         const factExists = db.prepare('SELECT 1 FROM facts WHERE id = ?');
         const activeFactWithText = db.prepare(`
       SELECT id FROM facts
@@ -207,8 +211,17 @@ export async function importFromSync() {
         for (const row of rowsOf('facts.jsonl')) {
             try {
                 const f = row;
+                if (typeof f.id !== 'string' || !f.id.trim()) {
+                    malformed('facts.jsonl');
+                    continue;
+                }
                 if (factExists.get(f.id))
                     continue;
+                if ((f.ontology_category_id != null && typeof f.ontology_category_id !== 'string')
+                    || (f.scope_project != null && typeof f.scope_project !== 'string')) {
+                    malformed('facts.jsonl');
+                    continue;
+                }
                 // The same judgment the export applies before it writes the file (import-guard.ts syncFactRefusal).
                 const refusal = syncFactRefusal(f);
                 if (refusal) {
@@ -230,13 +243,51 @@ export async function importFromSync() {
                 }
                 // Content-based dedup: re-exports from other devices assign new ids
                 // to identical facts, so id-only checks accumulate duplicates.
-                const contentKey = `${f.fact}\u0000${f.scope_type}\u0000${f.scope_project ?? ''}`;
-                if (seenInBatch.has(contentKey) || activeFactWithText.get(f.fact, f.scope_type, f.scope_project ?? '')) {
+                const key = contentKey(f);
+                const prior = seenIds.get(f.id);
+                if (prior !== undefined && prior !== key) {
+                    malformed('facts.jsonl');
+                    continue;
+                }
+                seenIds.set(f.id, key);
+                if (pending.has(key)) {
                     duplicateFactIds.add(String(f.id));
                     result.duplicateFacts++;
                     continue;
                 }
-                seenInBatch.add(contentKey);
+                pending.set(key, f);
+            }
+            catch {
+                malformed('facts.jsonl');
+            }
+        }
+        // For small inputs keep the scoped lookup. Large batches otherwise scan
+        // the same active rows once for every incoming id, including duplicates.
+        const discardDuplicate = (key) => {
+            const duplicate = pending.get(key);
+            if (!duplicate)
+                return;
+            duplicateFactIds.add(duplicate.id);
+            result.duplicateFacts++;
+            pending.delete(key);
+        };
+        if (pending.size > 32) {
+            const active = db.prepare('SELECT fact, scope_type, scope_project FROM facts WHERE is_active = 1');
+            for (const row of active.iterate()) {
+                discardDuplicate(contentKey(row));
+                if (pending.size === 0)
+                    break;
+            }
+        }
+        else {
+            for (const [key, f] of pending) {
+                if (activeFactWithText.get(f.fact, f.scope_type, f.scope_project ?? ''))
+                    discardDuplicate(key);
+            }
+        }
+        const newFacts = [];
+        for (const f of pending.values()) {
+            try {
                 // The category and the count are stored from here on, never as the file wrote them:
                 // the category is one of the five names, the count an integer within the bound.
                 const folded = normalizeCategory(f.category);

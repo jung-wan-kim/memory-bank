@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
 import { initDatabase, insertExchange } from '../src/db.js';
-import { insertFact, searchFactsFiltered, setFactTags, FACT_KNN_MAX } from '../src/fact-db.js';
+import { insertFact, searchAllFacts, searchFactsFiltered, searchSimilarFactsSameScope, setFactTags, FACT_KNN_MAX } from '../src/fact-db.js';
 import { createRelation } from '../src/ontology-db.js';
 import { summarizeRelated, clipLine, RELATED_MAX_ITEMS, RELATED_MAX_CHARS } from '../src/related-format.js';
 import { formatFactSearch, formatFactTrace, formatCrossProjectInsights, formatGraphExploration, TRACE_MAX_SOURCES } from '../src/facts-tool.js';
@@ -46,6 +47,80 @@ function fact(text: string, theta: number, over: { scope?: 'global' | 'project';
 // SQ-10 — scope, category, agent and tag conditions ran after the candidate list was cut, so facts that
 // exist came back as "no matching facts".
 describe('searchFactsFiltered: conditions apply before the cut', () => {
+  const koreanOnly = (theta: number) => insertFact(db, {
+    fact: 'A release note with only its Korean vector available.', category: 'knowledge',
+    scope_type: 'project', scope_project: PROJECT, source_exchange_ids: [],
+    embedding: null, fact_kr: '한국어 번역에서 검색할 수 있는 배포 기록입니다.', embedding_kr: vecAt(theta),
+  });
+
+  it('keeps searching for a nearer eligible fact after the other index filled the limit', () => {
+    db.transaction(() => {
+      for (let i = 0; i < 205; i++) fact(`Another project policy ${i}`, 0.1, {project: OTHER});
+    })();
+    const previous = fact('The previous model indexed this release.', 0.14);
+    db.prepare('UPDATE facts SET embedding_version = -1 WHERE id = ?').run(previous);
+    const nearest = fact('The requested project checks the release archive.', 0.2);
+    koreanOnly(0.45);
+    for (const foldSameText of [true, false]) {
+      const out = searchFactsFiltered(db, QUERY_VECTOR, { project: PROJECT, limit: 1, foldSameText });
+      expect(out.results.map(r => r.fact.id)).toEqual([nearest]);
+      expect(out.truncated).toBe(false);
+    }
+    const exact = searchSimilarFactsSameScope(db, QUERY_VECTOR, {type: 'project', project: PROJECT}, 1);
+    expect(exact.map(r => r.fact.id)).toEqual([nearest]);
+  });
+
+  it('does not page again for a tie at the cut', () => {
+    for (let i = 0; i < 60; i++) fact(`Equal distance note ${i}`, 0.1, {project: OTHER});
+    const eligible = koreanOnly(0.1);
+    const out = searchFactsFiltered(db, QUERY_VECTOR, {project: PROJECT, limit: 1});
+    expect(out.results.map(r => r.fact.id)).toEqual([eligible]);
+    expect(out.examined).toBe(51);
+    expect(out.truncated).toBe(false);
+  });
+
+  it('also rejects inactive and previous-model facts in the unscoped search', () => {
+    const stale = fact('This deployment rule has an old embedding.', 0.01);
+    const inactive = fact('An earlier pipeline definition is inactive.', 0.02);
+    const current = fact('The current project has an active release procedure.', 0.03);
+    db.prepare('UPDATE facts SET embedding_version = -1 WHERE id = ?').run(stale);
+    db.prepare('UPDATE facts SET is_active = 0 WHERE id = ?').run(inactive);
+    expect(searchAllFacts(db, QUERY_VECTOR).map(r => r.fact.id)).toEqual([current]);
+  });
+
+  it('does not let an exhausted Korean index stop a deeper English index search', () => {
+    for (let i = 0; i < 60; i++) fact(`Unrelated project deployment policy ${i}`, 0.1, {project: OTHER});
+    const mine = fact('This project verifies a release by checking the audit record.', 0.4);
+    insertFact(db, { fact: 'Search from an unrelated Korean vector in another project.',
+      category: 'knowledge', scope_type: 'project', scope_project: OTHER, source_exchange_ids: [],
+      embedding: null, fact_kr: '다른 프로젝트의 개발 규칙입니다.', embedding_kr: vecAt(1.4) });
+    const out = searchFactsFiltered(db, QUERY_VECTOR, {project: PROJECT, limit: 1, threshold: 0.85});
+    expect(out.results.map(r => r.fact.id)).toEqual([mine]);
+    expect(out.truncated).toBe(false);
+  });
+
+  it('reads ranked candidates in bounded batches without changing the result order', () => {
+    db.transaction(() => {
+      for (let i = 0; i < 1024; i++) fact(`Another project deployment instruction ${i}`, 0.1, {project: OTHER});
+    })();
+    const mine = Array.from({length: 5}, (_, i) => fact(`Project A releases step number ${i}`, 0.3 + i * 0.04));
+    let reads = 0;
+    const reader = new Database(db.name, {readonly: true, verbose: sql => {
+      if (/\bFROM facts\b/i.test(String(sql))) reads++;
+    }});
+    try {
+      sqliteVec.load(reader);
+      const out = searchFactsFiltered(reader, QUERY_VECTOR, {project: PROJECT, limit: 5, foldSameText: true});
+      expect(out.results.map(r => r.fact.id)).toEqual(mine);
+      expect(out.examined).toBe(1029);
+      expect(out.truncated).toBe(false);
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(24);
+    } finally {
+      reader.close();
+    }
+  });
+
   it('returns the in-scope facts behind 60 nearer facts of another project', () => {
     for (let i = 0; i < 60; i++) fact(`Other project note number ${i} about deploys`, 0.05 + i * 0.004, { project: OTHER });
     const mine = Array.from({ length: 10 }, (_, i) => fact(`Project A rule number ${i} about deploys`, 0.4 + i * 0.01));
@@ -92,6 +167,12 @@ describe('searchFactsFiltered: conditions apply before the cut', () => {
     expect(results).toEqual([]);
     expect(truncated).toBe(true);
     expect(examined).toBe(FACT_KNN_MAX);
+
+    // A full result list can still miss a closer fact beyond the other index's ceiling.
+    const fallback = koreanOnly(0.8);
+    const partial = searchFactsFiltered(db, QUERY_VECTOR, {project: PROJECT, limit: 1, threshold: 0.5});
+    expect(partial.results.map(r => r.fact.id)).toEqual([fallback]);
+    expect(partial.truncated).toBe(true);
   });
 });
 

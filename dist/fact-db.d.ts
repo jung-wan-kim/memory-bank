@@ -108,9 +108,8 @@ export declare function searchSimilarFacts(db: Database.Database, embedding: num
 export declare function factVectorDistance(db: Database.Database, factId: string, embedding: number[]): number | null;
 export interface SameScopeSearchOptions {
     /**
-     * Called when the search stopped at the KNN k limit with fewer than `limit`
-     * results while rows above the threshold were still unread — in-scope
-     * matches farther than the nearest `k` rows were not examined.
+     * Called when the KNN k limit leaves a possible match unexamined, even
+     * if another language index already supplied enough lower-ranked hits.
      */
     onCapReached?: (info: {
         k: number;
@@ -140,10 +139,9 @@ export interface SameScopeSearchOptions {
  *
  * Paging ends as soon as nothing further can pass: a KNN returns rows nearest
  * first, so once a table's last returned row is below `threshold` every row
- * behind it is too. k never exceeds VEC0_KNN_K_MAX — when more rows than that
- * pass the threshold and fewer than `limit` of the nearest ones are in scope,
- * the search returns what those nearest rows held (not a throw, not []) and
- * reports it through `opts.onCapReached`.
+ * behind it is too. k never exceeds VEC0_KNN_K_MAX — when that ceiling
+ * prevents establishing the top matches, return the best available rows
+ * and report it through `opts.onCapReached`.
  */
 export declare function searchSimilarFactsSameScope(db: Database.Database, embedding: number[], scope: {
     type: 'global';
@@ -255,8 +253,8 @@ export interface FilteredFactHit {
  * it; the MCP tools then filtered once more after ITS cut. A project whose facts sat behind other
  * projects' facts, or a category filter, came back with a few rows or none while matching facts existed
  * (measured: 3 returned of 14 in scope; `category=decision` → 0 with 2 in the top 50). Here the candidate
- * list grows ×4 until `limit` facts pass every condition, the indexes run out, the similarity threshold is
- * crossed, or the sqlite-vec ceiling is reached — and `truncated` says when it was the ceiling.
+ * list grows ×4 until neither index can improve the top results or the sqlite-vec ceiling is reached.
+ * `truncated` says when the ceiling prevented establishing the top results.
  * Both language indexes are searched (the best distance per fact wins), like searchSimilarFacts.
  */
 export declare function searchFactsFiltered(db: Database.Database, embedding: number[], opts: FilteredFactSearch): {

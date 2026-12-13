@@ -12,6 +12,21 @@ const INITIALIZED = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/init
 const INIT_RES = JSON.stringify({ jsonrpc: '2.0', id: 0, result: { ok: true } });
 
 describe('LineSplitter', () => {
+  it('does not interpret the tail of a discarded line as a new request', () => {
+    const s = new LineSplitter();
+    expect(s.push('x'.repeat(16 * 1024 * 1024 + 1))).toEqual([]);
+    expect(s.push(INIT)).toEqual([]);
+    expect(s.push('\n' + INITIALIZED + '\n')).toEqual([INITIALIZED]);
+  });
+
+  it('handles a fragmented large response and subsequent messages in the same chunk', () => {
+    const s = new LineSplitter();
+    const block = 'x'.repeat(8192);
+    for (let i = 0; i < 512; i++) expect(s.push(block)).toEqual([]);
+    expect(s.push('끝\n\n다음\nlast')).toEqual([block.repeat(512) + '끝', '', '다음']);
+    expect(s.push(' line\n')).toEqual(['last line']);
+  });
+
   it('reassembles lines across chunk boundaries', () => {
     const s = new LineSplitter();
     expect(s.push('{"a":')).toEqual([]);

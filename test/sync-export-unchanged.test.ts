@@ -165,6 +165,66 @@ describe('sync 내보내기 — 변화가 있을 때만 쓴다', () => {
     expect(readMeta().files).toBeDefined();
   });
 
+  it('같은 크기로 바뀐 파일은 이전 지문으로 승인하지 않고 복구한다', () => {
+    exp.exportForSync();
+    const file = path.join(syncDir, 'facts.jsonl');
+    const original = fs.readFileSync(file, 'utf8');
+    const changed = original.replace('React hooks', 'React books');
+    expect(changed).not.toEqual(original);
+    // Use a fixed mtime to make an external replacement byte- and mtime-identical.
+    const old = fs.statSync(file);
+    const replacement = file + '.replacement';
+    fs.writeFileSync(replacement, changed);
+    fs.utimesSync(replacement, old.atime, old.mtime);
+    fs.renameSync(replacement, file);
+    expect(exp.exportForSync().written).toEqual(['facts.jsonl', 'meta.json']);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(exp.exportForSync().written).toEqual([]);
+  });
+
+  it.each(['EACCES', 'EIO'])('파일 신원 조회 실패 %s를 파일 부재로 처리해 덮어쓰지 않는다', code => {
+    exp.exportForSync();
+    const original = fingerprint();
+    const file = path.join(syncDir, 'facts.jsonl');
+    const stat = fs.statSync;
+    const spy = vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: fs.StatOptions) => {
+      if (String(p) === file && opts?.bigint) throw Object.assign(new Error(code), { code });
+      return stat(p, opts);
+    }) as typeof fs.statSync);
+    try { expect(() => exp.exportForSync()).toThrow(code); } finally { spy.mockRestore(); }
+    expect(fingerprint()).toEqual(original);
+  });
+
+  it.each([
+    ['facts.jsonl', 'React hooks', 'React books', 'rename'],
+    ['ontology-domains.jsonl', 'Frontend dev', 'Backend team', 'rename'],
+    ['facts.jsonl', 'React hooks', 'React books', 'in-place'],
+  ])('공개 직후 다른 프로세스가 덮은 %s는 자기 내보내기로 인정하지 않는다 (%s → %s, %s)', (name, from, to, mode) => {
+    const file = path.join(syncDir, name);
+    const rename = fs.renameSync;
+    let replacement = '';
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+      rename(src, dst);
+      if (String(dst) !== file) return;
+      const original = fs.readFileSync(file, 'utf8');
+      replacement = original.replace(from, to);
+      expect(replacement).not.toEqual(original);
+      expect(Buffer.byteLength(replacement)).toBe(Buffer.byteLength(original));
+      if (mode === 'rename') {
+        fs.writeFileSync(file + '.incoming', replacement);
+        rename(file + '.incoming', file);
+      } else fs.writeFileSync(file, replacement);
+    });
+    let failure: unknown;
+    try { exp.exportForSync(); } catch (e) { failure = e; } finally { spy.mockRestore(); }
+    expect(fs.readFileSync(file, 'utf8')).toEqual(replacement);
+    expect(withDb(db => exp.ownExportStillInDb(db, syncDir))).toBe(false);
+    expect(failure).toBeInstanceOf(Error);
+    expect(fs.existsSync(exp.ownExportStatePath())).toBe(false);
+    expect(exp.exportForSync().written).toContain(name);
+    expect(withDb(db => exp.ownExportStillInDb(db, syncDir))).toBe(true);
+  });
+
   it('임시 파일 + rename: 쓰기 뒤 sync 폴더에 임시 파일이 남지 않고, 쓰기가 실패하면 원래 파일이 그대로다', () => {
     exp.exportForSync();
     expect(fs.readdirSync(syncDir).sort()).toEqual([...ALL].sort());
@@ -281,6 +341,15 @@ describe('sync 내보내기 — 변화가 있을 때만 쓴다', () => {
       expect(await imp.importFromSync()).toMatchObject({ newFacts: 1, newRelations: 1 });
     });
 
+    it('다른 ID를 추가해 전체 행 수가 같아도 사라진 사실을 되살린다', async () => {
+      exp.exportForSync();
+      withDb(db => db.prepare("UPDATE facts SET id = 'other', fact = 'A different decision' WHERE id = 'fact-3'").run());
+      expect(withDb(db => exp.ownExportStillInDb(db, syncDir))).toBe(false);
+      expect(await imp.importFromSync()).toMatchObject({ newFacts: 1, failedFacts: 0 });
+      expect(withDb(db => db.prepare("SELECT COUNT(*) FROM facts WHERE id IN ('other','fact-3')").pluck().get())).toBe(2);
+      expect((await imp.importFromSync()).newFacts).toBe(0);
+    });
+
     it('비활성 사실이 섞여 있어도 판정이 흔들리지 않는다 — 기준은 내보낼 때의 전체 행 수다', async () => {
       // 활성 3건만 내보내지만 표에는 비활성 1건이 더 있다. 그 비활성 행이 「잃은 활성 행」을 가리면 안 된다.
       withDb((db) => db.prepare(`INSERT INTO facts (id, fact, category, scope_type, scope_project, source_exchange_ids, created_at, updated_at, consolidated_count, is_active)
@@ -295,6 +364,14 @@ describe('sync 내보내기 — 변화가 있을 때만 쓴다', () => {
     it('건너뛴 내보내기(무변화) 뒤에도 가져오기는 여전히 바로 끝난다', async () => {
       exp.exportForSync();
       expect(exp.exportForSync().written).toEqual([]);
+      const { read } = await dataFilesReadDuringImport();
+      expect(read).toEqual([]);
+    });
+
+    it('새 행만 추가된 경우에는 이전 파일을 다시 읽지 않는다', async () => {
+      exp.exportForSync();
+      withDb(db => db.prepare(`INSERT INTO facts (id, fact, category, scope_type, created_at, updated_at)
+        VALUES ('added', 'Additional fact from the current device', 'decision', 'global', ?, ?)`).run(NOW, NOW));
       const { read } = await dataFilesReadDuringImport();
       expect(read).toEqual([]);
     });

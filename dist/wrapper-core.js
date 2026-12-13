@@ -23,19 +23,33 @@
 /** Newline-delimited JSON-RPC framing (MCP stdio transport). */
 export class LineSplitter {
     buf = '';
+    discarding = false;
     /** Feed a chunk; returns complete lines (without trailing newline). */
     push(chunk) {
-        this.buf += chunk;
+        // The previous tail contains no newline. Searching it again on every
+        // chunk repeatedly flattens and scans a growing multi-megabyte string.
         const lines = [];
-        let nl;
-        while ((nl = this.buf.indexOf('\n')) >= 0) {
-            lines.push(this.buf.slice(0, nl));
-            this.buf = this.buf.slice(nl + 1);
+        let start = 0;
+        if (this.discarding) {
+            const end = chunk.indexOf('\n');
+            if (end < 0)
+                return lines;
+            start = end + 1;
+            this.discarding = false;
         }
+        let nl;
+        while ((nl = chunk.indexOf('\n', start)) >= 0) {
+            lines.push(this.buf + chunk.slice(start, nl));
+            this.buf = '';
+            start = nl + 1;
+        }
+        this.buf += chunk.slice(start);
         // Bound pathological unterminated buffers (a JSON-RPC line should never
         // reach this size; drop rather than grow without limit).
-        if (this.buf.length > 16 * 1024 * 1024)
+        if (this.buf.length > 16 * 1024 * 1024) {
             this.buf = '';
+            this.discarding = true; // its suffix cannot be a standalone request
+        }
         return lines;
     }
 }

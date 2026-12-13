@@ -7,20 +7,7 @@ import { initEmbeddings } from './embeddings.js';
 import { summarizeConversation } from './summarizer.js';
 import { ConversationExchange } from './types.js';
 import { getAgentSources, getArchiveDir, getExcludedProjects, isExcludedProject, getProjectsDir } from './paths.js';
-import { archiveFileExists, statArchiveFile } from './archive-io.js';
-
-/**
- * Copy source → archive unless a current copy (plain or .zst) already exists.
- * A stale compressed copy must not mask a newer source file.
- */
-function archiveIfStale(sourcePath: string, archivePath: string): boolean {
-  const destStat = statArchiveFile(archivePath);
-  if (destStat && destStat.mtimeMs >= fs.statSync(sourcePath).mtimeMs) {
-    return false;
-  }
-  fs.copyFileSync(sourcePath, archivePath);
-  return true;
-}
+import { archiveFileExists, archiveIndexPending, prepareArchiveIndex, finishArchiveIndex, summaryPathFor, writeSummary, type ArchiveIndexWork } from './archive-io.js';
 
 // Set max output tokens for Claude SDK (used by summarizer)
 process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '20000';
@@ -56,138 +43,139 @@ export async function indexConversations(
 ): Promise<void> {
   console.log('Initializing database...');
   const db = initDatabase();
+  try {
+    console.log('Loading embedding model...');
+    await initEmbeddings();
 
-  console.log('Loading embedding model...');
-  await initEmbeddings();
-
-  if (noSummaries) {
-    console.log('⚠️  Running in no-summaries mode (skipping AI summaries)');
-  }
-
-  console.log('Scanning for conversation files...');
-  const PROJECTS_DIR = getProjectsDir();
-  const ARCHIVE_DIR = getArchiveDir(); // Now uses paths.ts
-  const projects = fs.readdirSync(PROJECTS_DIR);
-
-  let totalExchanges = 0;
-  let conversationsProcessed = 0;
-
-  const excludedProjects = getExcludedProjects();
-
-  for (const project of projects) {
-    // Skip excluded projects (user list + built-in LLM worker sessions)
-    if (isExcludedProject(project, excludedProjects)) {
-      console.log(`\nSkipping excluded project: ${project}`);
-      continue;
+    if (noSummaries) {
+      console.log('⚠️  Running in no-summaries mode (skipping AI summaries)');
     }
 
-    // Skip if limiting to specific project
-    if (limitToProject && project !== limitToProject) continue;
-    const projectPath = path.join(PROJECTS_DIR, project);
-    const stat = fs.statSync(projectPath);
+    console.log('Scanning for conversation files...');
+    const PROJECTS_DIR = getProjectsDir();
+    const ARCHIVE_DIR = getArchiveDir(); // Now uses paths.ts
+    const projects = fs.readdirSync(PROJECTS_DIR);
 
-    if (!stat.isDirectory()) continue;
+    let totalExchanges = 0;
+    let conversationsProcessed = 0;
 
-    const files = fs.readdirSync(projectPath).filter(f => f.endsWith('.jsonl'));
+    const excludedProjects = getExcludedProjects();
 
-    if (files.length === 0) continue;
-
-    console.log(`\nProcessing project: ${project} (${files.length} conversations)`);
-    if (concurrency > 1) console.log(`  Concurrency: ${concurrency}`);
-
-    // Create archive directory for this project
-    const projectArchive = path.join(ARCHIVE_DIR, project);
-    fs.mkdirSync(projectArchive, { recursive: true });
-
-    // Prepare all conversations first
-    type ConvToProcess = {
-      file: string;
-      sourcePath: string;
-      archivePath: string;
-      summaryPath: string;
-      exchanges: ConversationExchange[];
-    };
-
-    const toProcess: ConvToProcess[] = [];
-
-    for (const file of files) {
-      const sourcePath = path.join(projectPath, file);
-      const archivePath = path.join(projectArchive, file);
-
-      // Copy to archive (skip when a current plain or compressed copy exists)
-      if (archiveIfStale(sourcePath, archivePath)) {
-        console.log(`  Archived: ${file}`);
-      }
-
-      // Parse conversation (and judge its exclusion markers in the same pass)
-      const { exchanges, excluded } = await parseGuarded(sourcePath, project, archivePath);
-
-      if (excluded) {
-        console.log(`  Skipped ${file} (exclusion marker)`);
+    for (const project of projects) {
+      // Skip excluded projects (user list + built-in LLM worker sessions)
+      if (isExcludedProject(project, excludedProjects)) {
+        console.log(`\nSkipping excluded project: ${project}`);
         continue;
       }
 
-      if (exchanges.length === 0) {
-        console.log(`  Skipped ${file} (no exchanges)`);
-        continue;
+      // Skip if limiting to specific project
+      if (limitToProject && project !== limitToProject) continue;
+      const projectPath = path.join(PROJECTS_DIR, project);
+      const stat = fs.statSync(projectPath);
+
+      if (!stat.isDirectory()) continue;
+
+      const files = fs.readdirSync(projectPath).filter(f => f.endsWith('.jsonl'));
+
+      if (files.length === 0) continue;
+
+      console.log(`\nProcessing project: ${project} (${files.length} conversations)`);
+      if (concurrency > 1) console.log(`  Concurrency: ${concurrency}`);
+
+      // Create archive directory for this project
+      const projectArchive = path.join(ARCHIVE_DIR, project);
+
+
+      // Prepare all conversations first
+      type ConvToProcess = {
+        file: string;
+        work: ArchiveIndexWork;
+        summaryPath: string;
+        exchanges: ConversationExchange[];
+      };
+
+      const toProcess: ConvToProcess[] = [];
+
+      for (const file of files) {
+        const sourcePath = path.join(projectPath, file);
+        const archivePath = path.join(projectArchive, file);
+
+        // Copy to archive (skip when a current plain or compressed copy exists)
+        const work = prepareArchiveIndex(sourcePath, archivePath);
+        if (work.copied) {
+          console.log(`  Archived: ${file}`);
+        }
+
+        // Parse conversation (and judge its exclusion markers in the same pass)
+        const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+        if (excluded || !exchanges.length) finishArchiveIndex(work);
+        if (excluded) {
+          console.log(`  Skipped ${file} (exclusion marker)`);
+          continue;
+        }
+
+        if (exchanges.length === 0) {
+          console.log(`  Skipped ${file} (no exchanges)`);
+          continue;
+        }
+
+        toProcess.push({
+          file,
+          work,
+          summaryPath: summaryPathFor(archivePath),
+          exchanges
+        });
       }
 
-      toProcess.push({
-        file,
-        sourcePath,
-        archivePath,
-        summaryPath: archivePath.replace('.jsonl', '-summary.txt'),
-        exchanges
-      });
-    }
+      // Batch summarize conversations in parallel (unless --no-summaries)
+      if (!noSummaries) {
+        const needsSummary = toProcess.filter(c => !archiveFileExists(c.summaryPath));
 
-    // Batch summarize conversations in parallel (unless --no-summaries)
-    if (!noSummaries) {
-      const needsSummary = toProcess.filter(c => !archiveFileExists(c.summaryPath));
+        if (needsSummary.length > 0) {
+          console.log(`  Generating ${needsSummary.length} summaries (concurrency: ${concurrency})...`);
 
-      if (needsSummary.length > 0) {
-        console.log(`  Generating ${needsSummary.length} summaries (concurrency: ${concurrency})...`);
-
-        await processBatch(needsSummary, async (conv) => {
-          try {
-            const summary = await summarizeConversation(conv.exchanges);
-            fs.writeFileSync(conv.summaryPath, summary, 'utf-8');
-            const wordCount = summary.split(/\s+/).length;
-            console.log(`  ✓ ${conv.file}: ${wordCount} words`);
-            return summary;
-          } catch (error) {
-            console.log(`  ✗ ${conv.file}: ${error}`);
-            return null;
-          }
-        }, concurrency);
+          await processBatch(needsSummary, async (conv) => {
+            try {
+              const summary = await summarizeConversation(conv.exchanges);
+              writeSummary(conv.summaryPath, summary);
+              const wordCount = summary.split(/\s+/).length;
+              console.log(`  ✓ ${conv.file}: ${wordCount} words`);
+              return summary;
+            } catch (error) {
+              console.log(`  ✗ ${conv.file}: ${error}`);
+              return null;
+            }
+          }, concurrency);
+        }
+      } else {
+        console.log(`  Skipping ${toProcess.length} summaries (--no-summaries mode)`);
       }
-    } else {
-      console.log(`  Skipping ${toProcess.length} summaries (--no-summaries mode)`);
-    }
 
-    // Now process embeddings and DB inserts (fast, sequential is fine)
-    for (const conv of toProcess) {
-      // The plugin's own worker-prompt sessions are ephemeral state, not
-      // knowledge — never indexed (legacy transcripts sit under REAL project
-      // slugs, so the slug exclusion can't catch them). That guard, the
-      // machine-noise guard and the already-indexed check are in indexExchanges.
-      await indexExchanges(db, conv.exchanges);
+      // Now process embeddings and DB inserts (fast, sequential is fine)
+      for (const conv of toProcess) {
+        // The plugin's own worker-prompt sessions are ephemeral state, not
+        // knowledge — never indexed (legacy transcripts sit under REAL project
+        // slugs, so the slug exclusion can't catch them). That guard, the
+        // machine-noise guard and the already-indexed check are in indexExchanges.
+        await indexExchanges(db, conv.exchanges);
+        finishArchiveIndex(conv.work);
 
-      totalExchanges += conv.exchanges.length;
-      conversationsProcessed++;
+        totalExchanges += conv.exchanges.length;
+        conversationsProcessed++;
 
-      // Check if we hit the limit
-      if (maxConversations && conversationsProcessed >= maxConversations) {
-        console.log(`\nReached limit of ${maxConversations} conversations`);
-        db.close();
-        console.log(`✅ Indexing complete! Conversations: ${conversationsProcessed}, Exchanges: ${totalExchanges}`);
-        return;
+        // Check if we hit the limit
+        if (maxConversations && conversationsProcessed >= maxConversations) {
+          console.log(`\nReached limit of ${maxConversations} conversations`);
+          console.log(`✅ Indexing complete! Conversations: ${conversationsProcessed}, Exchanges: ${totalExchanges}`);
+          return;
+        }
       }
     }
+
+    console.log(`\n✅ Indexing complete! Conversations: ${conversationsProcessed}, Exchanges: ${totalExchanges}`);
+  } finally {
+    db.close();
   }
-
-  db.close();
-  console.log(`\n✅ Indexing complete! Conversations: ${conversationsProcessed}, Exchanges: ${totalExchanges}`);
 }
 
 export async function indexSession(sessionId: string, concurrency: number = 1, noSummaries: boolean = false): Promise<void> {
@@ -220,43 +208,46 @@ export async function indexSession(sessionId: string, concurrency: number = 1, n
         const sourcePath = path.join(projectPath, file);
 
         const db = initDatabase();
-        await initEmbeddings();
+        try {
+          await initEmbeddings();
 
-        const projectArchive = path.join(ARCHIVE_DIR, project);
-        fs.mkdirSync(projectArchive, { recursive: true });
+          const projectArchive = path.join(ARCHIVE_DIR, project);
 
-        const archivePath = path.join(projectArchive, file);
 
-        // Archive
-        archiveIfStale(sourcePath, archivePath);
+          const archivePath = path.join(projectArchive, file);
 
-        // Parse and summarize
-        const { exchanges, excluded } = await parseGuarded(sourcePath, project, archivePath);
+          // Archive
+          const work = prepareArchiveIndex(sourcePath, archivePath);
 
-        if (excluded) {
-          console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
-        } else if (exchanges.length > 0) {
-          // Generate summary (unless --no-summaries)
-          const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
-          if (!noSummaries && !archiveFileExists(summaryPath)) {
-            // A failed summary must not cost the exchange index. No summary file
-            // is written, so the next sync summarizes this conversation again.
-            try {
-              const summary = await summarizeConversation(exchanges);
-              fs.writeFileSync(summaryPath, summary, 'utf-8');
-              console.log(`Summary: ${summary.split(/\s+/).length} words`);
-            } catch (error) {
-              console.error(`Summary failed (indexing continues; next sync retries it): ${error instanceof Error ? error.message : String(error)}`);
+          // Parse and summarize
+          const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+
+          if (excluded) {
+            console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
+          } else if (exchanges.length > 0) {
+            // Generate summary (unless --no-summaries)
+            const summaryPath = summaryPathFor(archivePath);
+            if (!noSummaries && !archiveFileExists(summaryPath)) {
+              // A failed summary must not cost the exchange index. No summary file
+              // is written, so the next sync summarizes this conversation again.
+              try {
+                const summary = await summarizeConversation(exchanges);
+                writeSummary(summaryPath, summary);
+                console.log(`Summary: ${summary.split(/\s+/).length} words`);
+              } catch (error) {
+                console.error(`Summary failed (indexing continues; next sync retries it): ${error instanceof Error ? error.message : String(error)}`);
+              }
             }
+
+            // Index (guards + already-indexed check: indexExchanges)
+            await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
+
           }
-
-          // Index (guards + already-indexed check: indexExchanges)
-          await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
-
-          console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
+          finishArchiveIndex(work);
+          if (!excluded && exchanges.length) console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
+        } finally {
+          db.close();
         }
-
-        db.close();
         break;
       }
     }
@@ -273,95 +264,99 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
   if (noSummaries) console.log('⚠️  Running in no-summaries mode (skipping AI summaries)');
 
   const db = initDatabase();
-  await initEmbeddings();
+  try {
+    await initEmbeddings();
 
-  const PROJECTS_DIR = getProjectsDir();
-  const ARCHIVE_DIR = getArchiveDir(); // Now uses paths.ts
-  const projects = fs.readdirSync(PROJECTS_DIR);
-  const excludedProjects = getExcludedProjects();
+    const PROJECTS_DIR = getProjectsDir();
+    const ARCHIVE_DIR = getArchiveDir(); // Now uses paths.ts
+    const projects = fs.readdirSync(PROJECTS_DIR);
+    const excludedProjects = getExcludedProjects();
 
-  type UnprocessedConv = {
-    project: string;
-    file: string;
-    sourcePath: string;
-    archivePath: string;
-    summaryPath: string;
-    exchanges: ConversationExchange[];
-  };
+    type UnprocessedConv = {
+      project: string;
+      file: string;
+      work: ArchiveIndexWork;
+      summaryPath: string;
+      exchanges: ConversationExchange[];
+    };
 
-  const unprocessed: UnprocessedConv[] = [];
+    const unprocessed: UnprocessedConv[] = [];
 
-  // Collect all unprocessed conversations
-  for (const project of projects) {
-    if (isExcludedProject(project, excludedProjects)) continue;
+    // Collect all unprocessed conversations
+    for (const project of projects) {
+      if (isExcludedProject(project, excludedProjects)) continue;
 
-    const projectPath = path.join(PROJECTS_DIR, project);
-    if (!fs.statSync(projectPath).isDirectory()) continue;
+      const projectPath = path.join(PROJECTS_DIR, project);
+      if (!fs.statSync(projectPath).isDirectory()) continue;
 
-    const files = fs.readdirSync(projectPath).filter(f => f.endsWith('.jsonl'));
+      const files = fs.readdirSync(projectPath).filter(f => f.endsWith('.jsonl'));
 
-    for (const file of files) {
-      const sourcePath = path.join(projectPath, file);
-      const projectArchive = path.join(ARCHIVE_DIR, project);
-      const archivePath = path.join(projectArchive, file);
-      const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
+      for (const file of files) {
+        const sourcePath = path.join(projectPath, file);
+        const projectArchive = path.join(ARCHIVE_DIR, project);
+        const archivePath = path.join(projectArchive, file);
+        const summaryPath = summaryPathFor(archivePath);
 
-      // Check if already indexed in database
-      const alreadyIndexed = db.prepare('SELECT COUNT(*) as count FROM exchanges WHERE archive_path = ?')
-        .get(archivePath) as { count: number };
+        // Check if already indexed in database
+        const alreadyIndexed = db.prepare('SELECT COUNT(*) as count FROM exchanges WHERE archive_path = ?')
+          .get(archivePath) as { count: number };
 
-      if (alreadyIndexed.count > 0) continue;
+        if (alreadyIndexed.count > 0 && !archiveIndexPending(archivePath)) continue;
 
-      fs.mkdirSync(projectArchive, { recursive: true });
 
-      // Archive if needed (a current plain or compressed copy counts)
-      archiveIfStale(sourcePath, archivePath);
+        // Archive if needed (a current plain or compressed copy counts)
+        const work = prepareArchiveIndex(sourcePath, archivePath);
 
-      // Parse and check
-      const { exchanges, excluded } = await parseGuarded(sourcePath, project, archivePath);
-      if (excluded || exchanges.length === 0) continue;
-
-      unprocessed.push({ project, file, sourcePath, archivePath, summaryPath, exchanges });
-    }
-  }
-
-  if (unprocessed.length === 0) {
-    console.log('✅ All conversations are already processed!');
-    db.close();
-    return;
-  }
-
-  console.log(`Found ${unprocessed.length} unprocessed conversations`);
-
-  // Batch process summaries (unless --no-summaries)
-  if (!noSummaries) {
-    const needsSummary = unprocessed.filter(c => !archiveFileExists(c.summaryPath));
-    if (needsSummary.length > 0) {
-      console.log(`Generating ${needsSummary.length} summaries (concurrency: ${concurrency})...\n`);
-
-      await processBatch(needsSummary, async (conv) => {
-        try {
-          const summary = await summarizeConversation(conv.exchanges);
-          fs.writeFileSync(conv.summaryPath, summary, 'utf-8');
-          const wordCount = summary.split(/\s+/).length;
-          console.log(`  ✓ ${conv.project}/${conv.file}: ${wordCount} words`);
-          return summary;
-        } catch (error) {
-          console.log(`  ✗ ${conv.project}/${conv.file}: ${error}`);
-          return null;
+        // Parse and check
+        const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+        if (excluded || exchanges.length === 0) {
+          finishArchiveIndex(work);
+          continue;
         }
-      }, concurrency);
+
+        unprocessed.push({ project, file, work, summaryPath, exchanges });
+      }
     }
-  } else {
-    console.log(`Skipping summaries for ${unprocessed.length} conversations (--no-summaries mode)\n`);
-  }
 
-  // Now index embeddings
-  console.log(`\nIndexing embeddings...`);
-  for (const conv of unprocessed) {
-    await indexExchanges(db, conv.exchanges); // guards + already-indexed check
-  }
+    if (unprocessed.length === 0) {
+      console.log('✅ All conversations are already processed!');
+      return;
+    }
 
-  db.close();
-  console.log(`\n✅ Processed ${unprocessed.length} conversations`);
+    console.log(`Found ${unprocessed.length} unprocessed conversations`);
+
+    // Batch process summaries (unless --no-summaries)
+    if (!noSummaries) {
+      const needsSummary = unprocessed.filter(c => !archiveFileExists(c.summaryPath));
+      if (needsSummary.length > 0) {
+        console.log(`Generating ${needsSummary.length} summaries (concurrency: ${concurrency})...\n`);
+
+        await processBatch(needsSummary, async (conv) => {
+          try {
+            const summary = await summarizeConversation(conv.exchanges);
+            writeSummary(conv.summaryPath, summary);
+            const wordCount = summary.split(/\s+/).length;
+            console.log(`  ✓ ${conv.project}/${conv.file}: ${wordCount} words`);
+            return summary;
+          } catch (error) {
+            console.log(`  ✗ ${conv.project}/${conv.file}: ${error}`);
+            return null;
+          }
+        }, concurrency);
+      }
+    } else {
+      console.log(`Skipping summaries for ${unprocessed.length} conversations (--no-summaries mode)\n`);
+    }
+
+    // Now index embeddings
+    console.log(`\nIndexing embeddings...`);
+    for (const conv of unprocessed) {
+      await indexExchanges(db, conv.exchanges); // guards + already-indexed check
+      finishArchiveIndex(conv.work);
+    }
+
+    console.log(`\n✅ Processed ${unprocessed.length} conversations`);
+  } finally {
+    db.close();
+  }
 }

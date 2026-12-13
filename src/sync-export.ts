@@ -15,7 +15,7 @@ const SYNC_FILES = ['facts.jsonl', 'ontology-domains.jsonl', 'ontology-categorie
 type SyncFileName = (typeof SYNC_FILES)[number];
 
 /** A temp file older than this was left by a run that died mid-write; a younger one may be another run's. */
-const STALE_TMP_MS = 10 * 60 * 1000;
+const STALE_TMP_MS = 10 * 60 * 1000; // configurable-ok: preserve the existing ten-minute cleanup grace period
 
 interface SyncFileMeta {
   sha256: string;
@@ -48,13 +48,14 @@ function sameWithheld(a: WithheldFacts | undefined, b: WithheldFacts): boolean {
 
 /**
  * What this install wrote last, kept OUTSIDE sync/ so it never travels with the
- * folder: the exact meta.json text, each data file's size and mtime right after
- * the write, and the row totals of the tables behind them (ownExportStillInDb).
+ * folder: the exact meta.json text, the data files' identities and a digest
+ * of the database ids behind them (ownExportStillInDb).
  */
 interface OwnExportState {
   meta: string;
-  files: Record<string, { bytes: number; mtimeMs: number }>;
-  db_rows: Record<string, number>;
+  files: Record<string, string>;
+  db_ids: string;
+  last_rowids: Record<string, number>;
 }
 
 const DB_ROW_TABLES = ['facts', 'ontology_domains', 'ontology_categories', 'ontology_relations'] as const;
@@ -169,18 +170,31 @@ function readJsonOrNull<T>(p: string): T | null {
  * a symlink into a cloud folder is not tightened — there the file's own mode
  * is all there is.
  */
-function writeAtomic(file: string, body: string): void {
+function writeAtomic(file: string, body: string, expected?: SyncFileMeta): string {
   const tmp = `${file}.${process.pid}.tmp`;
+  let fd: number | undefined;
+  let published = false;
   try {
     // The mode below is given to a file that is created. One left under this name by a dead run
     // that had the same pid would be reused with the mode it has, so it goes first.
     try { fs.unlinkSync(tmp); } catch { /* none — the usual case */ }
-    fs.writeFileSync(tmp, body, { mode: OWNER_ONLY_FILE_MODE });
+    fd = fs.openSync(tmp, 'wx+', OWNER_ONLY_FILE_MODE);
+    fs.writeFileSync(fd, body);
     fs.renameSync(tmp, file);
+    published = true;
+    // Never certify a replacement from another exporter. Check the original
+    // open handle (including bytes modified in place) before trusting the path.
+    const identity = fileIdentity(fd);
+    if (!identity || (expected && !sameContent(fd, expected)) || fileIdentity(file) !== identity) {
+      throw new Error(`sync-export: ${path.basename(file)} changed during publication`);
+    }
+    return identity;
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* never created, or already renamed */ }
+    if (fd !== undefined && !published) {
+      try { fs.unlinkSync(tmp); } catch { /* already removed */ }
+    }
     throw e;
-  }
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 /** Temp files of runs that died mid-write (a killed SessionEnd hook) — a younger one may belong to a run in progress. */
@@ -198,10 +212,50 @@ function removeStaleTempFiles(syncDir: string): void {
   }
 }
 
-function countRows(db: Database.Database): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const table of DB_ROW_TABLES) out[table] = (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
-  return out;
+function lastRowids(db: Database.Database): Record<string, number> {
+  return Object.fromEntries(DB_ROW_TABLES.map(table =>
+    [table, db.prepare(`SELECT coalesce(max(rowid), 0) FROM ${table}`).pluck().get() as number]));
+}
+
+function idDigest(db: Database.Database, bounds: Record<string, number>): string {
+  const hash = createHash('sha256');
+  // Each query reads the covering primary-key index, not the fact text or vectors.
+  // Ignore later appends while detecting lost or replaced ids within the snapshot.
+  for (const table of DB_ROW_TABLES) {
+    const ids = db.prepare(`SELECT json_group_array(id) FROM (SELECT id FROM ${table} WHERE rowid <= ? ORDER BY id)`)
+      .pluck().get(bounds[table]) as string;
+    hash.update(ids);
+  }
+  return hash.digest('hex');
+}
+
+function fileIdentity(file: string | number): string | null {
+  try {
+    const st = typeof file === 'number' ? fs.fstatSync(file, { bigint: true }) : fs.statSync(file, { bigint: true });
+    if (!st.isFile()) throw new Error('sync-export: expected a regular data file');
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  } catch (error) {
+    if (typeof file === 'string' && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** A changed timestamp alone does not require a rewrite. Compare in bounded chunks. */
+function sameContent(file: string | number, expected: SyncFileMeta): boolean {
+  const fd = typeof file === 'number' ? file : fs.openSync(file, 'r');
+  try {
+    if (fs.fstatSync(fd).size !== expected.bytes) return false;
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(Math.min(65536, expected.bytes));
+    let bytes = 0;
+    while (bytes < expected.bytes) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, bytes);
+      if (!n) return false;
+      hash.update(buffer.subarray(0, n));
+      bytes += n;
+    }
+    return bytes === expected.bytes && hash.digest('hex') === expected.sha256;
+  } finally { if (typeof file === 'string') fs.closeSync(fd); }
 }
 
 /**
@@ -210,7 +264,7 @@ function countRows(db: Database.Database): Record<string, number> {
  *
  * A file is rewritten only when its content changed: each file's sha256 and
  * byte count are kept in meta.json, and a file whose new content hashes the same
- * — and that still exists at that size — is left alone, mtime included. The
+ * — and whose on-disk identity or contents still match — is left alone. The
  * export used to rewrite everything at every session end, straight onto the
  * final paths: 103MB per session on a DB with 30k facts (measured 2026-11-10),
  * for files that had not changed and that nothing was collecting. The
@@ -245,18 +299,29 @@ export function exportForSync(): {
   facts: number; domains: number; categories: number; relations: number; written: string[];
   withheld: number; withheldByReason: Record<string, number>;
 } {
-  const db = initDatabase();
   const syncDir = getSyncDir();
+  const db = initDatabase();
 
   try {
     removeStaleTempFiles(syncDir);
 
     // Export facts (fact_kr included so other devices can build Korean vectors)
-    const activeFacts = db.prepare(`
-      SELECT id, fact, fact_kr, category, scope_type, scope_project, source_exchange_ids,
-             created_at, updated_at, consolidated_count, ontology_category_id
-      FROM facts WHERE is_active = 1
-    `).all() as Array<Record<string, unknown>>;
+    // One read snapshot, released before judging or writing any file.
+    const { activeFacts, domains, categories, relations, dbIds, bounds } = db.transaction(() => {
+      const bounds = lastRowids(db);
+      return {
+        activeFacts: db.prepare(`
+          SELECT id, fact, fact_kr, category, scope_type, scope_project, source_exchange_ids,
+                 created_at, updated_at, consolidated_count, ontology_category_id
+          FROM facts WHERE is_active = 1
+        `).all() as Array<Record<string, unknown>>,
+        domains: db.prepare('SELECT * FROM ontology_domains').all(),
+        categories: db.prepare('SELECT * FROM ontology_categories').all(),
+        relations: db.prepare('SELECT * FROM ontology_relations').all(),
+        dbIds: idDigest(db, bounds),
+        bounds,
+      };
+    })();
     const factLines = activeFacts.map((f) => JSON.stringify(f));
 
     // Only what an import accepts goes into the file: every active fact is judged, and the
@@ -291,26 +356,30 @@ export function exportForSync(): {
       facts = fresh;
     }
 
-    const domains = db.prepare('SELECT * FROM ontology_domains').all();
-    const categories = db.prepare('SELECT * FROM ontology_categories').all();
-    const relations = db.prepare('SELECT * FROM ontology_relations').all();
-    const dbRows = countRows(db);
-
     const metaPath = path.join(syncDir, 'meta.json');
     const prevMeta = readJsonOrNull<SyncMeta>(metaPath);
-    // Unchanged: same content as the meta on disk describes, and the file is still there at that size.
+    const previous = readJsonOrNull<OwnExportState>(ownExportStatePath());
+    const knownFiles = previous && previous.meta === JSON.stringify(prevMeta, null, 2) ? previous.files : null;
+    const identities: Record<string, string> = {};
     const upToDate = (name: SyncFileName, fp: SyncFileMeta): boolean => {
+      const file = path.join(syncDir, name);
+      const identity = fileIdentity(file);
       const prev = prevMeta?.files?.[name];
-      const onDisk = statOrNull(path.join(syncDir, name));
-      return !!prev && prev.sha256 === fp.sha256 && prev.bytes === fp.bytes && !!onDisk && onDisk.size === fp.bytes;
+      if (!prev || prev.sha256 !== fp.sha256 || prev.bytes !== fp.bytes) return false;
+      if (!identity || (knownFiles?.[name] !== identity && !sameContent(file, fp))) return false;
+      identities[name] = identity;
+      return true;
     };
 
     // facts.jsonl has to be written: a remembered judgment says what the file holds, not its
     // text — the facts are judged now, and that result is the one used from here on.
     let factsBody: string | null = null;
     if (!upToDate('facts.jsonl', facts.fp)) {
-      if (fresh === null) { fresh = judgeFacts(); facts = fresh; }
-      if (!upToDate('facts.jsonl', facts.fp)) factsBody = jsonlBody(fresh.lines);
+      if (fresh === null) fresh = judgeFacts();
+      // A damaged cached output digest can disagree with an intact file.
+      const sameDigest = fresh.fp.sha256 === facts.fp.sha256 && fresh.fp.bytes === facts.fp.bytes;
+      if (sameDigest || !upToDate('facts.jsonl', fresh.fp)) factsBody = jsonlBody(fresh.lines);
+      facts = fresh;
     }
 
     const jsonl = (rows: unknown[]) => jsonlBody(rows.map((r) => JSON.stringify(r)));
@@ -327,7 +396,7 @@ export function exportForSync(): {
       if (name === 'facts.jsonl') {
         files[name] = facts.fp;
         if (factsBody === null) continue;
-        writeAtomic(file, factsBody);
+        identities[name] = writeAtomic(file, factsBody, facts.fp);
         written.push(name);
         continue;
       }
@@ -338,13 +407,15 @@ export function exportForSync(): {
       };
       files[name] = fp;
       if (upToDate(name, fp)) continue;
-      writeAtomic(file, body);
+      identities[name] = writeAtomic(file, body, fp);
       written.push(name);
     }
     const withheld = facts.withheld;
     const withheldByReason = withheld.by_reason;
 
-    const metaDescribesThis = prevMeta !== null && sameWithheld(prevMeta.withheld_facts, withheld) && SYNC_FILES.every((name) => {
+    const metaDescribesThis = prevMeta !== null && prevMeta.facts_count === facts.rows
+      && prevMeta.domains_count === domains.length && prevMeta.categories_count === categories.length
+      && prevMeta.relations_count === relations.length && sameWithheld(prevMeta.withheld_facts, withheld) && SYNC_FILES.every((name) => {
       const prev = prevMeta.files?.[name];
       return prev !== undefined && prev.sha256 === files[name].sha256 && prev.bytes === files[name].bytes;
     });
@@ -376,12 +447,15 @@ export function exportForSync(): {
 
     // Record what this install wrote — after the files, so a run that dies in
     // between leaves no record and the next import simply runs in full.
+    if (metaText === null && prevMeta?.hostname === os.hostname()
+        && (previous?.db_ids !== dbIds || SYNC_FILES.some(name => knownFiles?.[name] !== identities[name]))) {
+      metaText = JSON.stringify(prevMeta, null, 2);
+    }
     if (metaText !== null) {
-      const state: OwnExportState = { meta: metaText, files: {}, db_rows: dbRows };
-      for (const name of SYNC_FILES) {
-        const st = fs.statSync(path.join(syncDir, name));
-        state.files[name] = { bytes: st.size, mtimeMs: st.mtimeMs };
+      if (SYNC_FILES.some(name => fileIdentity(path.join(syncDir, name)) !== identities[name])) {
+        throw new Error('sync-export: data changed before recording the export');
       }
+      const state: OwnExportState = { meta: metaText, files: identities, db_ids: dbIds, last_rowids: bounds };
       // The record only lets the next import skip its read; failing to write it must not
       // turn a finished export into an error (a stale record never matches the new meta).
       try {
@@ -455,21 +529,13 @@ export function syncFilesNotMatchingMeta(syncDir: string): string[] {
  *    install recorded in ownExportStatePath(). The hostname alone is not
  *    enough: two of a user's machines can share one, and the device that never
  *    imports the other's files would stay silent about it.
- *  - every data file is still there at the size and mtime it had after the
- *    export (a tool that replaced one file but not meta.json is caught here).
- *  - no table behind the export has fewer rows than at export time. The import
- *    is also how a rebuilt or restored DB gets its facts back from this
- *    install's own files — that must keep working. Row totals (inactive facts
- *    included, so an inactive row cannot stand in for a lost active one), not
- *    the exported counts.
- *
- * Known limit: rows lost AND at least as many new ones added since the export
- * read as "nothing lost". The files' content is not re-hashed (that is the
- * read this check exists to avoid).
+ *  - every data file has its original identity, size and change timestamps.
+ *  - the sorted database ids still match. Equal row totals alone would hide
+ *    deletions followed by the same number of additions.
  */
 export function ownExportStillInDb(db: Database.Database, syncDir: string): boolean {
   const state = readJsonOrNull<OwnExportState>(ownExportStatePath());
-  if (!state || typeof state.meta !== 'string' || !state.files || !state.db_rows) return false;
+  if (!state || typeof state.meta !== 'string' || !state.files || !state.db_ids) return false;
 
   let metaText: string;
   try { metaText = fs.readFileSync(path.join(syncDir, 'meta.json'), 'utf-8'); } catch { return false; }
@@ -480,10 +546,9 @@ export function ownExportStillInDb(db: Database.Database, syncDir: string): bool
 
   for (const name of SYNC_FILES) {
     const rec = state.files[name];
-    const st = statOrNull(path.join(syncDir, name));
-    if (!rec || !st || st.size !== rec.bytes || st.mtimeMs !== rec.mtimeMs) return false;
+    if (!rec || fileIdentity(path.join(syncDir, name)) !== rec) return false;
   }
 
-  const now = countRows(db);
-  return DB_ROW_TABLES.every((table) => typeof state.db_rows[table] === 'number' && now[table] >= state.db_rows[table]);
+  if (!DB_ROW_TABLES.every(table => Number.isSafeInteger(state.last_rowids?.[table]))) return false;
+  return db.transaction(() => idDigest(db, state.last_rowids))() === state.db_ids;
 }

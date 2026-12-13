@@ -10,7 +10,7 @@ import { SearchResult, ConversationExchange, MultiConceptResult } from './types.
 import type DatabaseType from 'better-sqlite3';
 import fs from 'fs';
 import readline from 'readline';
-import { readArchiveFile, createArchiveReadStream, statArchiveFile } from './archive-io.js';
+import { readArchiveFile, createArchiveReadStream, statArchiveFile, summaryPathFor } from './archive-io.js';
 
 // Module-level cached connection for the search read path. searchConversations
 // runs inside long-lived MCP server processes where re-running initDatabase()'s
@@ -827,10 +827,9 @@ export async function searchConversationsDetailed(
       codingAgent: row.coding_agent || 'claude-code',
     };
 
-    // Try to load summary if available
-    const summaryPath = row.archive_path.replace('.jsonl', '-summary.txt');
+    // An unsupported archive path has no summary. Never read it as one.
     let summary: string | undefined;
-    try { summary = readArchiveFile(summaryPath).trim(); } catch { /* absent */ }
+    try { summary = readArchiveFile(summaryPathFor(row.archive_path)).trim(); } catch { /* absent or unsupported */ }
     // A failed summary call that was written out as the summary is not shown as one.
     if (summary !== undefined && isErrorSummary(summary)) summary = undefined;
 
@@ -1294,7 +1293,7 @@ export async function getKnowledgeContext(
     const catName = catInfo ? catInfo.categoryName : 'Unclassified';
 
     // Expand via 1-hop graph traversal — a few neighbours, short (a hub fact has had 106 of them, 76K chars).
-    const related = summarizeRelated(getRelatedFacts(db, fact.id, 1));
+    const related = summarizeRelated(getRelatedFacts(db, fact.id, 1, undefined, undefined, project));
     const relatedFacts = related.shown.map((line) => ({
       fact: line.text,
       relationType: line.relationType,

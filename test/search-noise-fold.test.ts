@@ -193,6 +193,40 @@ describe('snapshot copies of one turn are folded into one result', () => {
 // SQ-13 — 63% of the short summaries on disk are LLM error strings ("Invalid API key · Please run /login")
 // or a worker's JSON reply; the search printed them as the conversation's summary.
 describe('error-shaped summaries are not shown', () => {
+  it.each(['.jsonl', '.jsonl.zst'])('resolves the final %s suffix without rewriting the directory name', async (suffix) => {
+    const dir = path.join(tmpDir, 'records.jsonl');
+    const other = path.join(tmpDir, 'records-summary.txt');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(dir, 'session-summary.txt'), 'The correct session summary.');
+    fs.writeFileSync(path.join(other, 'session.jsonl'), 'Unrelated content from a different directory.');
+    const db = initDatabase();
+    try {
+      seedExchanges(db, [{ id: 'session', theta: 0.1, archivePath: path.join(dir, 'session' + suffix) }]);
+    } finally {
+      db.close();
+    }
+    const [result] = await searchConversations('anything', { mode: 'vector', limit: 1 });
+    expect(result.summary).toBe('The correct session summary.');
+  });
+
+  it('never reads the original file or a different extension as its own summary', async () => {
+    const db = initDatabase();
+    try {
+      for (const name of ['notes.txt', 'unknown.jsonl.bak', 'unknown.jsonl.zst.zst']) {
+        const archivePath = path.join(tmpDir, name);
+        fs.writeFileSync(archivePath, 'Raw file contents.');
+        fs.writeFileSync(archivePath.replace('.jsonl', '-summary.txt'), 'Wrong summary.');
+        seedExchanges(db, [{ id: name, theta: 0.1, archivePath }]);
+      }
+    } finally {
+      db.close();
+    }
+    const results = await searchConversations('anything', { mode: 'vector', limit: 3 });
+    expect(results).toHaveLength(3);
+    expect(results.map(result => result.summary)).toEqual([undefined, undefined, undefined]);
+  });
+
   it('isErrorSummary recognizes the stored failure shapes and leaves real summaries alone', () => {
     for (const bad of [
       'Invalid API key · Please run /login',
@@ -305,6 +339,33 @@ describe('the keyword pass says when it fell back to a full LIKE scan', () => {
 
 // ONT-07 / SQ-16 — the "Related Knowledge" section of a search printed every neighbour of each fact in full.
 describe('related knowledge section is bounded', () => {
+  it('keeps both directions of related facts in the selected project or global scope', async () => {
+    const db = initDatabase();
+    try {
+      const add = (fact: string, project: string | null, theta: number) => insertFact(db, {
+        fact, category: 'decision', scope_type: project ? 'project' : 'global', scope_project: project,
+        source_exchange_ids: [], embedding: vecAt(theta),
+      });
+      const hub = add('The release pipeline checks the build before deployment.', null, 0.1);
+      const local = add('Project A runs integration checks before each release.', '/work/a', 1.4);
+      const shared = add('All projects record a release checklist.', null, 1.4);
+      const other = add('Project B releases run on a private schedule.', '/work/b', 1.4);
+      const incoming = add('Project B publishes a separate monthly report.', '/work/b', 1.4);
+      createRelation(db, hub, 'SUPPORTS', local);
+      createRelation(db, hub, 'SUPPORTS', shared);
+      createRelation(db, hub, 'SUPPORTS', other);
+      createRelation(db, incoming, 'SUPPORTS', hub);
+    } finally {
+      db.close();
+    }
+    const scoped = await getKnowledgeContext('release', '/work/a', 1);
+    expect(scoped.facts[0].relatedFacts).toHaveLength(2);
+    expect(formatKnowledgeContext(scoped)).not.toContain('Project B');
+    expect(scoped.facts[0].relatedOmitted).toBe(0);
+    const all = await getKnowledgeContext('release', null, 1);
+    expect(all.facts[0].relatedFacts).toHaveLength(4);
+  });
+
   it('clips the fact, lists at most 5 neighbours (contradictions first) and counts the rest', async () => {
     const db = initDatabase();
     const hub = insertFact(db, { fact: 'Hub decision ' + 'h'.repeat(2000), category: 'decision', scope_type: 'global', scope_project: null, source_exchange_ids: [], embedding: vecAt(0.1) });

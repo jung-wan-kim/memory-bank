@@ -88,6 +88,8 @@ function attemptConnection(mode, session, helloMs) {
                 finish({ kind: 'not-ours' });
             else if (!reply.ok)
                 finish({ kind: 'rejected', error: reply.error });
+            else if (reply.version !== mode.version || !Number.isSafeInteger(reply.pid) || reply.pid < 1)
+                finish({ kind: 'not-ours' });
             else
                 finish({ kind: 'connected', socket, splitter, rest, serverPid: reply.pid });
         });
@@ -260,6 +262,16 @@ async function startServer(mode, t) {
         release();
     }
 }
+// A matching id also occurs on an error response. Only a successful MCP
+// initialize can release requests queued during our private handshake.
+function validReplayResult(line) {
+    const response = JSON.parse(line); // already parsed by isInitializeResponse
+    const result = response.result;
+    return response.jsonrpc === '2.0' && !('error' in response)
+        && typeof result?.protocolVersion === 'string'
+        && result.capabilities !== null && typeof result.capabilities === 'object' && !Array.isArray(result.capabilities)
+        && typeof result.serverInfo?.name === 'string' && typeof result.serverInfo?.version === 'string';
+}
 /** Run as the relay of one session until its client goes away. Never returns a server of its own. */
 export function runRelay(mode, session) {
     const t = timings(process.env);
@@ -279,6 +291,7 @@ export function runRelay(mode, session) {
     let quickDeaths = 0;
     let lastAttemptAt = 0;
     let retryTimer = null;
+    let replayTimer = null;
     /** Why there is no server, while there is none — what a call that arrives meanwhile is told. */
     let downWhy = 'no shared server is connected';
     let quietSince = 0;
@@ -322,7 +335,7 @@ export function runRelay(mode, session) {
         pending.push(...keep);
     };
     const onServerLine = (line) => {
-        if (line === '')
+        if (line === '' || !link || link.socket.destroyed)
             return;
         quietSince = Date.now();
         if (line.startsWith(CONTROL_PREFIX)) {
@@ -332,6 +345,13 @@ export function runRelay(mode, session) {
         if (phase === 'replaying') {
             // The private re-run of the handshake: the client already has this answer.
             if (state.initializeLine !== null && isInitializeResponse(line, state.initializeLine)) {
+                if (!validReplayResult(line)) {
+                    link.socket.destroy();
+                    return;
+                }
+                if (replayTimer)
+                    clearTimeout(replayTimer);
+                replayTimer = null;
                 if (state.initializedLine !== null) {
                     const initialized = state.initializedLine;
                     toServer(initialized);
@@ -350,6 +370,13 @@ export function runRelay(mode, session) {
     const onDisconnect = () => {
         if (ending)
             return;
+        if (replayTimer)
+            clearTimeout(replayTimer);
+        replayTimer = null;
+        // Queued calls were never sent. Settle them and remove them before the
+        // next connection, or a failed write could run after the caller retries.
+        if (phase === 'replaying')
+            failPending('reconnect handshake did not complete');
         link = null;
         pingSentAt = null;
         const wasUp = phase === 'up' || phase === 'replaying';
@@ -397,6 +424,10 @@ export function runRelay(mode, session) {
         if (needReplay && state.initializeLine !== null) {
             needReplay = false;
             phase = 'replaying';
+            // The normal watchdog only observes calls on an established link.
+            // A stalled replay is local to this socket, never kill other sessions.
+            replayTimer = setTimeout(() => a.socket.destroy(), t.helloMs);
+            replayTimer.unref();
             toServer(state.initializeLine);
         }
         else {

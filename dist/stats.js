@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { getDbPath } from './paths.js';
-import { archiveFileExists } from './archive-io.js';
+import { summaryPathFor } from './archive-io.js';
 export async function getIndexStats(dbPath) {
     const resolvedDbPath = dbPath || getDbPath();
     // Check if database exists
@@ -29,41 +29,37 @@ export async function getIndexStats(dbPath) {
                 projectCount: 0,
             };
         }
-        // Total conversations
-        const totalConversations = db.prepare('SELECT COUNT(DISTINCT archive_path) as count FROM exchanges').get();
-        // Check for summaries (these are files, not DB fields; may be .zst-compressed)
-        const conversationPaths = db.prepare('SELECT DISTINCT archive_path FROM exchanges').all();
+        // Collect all SQL results from one snapshot and release it before any file I/O.
+        const snapshot = db.transaction(() => {
+            const conversations = db.prepare('SELECT DISTINCT archive_path FROM exchanges').all();
+            const totals = db.prepare(`
+        SELECT COUNT(*) AS exchanges, COUNT(DISTINCT project) AS projects,
+               MIN(timestamp) AS earliest, MAX(timestamp) AS latest FROM exchanges
+      `).get();
+            const topProjects = db.prepare(`
+        SELECT project, COUNT(DISTINCT archive_path) AS count FROM exchanges
+        GROUP BY project ORDER BY count DESC, project LIMIT 10
+      `).all();
+            return { conversations, totals, topProjects };
+        });
+        const { conversations, totals, topProjects } = snapshot();
         let withSummariesCount = 0;
-        for (const { archive_path } of conversationPaths) {
-            const summaryPath = archive_path.replace('.jsonl', '-summary.txt');
-            if (archiveFileExists(summaryPath)) {
+        for (const { archive_path } of conversations) {
+            if (!archive_path.endsWith('.jsonl') && !archive_path.endsWith('.jsonl.zst'))
+                continue;
+            const summary = summaryPathFor(archive_path);
+            // Missing summaries are normal. Avoid two exceptions for each absent file.
+            if (fs.statSync(summary, { throwIfNoEntry: false })?.isFile() ||
+                fs.statSync(summary + '.zst', { throwIfNoEntry: false })?.isFile())
                 withSummariesCount++;
-            }
         }
-        // Total exchanges
-        const totalExchanges = db.prepare('SELECT COUNT(*) as count FROM exchanges').get();
-        // Date range
-        const dateRange = db.prepare('SELECT MIN(timestamp) as earliest, MAX(timestamp) as latest FROM exchanges').get();
-        // Project counts
-        const projectCount = db.prepare('SELECT COUNT(DISTINCT project) as count FROM exchanges').get();
-        // Top 10 projects
-        const topProjects = db.prepare(`
-      SELECT project, COUNT(DISTINCT archive_path) as count
-      FROM exchanges
-      GROUP BY project
-      ORDER BY count DESC
-      LIMIT 10
-    `).all();
         return {
-            totalConversations: totalConversations.count,
+            totalConversations: conversations.length,
             conversationsWithSummaries: withSummariesCount,
-            conversationsWithoutSummaries: totalConversations.count - withSummariesCount,
-            totalExchanges: totalExchanges.count,
-            dateRange: dateRange?.earliest ? {
-                earliest: dateRange.earliest,
-                latest: dateRange.latest,
-            } : undefined,
-            projectCount: projectCount.count,
+            conversationsWithoutSummaries: conversations.length - withSummariesCount,
+            totalExchanges: totals.exchanges,
+            dateRange: totals.earliest && totals.latest ? { earliest: totals.earliest, latest: totals.latest } : undefined,
+            projectCount: totals.projects,
             topProjects,
         };
     }

@@ -67,6 +67,63 @@ async function relationIds(): Promise<string[]> {
 }
 
 describe('sync import: 넘긴 줄을 세고 남긴다', () => {
+  it('잘못된 분류 참조가 뒤따르는 정상 행의 가져오기를 막지 않는다', async () => {
+    const dir = await syncDir();
+    const { importFromSync } = await import('../src/sync-import.js');
+    fs.writeFileSync(path.join(dir, 'facts.jsonl'), [
+      fact('bad', 'A malformed category reference.', { ontology_category_id: {} }),
+      fact('good', 'A complete fact after a malformed row.'),
+    ].join('\n'));
+    expect(await importFromSync()).toMatchObject({ newFacts: 1, malformedLines: 1, failedFacts: 0 });
+  });
+
+  it('메타에 있는 사실 파일이 사라지면 누락을 남긴다', async () => {
+    const dir = await syncDir();
+    const { importFromSync } = await import('../src/sync-import.js');
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({files:{'facts.jsonl':{bytes:100}}}));
+    expect((await importFromSync()).filesNotMatchingMeta).toEqual(['facts.jsonl']);
+    expect(logEntries()[0]).toMatchObject({files_not_matching_meta:['facts.jsonl']});
+  });
+
+  it('한 파일에 같은 ID가 충돌해도 임베딩과 쓰기를 두 번 시도하지 않는다', async () => {
+    const dir = await syncDir();
+    const { importFromSync } = await import('../src/sync-import.js');
+    const embedding = vi.mocked((await import('../src/embeddings.js')).generateEmbedding);
+    embedding.mockClear();
+    fs.writeFileSync(path.join(dir, 'facts.jsonl'), [fact('id1','A deployment goes through staging.'),
+      fact('id1','A different deployment strategy.')].join('\n'));
+    expect(await importFromSync()).toMatchObject({newFacts:1,malformedLines:1,failedFacts:0});
+    expect(embedding).toHaveBeenCalledTimes(1);
+  });
+
+  it('대량 중복은 활성 사실을 한 번만 훑어 찾고 프로젝트 범위를 보존한다', async () => {
+    const dir = await syncDir();
+    const { importFromSync } = await import('../src/sync-import.js');
+    const { initDatabase } = await import('../src/db.js');
+    const db = initDatabase();
+    const text = (n: number) => 'Task ' + n + ' was reviewed in staging before release.';
+    try {
+      const insert = db.prepare("INSERT INTO facts(id,fact,scope_type,created_at,updated_at) VALUES(?,?,'global',?,?)");
+      db.transaction(() => {
+        for (let i=0; i<4000; i++) insert.run('local-'+i, text(i), NOW, NOW);
+      })();
+      const rows = Array.from({length:400}, (_,i) => fact('remote-'+i, text(3999-i)));
+      rows.push(fact('project', text(3999), {scope_type:'project',scope_project:'/app'}));
+      fs.writeFileSync(path.join(dir,'facts.jsonl'),rows.join('\n'));
+      const proto = Object.getPrototypeOf(db.prepare('SELECT 1'));
+      const get = vi.spyOn(proto,'get');
+      const iterate = vi.spyOn(proto,'iterate');
+      try {
+        const result = await importFromSync();
+        expect(result).toMatchObject({newFacts:1,duplicateFacts:400,failedFacts:0});
+        const lookups = [...get.mock.contexts,...iterate.mock.contexts].filter(s =>
+          typeof s === 'object' && s !== null && 'source' in s && typeof s.source === 'string' &&
+          /FROM facts\s+WHERE is_active = 1 AND fact = \?|SELECT fact, scope_type, scope_project FROM facts WHERE is_active = 1/.test(s.source));
+        expect(lookups).toHaveLength(1);
+      } finally { get.mockRestore(); iterate.mockRestore(); }
+    } finally { db.close(); }
+  });
+
   it('끊긴 줄과 그 사실을 가리키는 관계를 세고, 온전한 파일이 오면 마저 들인다 (LSO-8)', async () => {
     const dir = await syncDir();
     const { importFromSync } = await import('../src/sync-import.js');

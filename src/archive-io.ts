@@ -1,8 +1,11 @@
 import fs from 'fs';
+import { createHash } from 'node:crypto';
 import path from 'path';
 import { Readable, Transform, pipeline } from 'stream';
 import * as zlib from 'node:zlib';
 import readline from 'readline';
+import { ensurePrivateDir, OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE_MODE } from './file-perms.js';
+import { acquirePidLock, releasePidLock } from './pid-lock.js';
 
 /**
  * Transparent access to archived conversation files.
@@ -21,7 +24,7 @@ const ZST_SUFFIX = '.zst';
  * conversation files decompress to a few MB. Reads fail loudly when exceeded.
  * Override (mainly for tests): MEMORY_BANK_MAX_DECOMPRESSED_BYTES.
  */
-const DEFAULT_MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024; // 256 MiB
+const DEFAULT_MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024; // configurable-ok: MEMORY_BANK_MAX_DECOMPRESSED_BYTES may only lower this safety limit.
 
 function maxDecompressedBytes(): number {
   const parsed = parseInt(process.env.MEMORY_BANK_MAX_DECOMPRESSED_BYTES || '', 10);
@@ -41,6 +44,197 @@ const zstd: {
 /** Strip a trailing `.zst` so archive filenames compare in canonical form. */
 export function canonicalArchiveName(fileName: string): string {
   return fileName.endsWith(ZST_SUFFIX) ? fileName.slice(0, -ZST_SUFFIX.length) : fileName;
+}
+
+/** The directory itself can contain ".jsonl". Only replace the final suffix. */
+export function summaryPathFor(archivePath: string): string {
+  const canonical = canonicalArchiveName(archivePath);
+  if (!canonical.endsWith('.jsonl')) throw new Error('Expected a JSONL conversation path');
+  return canonical.slice(0, -'.jsonl'.length) + '-summary.txt';
+}
+
+// Reuse the worker's atomic PID claim and dead-owner takeover for each target.
+// Never hold this lock while parsing, embedding or calling a model.
+function withPublicationLock<T>(dest: string, operation: () => T): T {
+  const lock = dest + '.publish.lock';
+  const claim = acquirePidLock(lock);
+  if (!claim.acquired) throw new Error(claim.problem || 'Archive publication busy; retry required');
+  try { return operation(); }
+  finally { releasePidLock(lock); }
+}
+
+/** Staging also protects copies that inherit a permissive source mode. */
+function publishFile(dest: string, prepare: (temporary: string) => void): void {
+  const parent = ensurePrivateDir(path.dirname(dest));
+  withPublicationLock(dest, () => {
+    const staging = fs.mkdtempSync(path.join(parent, '.mb-stage-'));
+    const temporary = path.join(staging, 'content');
+    try {
+      prepare(temporary);
+      fs.renameSync(temporary, dest);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  });
+}
+
+export function writeSummary(dest: string, summary: string): void {
+  publishFile(dest, tmp => fs.writeFileSync(tmp, summary, { flag: 'wx', mode: OWNER_ONLY_FILE_MODE }));
+}
+
+function sameFile(a?: fs.Stats, b?: fs.Stats): boolean {
+  return a?.dev === b?.dev && a?.ino === b?.ino && a?.size === b?.size &&
+    a?.mtimeMs === b?.mtimeMs && a?.ctimeMs === b?.ctimeMs;
+}
+
+/** Equal timestamps cannot establish whether a changed transcript grew or was replaced. */
+function hasPrefix(src: string, dest: string, size: number): boolean {
+  const a = fs.openSync(src, 'r');
+  try {
+    const b = fs.openSync(dest, 'r');
+    try {
+      const left = Buffer.allocUnsafe(Math.min(size, 65536));
+      const right = Buffer.allocUnsafe(left.length);
+      for (let pos = 0; pos < size; pos += left.length) {
+        const n = Math.min(left.length, size - pos);
+        if (fs.readSync(a, left, 0, n, pos) !== n || fs.readSync(b, right, 0, n, pos) !== n ||
+            !left.subarray(0, n).equals(right.subarray(0, n))) return false;
+      }
+      return true;
+    } finally { fs.closeSync(b); }
+  } finally { fs.closeSync(a); }
+}
+
+// A performance hint for equal modification times only. No conversation names or text on disk.
+export interface CopyComparisons {
+  previous: Set<string>;
+  verified: Set<string>;
+}
+
+export function loadComparisons(file: string): CopyComparisons {
+  const previous = new Set<string>();
+  try {
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info?.isFile() && info.size <= 8 * 1024 * 1024) {
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (/^[0-9a-f]{64}$/.test(line)) previous.add(line);
+      }
+    }
+  } catch { /* An unreadable hint requires a fresh byte comparison. */ }
+  return { previous, verified: new Set() };
+}
+
+export function saveComparisons(file: string, { previous, verified }: CopyComparisons): void {
+  if (previous.size === verified.size && [...verified].every(k => previous.has(k))) return;
+  try {
+    publishFile(file, tmp => fs.writeFileSync(tmp, [...verified].join('\n'), { flag: 'wx', mode: OWNER_ONLY_FILE_MODE }));
+  } catch { /* A lost cache race costs only a comparison on the next run. */ }
+}
+
+/** An interrupted copy leaves the last archive readable. */
+export function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons): boolean {
+  const source = fs.statSync(src);
+  if (!source.isFile()) throw new Error('Expected a regular conversation file');
+  const plain = fs.lstatSync(dest, { throwIfNoEntry: false });
+  const compressed = fs.lstatSync(dest + ZST_SUFFIX, { throwIfNoEntry: false });
+  if ((plain && !plain.isFile()) || (compressed && !compressed.isFile())) {
+    throw new Error('Expected a regular archive file');
+  }
+  if (compressed && (!plain || (compressed.mtimeMs > plain.mtimeMs && zstd.zstdDecompressSync))) {
+    if (compressed.mtimeMs >= source.mtimeMs) return false;
+  } else if (plain) {
+    // utimes can round a nanosecond timestamp to microseconds. Compare the bytes
+    // for this narrow range, unless both files are exactly the pair checked before.
+    const sameTime = Math.abs(plain.mtimeMs - source.mtimeMs) <= 0.002;
+    if (!sameTime && plain.mtimeMs > source.mtimeMs) return false;
+    if (sameTime) {
+      const key = cache && source.size === plain.size
+        ? createHash('sha256').update(JSON.stringify([source, plain].map(
+            st => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs]))).digest('hex') : undefined;
+      if (key && cache?.previous.has(key)) {
+        cache.verified.add(key);
+        return false;
+      }
+      if (source.size < plain.size || !hasPrefix(src, dest, plain.size)) {
+        throw new Error('Archive conflict: different content at the same modification time');
+      }
+      if (key) cache?.verified.add(key);
+      if (source.size === plain.size) return false;
+    }
+  }
+  publishFile(dest, tmp => {
+    fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
+    if (process.platform !== 'win32') fs.chmodSync(tmp, OWNER_ONLY_FILE_MODE);
+    fs.utimesSync(tmp, source.atimeMs / 1000, source.mtimeMs / 1000);
+    beforePublish?.(tmp);
+    if (fs.statSync(tmp).size !== source.size || !sameFile(source, fs.statSync(src)) ||
+        !sameFile(plain, fs.lstatSync(dest, { throwIfNoEntry: false })) ||
+        !sameFile(compressed, fs.lstatSync(dest + ZST_SUFFIX, { throwIfNoEntry: false }))) {
+      throw new Error('Conversation or archive changed during copy. Retry sync.');
+    }
+  });
+  return true;
+}
+
+export interface ArchiveIndexWork {
+  file: string;
+  copied: boolean;
+  generations: string[];
+}
+
+export function archiveIndexPending(file: string): boolean {
+  return fs.existsSync(file + '.index-pending.d') || fs.existsSync(file + '.index-pending');
+}
+
+// Each publication owns a different empty marker, created before the archive
+// rename. An older indexer can only unlink the generations it saw at the start.
+export function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons): ArchiveIndexWork {
+  const legacy = file + '.index-pending';
+  const dir = legacy + '.d';
+  const previous = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (previous && !previous.isDirectory()) throw new Error('Invalid index marker directory');
+  // A crash between mkdir and rename leaves the old token intact.
+  const old = fs.lstatSync(legacy, { throwIfNoEntry: false });
+  const generations: string[] = [];
+  if (previous || old) withPublicationLock(file, () => {
+    if (old) {
+      if (!old.isFile() || old.size || old.nlink !== 1) throw new Error('Invalid legacy index marker');
+      fs.mkdirSync(dir, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid index marker directory');
+      fs.renameSync(legacy, path.join(dir, 'legacy'));
+    }
+    // No publisher for this file is live under this claim. A temporary file
+    // left by a killed writer must not hide its token from every later retry.
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^(?:legacy|\.mb-stage-[a-zA-Z0-9]{6})$/.test(entry.name)) throw new Error('Invalid index marker');
+      generations.push(entry.name);
+    }
+  });
+  const copied = copyArchiveIfNewer(src, file, temporary => {
+    fs.mkdirSync(dir, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid index marker directory');
+    const token = path.basename(path.dirname(temporary));
+    fs.writeFileSync(path.join(dir, token), '', { flag: 'wx', mode: OWNER_ONLY_FILE_MODE });
+    generations.push(token);
+  }, cache);
+  return { file, copied, generations };
+}
+
+export function finishArchiveIndex(work: ArchiveIndexWork): void {
+  if (!work.generations.length) return;
+  const dir = work.file + '.index-pending.d';
+  const marker = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!marker) return; // a concurrent indexer already acknowledged the same generation
+  if (!marker.isDirectory()) throw new Error('Invalid index marker directory');
+  for (const token of work.generations) {
+    try { fs.unlinkSync(path.join(dir, token)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  try { fs.rmdirSync(dir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') throw new Error('Archive changed while indexing; retry required');
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
 }
 
 /**

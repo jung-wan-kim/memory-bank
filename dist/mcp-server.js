@@ -279,16 +279,28 @@ function probeSocket(p) {
 // src/wrapper-core.ts
 var LineSplitter = class {
   buf = "";
+  discarding = false;
   /** Feed a chunk; returns complete lines (without trailing newline). */
   push(chunk) {
-    this.buf += chunk;
     const lines = [];
-    let nl;
-    while ((nl = this.buf.indexOf("\n")) >= 0) {
-      lines.push(this.buf.slice(0, nl));
-      this.buf = this.buf.slice(nl + 1);
+    let start = 0;
+    if (this.discarding) {
+      const end = chunk.indexOf("\n");
+      if (end < 0) return lines;
+      start = end + 1;
+      this.discarding = false;
     }
-    if (this.buf.length > 16 * 1024 * 1024) this.buf = "";
+    let nl;
+    while ((nl = chunk.indexOf("\n", start)) >= 0) {
+      lines.push(this.buf + chunk.slice(start, nl));
+      this.buf = "";
+      start = nl + 1;
+    }
+    this.buf += chunk.slice(start);
+    if (this.buf.length > 16 * 1024 * 1024) {
+      this.buf = "";
+      this.discarding = true;
+    }
     return lines;
   }
 };
@@ -440,6 +452,7 @@ function attemptConnection(mode, session, helloMs) {
       }
       if (reply === null) finish({ kind: "not-ours" });
       else if (!reply.ok) finish({ kind: "rejected", error: reply.error });
+      else if (reply.version !== mode.version || !Number.isSafeInteger(reply.pid) || reply.pid < 1) finish({ kind: "not-ours" });
       else finish({ kind: "connected", socket, splitter, rest, serverPid: reply.pid });
     });
   });
@@ -575,6 +588,11 @@ async function startServer(mode, t) {
     release();
   }
 }
+function validReplayResult(line) {
+  const response = JSON.parse(line);
+  const result = response.result;
+  return response.jsonrpc === "2.0" && !("error" in response) && typeof result?.protocolVersion === "string" && result.capabilities !== null && typeof result.capabilities === "object" && !Array.isArray(result.capabilities) && typeof result.serverInfo?.name === "string" && typeof result.serverInfo?.version === "string";
+}
 function runRelay(mode, session) {
   const t = timings(process.env);
   const logPath = path4.join(mode.indexDir, "logs", "shared-server.log");
@@ -589,6 +607,7 @@ function runRelay(mode, session) {
   let quickDeaths = 0;
   let lastAttemptAt = 0;
   let retryTimer = null;
+  let replayTimer = null;
   let downWhy = "no shared server is connected";
   let quietSince = 0;
   let pingSentAt = null;
@@ -627,7 +646,7 @@ function runRelay(mode, session) {
     pending.push(...keep);
   };
   const onServerLine = (line) => {
-    if (line === "") return;
+    if (line === "" || !link || link.socket.destroyed) return;
     quietSince = Date.now();
     if (line.startsWith(CONTROL_PREFIX)) {
       pingSentAt = null;
@@ -635,6 +654,12 @@ function runRelay(mode, session) {
     }
     if (phase === "replaying") {
       if (state.initializeLine !== null && isInitializeResponse(line, state.initializeLine)) {
+        if (!validReplayResult(line)) {
+          link.socket.destroy();
+          return;
+        }
+        if (replayTimer) clearTimeout(replayTimer);
+        replayTimer = null;
         if (state.initializedLine !== null) {
           const initialized = state.initializedLine;
           toServer(initialized);
@@ -650,6 +675,9 @@ function runRelay(mode, session) {
   };
   const onDisconnect = () => {
     if (ending) return;
+    if (replayTimer) clearTimeout(replayTimer);
+    replayTimer = null;
+    if (phase === "replaying") failPending("reconnect handshake did not complete");
     link = null;
     pingSentAt = null;
     const wasUp = phase === "up" || phase === "replaying";
@@ -690,6 +718,8 @@ function runRelay(mode, session) {
     if (needReplay && state.initializeLine !== null) {
       needReplay = false;
       phase = "replaying";
+      replayTimer = setTimeout(() => a.socket.destroy(), t.helloMs);
+      replayTimer.unref();
       toServer(state.initializeLine);
     } else {
       needReplay = false;
@@ -927,4 +957,4 @@ main().catch((error) => {
   console.error("Server error:", error);
   process.exit(1);
 });
-// memory-bank-bundle-stamp v1 inputs=e3fec783b80c54b57fa73f6652bbf4331d98e80a4ba3c454597c494ac4b4472d body=79feaad1a77719d67a99c22fbe1e59a277747e432f67d2f11687642407934421
+// memory-bank-bundle-stamp v1 inputs=cbf77593329d9ce420ea48b1e3bdf6d7a541496b1bfc12f0db42f3fb73af64bc body=da8460bc8ac4ad0e895ad58ce1bf165ff0a29bec8d48e8d6fb74f185488f43a3

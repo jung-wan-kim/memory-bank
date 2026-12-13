@@ -10,9 +10,9 @@ import { getIndexDir } from './paths.js';
  * 2026-11-10: 7 archived conversations with an exchange and no row, cause
  * unknown for lack of any log).
  */
-const LOG_MAX_BYTES = 1024 * 1024;
+const LOG_MAX_BYTES = 1024 * 1024; // configurable-ok: preserve the existing one-MiB rotation boundary
 /** Per-file errors kept per line; the count is always the full number. */
-export const SYNC_LOG_ERROR_SAMPLES = 20;
+export const SYNC_LOG_ERROR_SAMPLES = 20; // configurable-ok: bounded log sample, independent of the full error count
 export function syncLogPath() {
     return path.join(getIndexDir(), 'logs', 'sync.jsonl');
 }

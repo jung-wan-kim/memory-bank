@@ -493,6 +493,8 @@ describe("TC-ENV-004 — session settings: a session's LLM settings and locale t
     API_TIMEOUT_MS: '5000',
     CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
     ENABLE_TOOL_SEARCH: 'false',
+    // sharedEnv inherits the test runner's LC_ALL, which takes precedence over LANG.
+    LC_ALL: 'de_DE.UTF-8',
     LANG: 'de_DE.UTF-8',
   };
 

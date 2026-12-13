@@ -103,7 +103,7 @@ if (isBackground) {
 // minutes; 6h means wedged).
 const __lockDir = path.join(os.homedir(), '.claude', 'run-locks', 'memory-bank-sync.lock');
 const __pidFile = path.join(__lockDir, 'pid');
-const WEDGE_MAX_MS = 6 * 60 * 60 * 1000;
+const WEDGE_MAX_MS = 6 * 60 * 60 * 1000; // configurable-ok: retain the established six-hour stale-holder policy
 const __myVersion = (() => {
     try {
         const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -276,22 +276,36 @@ async function syncAllSources() {
     return agg;
 }
 __syncStartedAt = Date.now();
+// Only a completed run may throttle a retry. A foreground run can start during
+// the previous cooldown, then fail or be interrupted before writing its stamp.
+try {
+    fs.unlinkSync(__lastSyncFile);
+}
+catch (error) {
+    if (error.code !== 'ENOENT')
+        console.error('Cannot clear previous sync cooldown:', error);
+}
 syncAllSources()
     .then(result => {
     // The hook runs this detached with stdio ignored — the log line is the only trace.
+    const failed = result.errors.length > 0;
     appendSyncLog({
-        action: 'ran', version: __myVersion, duration_ms: Date.now() - (__syncStartedAt ?? Date.now()),
+        action: failed ? 'failed' : 'ran', version: __myVersion, duration_ms: Date.now() - (__syncStartedAt ?? Date.now()),
         copied: result.copied, skipped: result.skipped, indexed: result.indexed, summarized: result.summarized,
         errors: result.errors,
     });
-    console.log(`\n✅ Sync complete!`);
+    if (failed)
+        console.error(`Sync incomplete — ${result.errors.length} error(s)`);
+    else
+        console.log(`\n✅ Sync complete!`);
     console.log(`  Copied: ${result.copied}`);
     console.log(`  Skipped: ${result.skipped}`);
     console.log(`  Indexed: ${result.indexed}`);
     console.log(`  Summarized: ${result.summarized}`);
-    if (result.errors.length > 0) {
-        console.log(`\n⚠️  Errors: ${result.errors.length}`);
-        result.errors.forEach(err => console.log(`  ${err.file}: ${err.error}`));
+    if (failed) {
+        result.errors.forEach(err => console.error(`  ${err.file}: ${err.error}`));
+        process.exitCode = 1;
+        return;
     }
     try {
         fs.writeFileSync(__lastSyncFile, String(Date.now()));

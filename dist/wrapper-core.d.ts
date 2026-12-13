@@ -23,6 +23,7 @@
 /** Newline-delimited JSON-RPC framing (MCP stdio transport). */
 export declare class LineSplitter {
     private buf;
+    private discarding;
     /** Feed a chunk; returns complete lines (without trailing newline). */
     push(chunk: string): string[];
 }

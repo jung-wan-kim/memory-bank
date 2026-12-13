@@ -12,12 +12,12 @@ import { getIndexDir } from './paths.js';
  * unknown for lack of any log).
  */
 
-const LOG_MAX_BYTES = 1024 * 1024;
+const LOG_MAX_BYTES = 1024 * 1024; // configurable-ok: preserve the existing one-MiB rotation boundary
 /** Per-file errors kept per line; the count is always the full number. */
-export const SYNC_LOG_ERROR_SAMPLES = 20;
+export const SYNC_LOG_ERROR_SAMPLES = 20; // configurable-ok: bounded log sample, independent of the full error count
 
 export interface SyncLogEntry {
-  /** ran = finished (per-file errors are in `errors`); failed = threw; terminated = stopped by a signal. */
+  /** ran = finished; failed = threw or returned per-file errors; terminated = stopped by a signal. */
   action: 'ran' | 'failed' | 'terminated';
   version: string;
   duration_ms: number;

@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import { getExcludedProjects, isExcludedProject, detectCodingAgent } from './paths.js';
-import { archiveFileExists, statArchiveFile } from './archive-io.js';
+import { archiveFileExists, prepareArchiveIndex, finishArchiveIndex, summaryPathFor, writeSummary, loadComparisons, saveComparisons, type ArchiveIndexWork } from './archive-io.js';
+import { createHash } from 'node:crypto';
 
 export interface SyncResult {
   copied: number;
@@ -16,36 +17,6 @@ export interface SyncOptions {
   skipSummaries?: boolean;
   summaryLimit?: number; // Max summaries to generate per run (default: 10)
   codingAgent?: string;  // Override coding agent detection (e.g., 'codex', 'opencode')
-}
-
-function copyIfNewer(src: string, dest: string): boolean {
-  // Ensure destination directory exists
-  const destDir = path.dirname(dest);
-  if (!fs.existsSync(destDir)) {
-    fs.mkdirSync(destDir, { recursive: true });
-  }
-
-  // Check if destination exists and is up-to-date. The archive may have been
-  // compressed out-of-band (dest.zst) — treat a current compressed copy as
-  // up-to-date, otherwise every sync re-copies the whole history.
-  const destStat = statArchiveFile(dest);
-  if (destStat) {
-    const srcStat = fs.statSync(src);
-    if (destStat.mtimeMs >= srcStat.mtimeMs) {
-      return false; // Dest (plain or compressed) is current, skip
-    }
-  }
-
-  // Atomic copy: temp file + rename
-  const tempDest = dest + '.tmp.' + process.pid;
-  try {
-    fs.copyFileSync(src, tempDest);
-    fs.renameSync(tempDest, dest); // Atomic on same filesystem
-  } catch (e) {
-    try { fs.unlinkSync(tempDest); } catch { /* cleanup best effort */ }
-    throw e;
-  }
-  return true;
 }
 
 function extractSessionIdFromPath(filePath: string): string | null {
@@ -80,12 +51,15 @@ export async function syncConversations(
   }
 
   // Collect files to index and summarize
-  const filesToIndex: string[] = [];
+  const filesToIndex: ArchiveIndexWork[] = [];
   const summaryCandidates: string[] = [];
 
   // Walk source directory
   const projects = fs.readdirSync(sourceDir);
   const excludedProjects = getExcludedProjects();
+  const namespace = createHash('sha256').update(path.resolve(sourceDir)).digest('hex');
+  const hints = path.join(destDir, '.mb-compared-' + namespace);
+  const comparisons = loadComparisons(hints);
 
   for (const project of projects) {
     if (isExcludedProject(project, excludedProjects)) {
@@ -119,22 +93,21 @@ export async function syncConversations(
       const destFile = path.join(destDir, project, file);
 
       try {
-        const wasCopied = copyIfNewer(srcFile, destFile);
-        if (wasCopied) {
+        const work = prepareArchiveIndex(srcFile, destFile, comparisons);
+        if (work.copied) {
           result.copied++;
-          filesToIndex.push(destFile);
         } else {
           result.skipped++;
         }
+        if (!options.skipIndex && work.generations.length) filesToIndex.push(work);
 
         // A file without a summary is a CANDIDATE (whether newly copied or
         // existing). Whether it really gets one — exclusion marker, anything
         // to summarize at all — is judged when it is parsed below, not here:
         // judging here meant reading every summary-less file in full on every
         // sync just to build this list.
-        if (!options.skipSummaries) {
-          const summaryPath = destFile.replace('.jsonl', '-summary.txt');
-          if (!archiveFileExists(summaryPath) && extractSessionIdFromPath(destFile)) {
+        if (!options.skipSummaries && extractSessionIdFromPath(destFile)) {
+          if (!archiveFileExists(summaryPathFor(destFile))) {
             summaryCandidates.push(destFile);
           }
         }
@@ -147,6 +120,8 @@ export async function syncConversations(
     }
   }
 
+  saveComparisons(hints, comparisons);
+
   // Index copied files (unless skipIndex is set)
   if (!options.skipIndex && filesToIndex.length > 0) {
     const { initDatabase } = await import('./db.js');
@@ -158,22 +133,20 @@ export async function syncConversations(
     const db = initDatabase();
 
     try {
-      for (const file of filesToIndex) {
+      for (const work of filesToIndex) {
+        const { file } = work;
         try {
           const project = path.relative(destDir, file).split(path.sep)[0] || path.basename(path.dirname(file));
           // One pass: parse + exclusion markers. A file that cannot be read to
           // the end throws here — it is reported below and NOT indexed this
           // run (an unreadable file was once indexed as "no marker found").
           const { exchanges, excluded } = await parseGuarded(file, project, file);
-          if (excluded) {
-            continue; // Skip indexing but file is already copied
-          }
-
           // Guards, the already-indexed check and the write all live in
           // indexExchanges; the coding agent is tagged on what it writes.
-          await indexExchanges(db, exchanges, { codingAgent });
+          if (!excluded) await indexExchanges(db, exchanges, { codingAgent });
 
-          result.indexed++;
+          finishArchiveIndex(work);
+          if (!excluded) result.indexed++;
         } catch (error) {
           result.errors.push({
             file,
@@ -222,8 +195,7 @@ export async function syncConversations(
         console.error(`  Summarizing ${path.basename(filePath)} (${toSummarize.length} exchanges)...`);
         const summary = await summarizeConversation(toSummarize);
 
-        const summaryPath = filePath.replace('.jsonl', '-summary.txt');
-        fs.writeFileSync(summaryPath, summary, 'utf-8');
+        writeSummary(summaryPathFor(filePath), summary);
         result.summarized++;
       } catch (error) {
         result.errors.push({

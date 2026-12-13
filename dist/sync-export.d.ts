@@ -8,7 +8,7 @@ export declare function ownExportStatePath(): string;
  *
  * A file is rewritten only when its content changed: each file's sha256 and
  * byte count are kept in meta.json, and a file whose new content hashes the same
- * — and that still exists at that size — is left alone, mtime included. The
+ * — and whose on-disk identity or contents still match — is left alone. The
  * export used to rewrite everything at every session end, straight onto the
  * final paths: 103MB per session on a DB with 30k facts (measured 2026-11-10),
  * for files that had not changed and that nothing was collecting. The
@@ -67,16 +67,8 @@ export declare function syncFilesNotMatchingMeta(syncDir: string): string[];
  *    install recorded in ownExportStatePath(). The hostname alone is not
  *    enough: two of a user's machines can share one, and the device that never
  *    imports the other's files would stay silent about it.
- *  - every data file is still there at the size and mtime it had after the
- *    export (a tool that replaced one file but not meta.json is caught here).
- *  - no table behind the export has fewer rows than at export time. The import
- *    is also how a rebuilt or restored DB gets its facts back from this
- *    install's own files — that must keep working. Row totals (inactive facts
- *    included, so an inactive row cannot stand in for a lost active one), not
- *    the exported counts.
- *
- * Known limit: rows lost AND at least as many new ones added since the export
- * read as "nothing lost". The files' content is not re-hashed (that is the
- * read this check exists to avoid).
+ *  - every data file has its original identity, size and change timestamps.
+ *  - the sorted database ids still match. Equal row totals alone would hide
+ *    deletions followed by the same number of additions.
  */
 export declare function ownExportStillInDb(db: Database.Database, syncDir: string): boolean;

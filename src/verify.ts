@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { initDatabase, isExchangeCurrent, deleteExchanges } from './db.js';
 import { getArchiveDir, getExcludedProjects, isExcludedProject } from './paths.js';
-import { archiveFileExists, archiveTrailingBytes, canonicalArchiveName, removeArchiveFile, statArchiveFile } from './archive-io.js';
+import { archiveFileExists, archiveTrailingBytes, canonicalArchiveName, removeArchiveFile, statArchiveFile, summaryPathFor, writeSummary } from './archive-io.js';
 import { parseGuarded } from './conversation-guard.js';
 import { shouldIndexExchange } from './noise.js';
 import { backupExchangeRows, newBackupPath } from './row-backup.js';
@@ -143,7 +143,7 @@ export async function verifyIndex(): Promise<VerificationResult> {
       if (indexable.length === 0) continue;
       result.totals.indexable++;
 
-      const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
+      const summaryPath = summaryPathFor(conversationPath);
       if (!archiveFileExists(summaryPath)) {
         result.missingSummary.push({ path: conversationPath });
       }
@@ -231,15 +231,15 @@ export interface RepairOptions {
 }
 
 /** A count needs `yes` when it is over BOTH this share of the total and the floor. */
-export const REPAIR_THRESHOLD_RATIO = 0.05;
+export const REPAIR_THRESHOLD_RATIO = 0.05; // configurable-ok: documented repair confirmation policy
 /** Chosen, not measured: below this many items a share of a small index means nothing. */
-export const REPAIR_THRESHOLD_FLOOR = 20;
+export const REPAIR_THRESHOLD_FLOOR = 20; // configurable-ok: documented repair confirmation policy
 /**
  * Summary (LLM) calls a repair starts without `yes`, whatever share of the
  * archive they are. Chosen, not measured: each call is a headless model
  * session of 10-14s, so 100 is about 20 minutes of account usage.
  */
-export const REPAIR_LLM_CALLS_MAX = 100;
+export const REPAIR_LLM_CALLS_MAX = 100; // configurable-ok: fixed ceiling before explicit confirmation
 
 export interface RepairPlan {
   /** Rows whose file is gone. */
@@ -410,14 +410,14 @@ export async function repairIndex(issues: VerificationResult, opts: RepairOption
         // again. A missing one is written by the next sync while the source
         // conversation is still in the projects dir, else by the next repair.
         if (toSummarize.has(conversationPath)) {
-          const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
+          const summaryPath = summaryPathFor(conversationPath);
           try {
             const summary = await summarizeConversation(indexable);
             if (summary === REFUSED_SUMMARY && archiveFileExists(summaryPath)) {
               // An older summary of this conversation beats the refusal marker.
               console.log(`  Summary refused, keeping the existing one`);
             } else {
-              fs.writeFileSync(summaryPath, summary, 'utf-8');
+              writeSummary(summaryPath, summary);
               outcome.summariesWritten++;
               console.log(`  Created summary: ${summary.split(/\s+/).length} words`);
             }

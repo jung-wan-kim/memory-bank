@@ -292,6 +292,44 @@ export function getRevisions(db, factId) {
 // vec0 refuses a larger k (vec-limits.ts) — at 6400 the replay bench threw once
 // fewer than candidateFetch of the nearest 3,200 rows were visible.
 const VISIBLE_FETCH_CAP = VEC0_KNN_K_MAX;
+// Fetch current rows by primary key in bounded batches. Keep the original
+// vector ordering (including ties) rather than relying on SQLite's IN order.
+// Unary + prevents a legacy two-valued active index or a broad scope index
+// from replacing the id lookup. Skip unrelated payloads before decoding.
+function* rankedFacts(db, ranked, threshold, scope, project) {
+    const predicate = {
+        global: "AND +scope_type = 'global'",
+        project: "AND +scope_type = 'project' AND +scope_project = ?",
+        'in-scope': "AND (+scope_type = 'global' OR (+scope_type = 'project' AND +scope_project = ?))",
+        'other-projects': "AND +scope_type = 'project' AND +scope_project IS NOT ?",
+        all: '',
+    }[scope];
+    const bind = scope === 'all' || scope === 'global' ? [] : [project];
+    const stmt = db.prepare(`SELECT * FROM facts WHERE id IN (SELECT value FROM json_each(?))
+    AND +is_active = 1 AND embedding_version = ? ${predicate}`);
+    // Most callers stop after a handful of hits. Only widen after the first batch.
+    for (let start = 0; start < ranked.length;) {
+        const end = Math.min(start + (start === 0 ? 8 : 128), ranked.length);
+        const ids = [];
+        for (let i = start; i < end; i++) {
+            if (l2DistanceToSimilarity(ranked[i].distance) < threshold)
+                break;
+            ids.push(ranked[i].id);
+        }
+        if (!ids.length)
+            return;
+        const rows = stmt.all(JSON.stringify(ids), EMBEDDING_VERSION, ...bind);
+        const byId = new Map(rows.map(row => [row.id, row]));
+        for (const id of ids) {
+            const row = byId.get(id);
+            if (row)
+                yield { fact: rowToFact(row), distance: ranked[start].distance };
+            start++;
+        }
+        if (start < end)
+            return;
+    }
+}
 export function searchSimilarFacts(db, embedding, project, limit = 5, threshold = 0.85, opts = {}) {
     const canonProject = project ? canonicalizeProject(db, project) : project;
     const inScope = scopeMatcher(canonProject, opts.scopeFamily === true);
@@ -341,22 +379,13 @@ export function searchSimilarFacts(db, embedding, project, limit = 5, threshold 
         .map(([id, distance]) => ({ id, distance }))
         .sort((a, b) => a.distance - b.distance);
     const results = [];
-    for (const vr of merged) {
-        // L2 distance -> cosine similarity approximation
-        const similarity = l2DistanceToSimilarity(vr.distance);
-        if (similarity < threshold)
-            continue;
-        // embedding_version filter: during a model migration the vector tables
-        // can still hold old-model rows; comparing them against a current-model
-        // query embedding silently misranks. Skip until the worker upgrades them.
-        const row = db.prepare('SELECT * FROM facts WHERE id = ? AND is_active = 1 AND embedding_version = ?').get(vr.id, EMBEDDING_VERSION);
-        if (!row)
-            continue;
-        const fact = rowToFact(row);
+    const scope = canonProject && !opts.scopeFamily ? 'in-scope' : 'all';
+    for (const hit of rankedFacts(db, merged, threshold, scope, canonProject)) {
+        const fact = hit.fact;
         // Scope filter: same project (or its repository family, when asked) or global only
         if (fact.scope_type === 'project' && !inScope(fact.scope_project))
             continue;
-        results.push({ fact, distance: vr.distance });
+        results.push(hit);
         if (results.length >= limit)
             break;
     }
@@ -416,10 +445,9 @@ function storedFactVector(db, table, id) {
  *
  * Paging ends as soon as nothing further can pass: a KNN returns rows nearest
  * first, so once a table's last returned row is below `threshold` every row
- * behind it is too. k never exceeds VEC0_KNN_K_MAX — when more rows than that
- * pass the threshold and fewer than `limit` of the nearest ones are in scope,
- * the search returns what those nearest rows held (not a throw, not []) and
- * reports it through `opts.onCapReached`.
+ * behind it is too. k never exceeds VEC0_KNN_K_MAX — when that ceiling
+ * prevents establishing the top matches, return the best available rows
+ * and report it through `opts.onCapReached`.
  */
 export function searchSimilarFactsSameScope(db, embedding, scope, limit = 5, threshold = 0.85, opts = {}) {
     const canonProject = scope.type === 'project' ? canonicalizeProject(db, scope.project) : null;
@@ -474,27 +502,15 @@ export function searchSimilarFactsSameScope(db, embedding, scope, limit = 5, thr
         }
         const merged = [...best.entries()].map(([id, distance]) => ({ id, distance })).sort((x, y) => x.distance - y.distance);
         results = [];
-        for (const vr of merged) {
-            const similarity = l2DistanceToSimilarity(vr.distance);
-            if (similarity < threshold)
-                continue;
-            const row = db.prepare('SELECT * FROM facts WHERE id = ? AND is_active = 1 AND embedding_version = ?').get(vr.id, EMBEDDING_VERSION);
-            if (!row)
-                continue;
-            const fact = rowToFact(row);
-            if (scope.type === 'global') {
-                if (fact.scope_type !== 'global')
-                    continue;
-            }
-            else if (fact.scope_type !== 'project' || fact.scope_project !== canonProject) {
-                continue;
-            }
-            results.push({ fact, distance: vr.distance });
+        for (const hit of rankedFacts(db, merged, threshold, scope.type, canonProject)) {
+            results.push(hit);
             if (results.length >= limit)
                 break;
         }
-        // Stop when we have enough or no lookup can yield another passing row.
-        if (results.length >= limit || lookups.every((l) => l.done))
+        // Another language or query vector can fill the limit first. Stop only
+        // when no unread row can improve it; keep the current winner on a tie.
+        const cutoff = results.length >= limit ? results.at(-1)?.distance : undefined;
+        if (lookups.every(l => l.done || (cutoff !== undefined && l.rows[l.rows.length - 1].distance >= cutoff)))
             break;
         // At the k limit with rows above the threshold still unread: return what
         // the nearest rows held and say so — a partial answer the caller can count,
@@ -676,14 +692,8 @@ export function searchAllFacts(db, embedding, limit = 10, threshold = 0.6) {
         return rows;
     }, []);
     const results = [];
-    for (const vr of vecResults) {
-        const similarity = l2DistanceToSimilarity(vr.distance);
-        if (similarity < threshold)
-            continue;
-        const row = db.prepare('SELECT * FROM facts WHERE id = ? AND is_active = 1').get(vr.id);
-        if (!row)
-            continue;
-        results.push({ fact: rowToFact(row), distance: vr.distance });
+    for (const hit of rankedFacts(db, vecResults, threshold, 'all', null)) {
+        results.push(hit);
         if (results.length >= limit)
             break;
     }
@@ -698,18 +708,15 @@ export const FACT_KNN_MAX = 4096;
  * it; the MCP tools then filtered once more after ITS cut. A project whose facts sat behind other
  * projects' facts, or a category filter, came back with a few rows or none while matching facts existed
  * (measured: 3 returned of 14 in scope; `category=decision` → 0 with 2 in the top 50). Here the candidate
- * list grows ×4 until `limit` facts pass every condition, the indexes run out, the similarity threshold is
- * crossed, or the sqlite-vec ceiling is reached — and `truncated` says when it was the ceiling.
+ * list grows ×4 until neither index can improve the top results or the sqlite-vec ceiling is reached.
+ * `truncated` says when the ceiling prevented establishing the top results.
  * Both language indexes are searched (the best distance per fact wins), like searchSimilarFacts.
  */
 export function searchFactsFiltered(db, embedding, opts) {
     const limit = opts.limit ?? 5;
     const threshold = opts.threshold ?? 0.85;
     const canonProject = opts.project ? canonicalizeProject(db, opts.project) : opts.project;
-    const inScope = scopeMatcher(canonProject, false);
-    const scopeOk = opts.scope === 'other-projects'
-        ? (fact) => fact.scope_type === 'project' && fact.scope_project !== canonProject
-        : (fact) => fact.scope_type !== 'project' || inScope(fact.scope_project);
+    const scope = opts.scope === 'other-projects' ? 'other-projects' : canonProject ? 'in-scope' : 'all';
     const knn = (table, n) => factKnn(table, () => {
         const p = vecParamFor(db, table, embedding);
         const rows = db.prepare(`
@@ -723,7 +730,6 @@ export function searchFactsFiltered(db, embedding, opts) {
             r.distance = normalizeVecDistance(r.distance, p.q);
         return rows;
     }, []);
-    const rowStmt = db.prepare('SELECT * FROM facts WHERE id = ? AND is_active = 1 AND embedding_version = ?');
     for (let fetchCount = Math.min(FACT_KNN_MAX, Math.max(limit * 4, 50));; fetchCount = Math.min(fetchCount * 4, FACT_KNN_MAX)) {
         const a = knn('vec_facts', fetchCount);
         const b = knn('vec_facts_kr', fetchCount);
@@ -736,21 +742,7 @@ export function searchFactsFiltered(db, embedding, opts) {
         const merged = [...best.entries()].map(([id, distance]) => ({ id, distance })).sort((x, y) => x.distance - y.distance);
         const results = [];
         const bySentence = new Map();
-        let crossedThreshold = false;
-        for (const vr of merged) {
-            if (l2DistanceToSimilarity(vr.distance) < threshold) {
-                crossedThreshold = true; // sorted by distance: nothing further can pass
-                break;
-            }
-            // Once the limit is filled the rest of this list is read only to find copies of what is shown.
-            if (results.length >= limit && !opts.foldSameText)
-                break;
-            const row = rowStmt.get(vr.id, EMBEDDING_VERSION);
-            if (!row)
-                continue; // inactive, or a vector the re-embed worker has not upgraded yet
-            const fact = rowToFact(row);
-            if (!scopeOk(fact))
-                continue;
+        for (const { fact, distance } of rankedFacts(db, merged, threshold, scope, canonProject)) {
             if (opts.filter && !opts.filter(fact))
                 continue;
             if (opts.foldSameText) {
@@ -762,20 +754,30 @@ export function searchFactsFiltered(db, embedding, opts) {
                 }
                 if (results.length >= limit)
                     continue;
-                const hit = { fact, distance: vr.distance, duplicateIds: [] };
+                const hit = { fact, distance, duplicateIds: [] };
                 bySentence.set(key, hit);
                 results.push(hit);
             }
             else {
-                results.push({ fact, distance: vr.distance, duplicateIds: [] });
+                results.push({ fact, distance, duplicateIds: [] });
+                if (results.length >= limit)
+                    break;
             }
         }
-        const exhausted = a.length < fetchCount && b.length < fetchCount;
-        if (results.length >= limit || exhausted || crossedThreshold || fetchCount >= FACT_KNN_MAX) {
+        // Each table's last distance bounds that table alone. Even a full list
+        // may have a worse final hit than a candidate on the other table's next page.
+        const cutoff = results.length >= limit ? results.at(-1)?.distance : undefined;
+        const complete = [a, b].every(rows => {
+            if (rows.length < fetchCount)
+                return true;
+            const last = rows[rows.length - 1].distance;
+            return l2DistanceToSimilarity(last) < threshold || (cutoff !== undefined && last >= cutoff);
+        });
+        if (complete || fetchCount >= FACT_KNN_MAX) {
             return {
                 results,
                 examined: merged.length,
-                truncated: results.length < limit && !exhausted && !crossedThreshold,
+                truncated: !complete,
             };
         }
     }

@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { appendSyncLog, syncLogPath, SYNC_LOG_ERROR_SAMPLES } from '../src/sync-log.js';
+import { prepareArchiveIndex } from '../src/archive-io.js';
 
 // The hook starts the sync detached with stdio ignored: whatever it printed —
 // counts, per-file errors — went nowhere, so a file that could not be indexed
@@ -65,29 +66,41 @@ describe('sync log', () => {
     fs.mkdirSync(project, { recursive: true });
     const src = path.join(project, 'unreadable.jsonl');
     fs.writeFileSync(src, JSON.stringify({ type: 'user', message: { role: 'user', content: 'q' } }) + '\n');
-    // A newer compressed copy in the archive wins over the plain copy the sync writes — and it is not zstd.
+    // Start with a pending copy, then make a corrupt compressed variant newer than the source.
     const dest = path.join(cfg, 'conversation-archive', 'proj', 'unreadable.jsonl');
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    expect(prepareArchiveIndex(src, dest).copied).toBe(true);
     fs.writeFileSync(`${dest}.zst`, 'this is not zstd data');
     const soon = new Date(Date.now() + 3_600_000);
     fs.utimesSync(`${dest}.zst`, soon, soon);
-    const later = new Date(Date.now() + 7_200_000);
-    fs.utimesSync(src, later, later);
 
+    // A foreground failure following a recent success must not suppress the next background retry.
+    const stamp = path.join(home, '.claude', 'run-locks', 'memory-bank-sync.last');
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, String(Date.now()));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: path.join(cfg, 'db.sqlite') };
     delete env.TEST_ARCHIVE_DIR;
     delete env.TEST_DB_PATH;
     const r = spawnSync(process.execPath, ['dist/sync-cli.js'], { cwd: REPO, encoding: 'utf8', timeout: 60_000, env });
-    expect(r.status, r.stderr + r.stdout).toBe(0);
+    expect(r.status, r.stderr + r.stdout).toBe(1);
+    expect(r.stdout).not.toContain('Sync complete');
+    expect(r.stderr).toContain('Sync incomplete');
+    expect(fs.existsSync(stamp)).toBe(false);
     // it ran against the HOME given to it, not this machine's
     expect(r.stdout).toContain(`Source: ${path.join(home, '.claude', 'projects')}`);
     expect(r.stdout).toContain(`Destination: ${path.join(cfg, 'conversation-archive')}`);
 
     const [l] = lines();
-    expect(l).toMatchObject({ action: 'ran', copied: 1, indexed: 0, errors: 1 });
+    expect(l).toMatchObject({ action: 'failed', copied: 0, skipped: 1, indexed: 0, errors: 1 });
     expect(l.error_samples).toHaveLength(1);
     expect(l.error_samples[0].file).toBe(dest);
     expect(l.error_samples[0].error).not.toBe('');
     expect(typeof l.duration_ms).toBe('number');
+
+    const later = new Date(Date.now() + 7_200_000);
+    fs.utimesSync(src, later, later);
+    const retry = spawnSync(process.execPath, ['dist/sync-cli.js'], { cwd: REPO, encoding: 'utf8', timeout: 60_000, env });
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(lines().at(-1)).toMatchObject({ action: 'ran', copied: 1, indexed: 1, errors: 0 });
+    expect(fs.existsSync(stamp)).toBe(true);
   });
 });
