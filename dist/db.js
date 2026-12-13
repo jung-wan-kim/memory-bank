@@ -8,9 +8,9 @@ import { EMBEDDING_VERSION } from './embedding-version.js';
 import { assertNotLiveDbUnderTest } from './test-guard.js';
 import { preparePrivateDbFile } from './file-perms.js';
 /** Legacy scale: vec_exchanges, and any int8 table with no recorded scale. */
-export const VEC_INT8_SCALE = 127;
+export const VEC_INT8_SCALE = 127; // Legacy vector encoding. // configurable-ok
 /** Scale scripts/migrate-vec-facts-int8.mjs records for the fact-side tables it converts. */
-export const FACT_VEC_INT8_SCALE = 600;
+export const FACT_VEC_INT8_SCALE = 600; // On-disk fact vector format. // configurable-ok
 /** Per-table scale record. A missing row means the legacy 127. */
 export const VEC_INT8_SCALE_TABLE = 'vec_int8_scale';
 /** The fact-side vec0 tables (per-table scale, compaction, int8 migration). */
@@ -186,7 +186,7 @@ function narrowFtsUpdateTrigger(db) {
  * measured; the interval of the session-start maintenance, the other cleanup
  * that is not done per open.
  */
-export const FACTS_ACTIVE_INDEX_REDROP_MS = 6 * 60 * 60 * 1000;
+export const FACTS_ACTIVE_INDEX_REDROP_MS = 6 * 60 * 60 * 1000; // Index migration cooldown. // configurable-ok
 const FACTS_ACTIVE_INDEX_DROPPED_AT = 'idx_facts_active_dropped_at';
 function dropFactsActiveIndex(db) {
     const exists = () => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_facts_active'`).get() !== undefined;
@@ -571,7 +571,7 @@ export function initDatabase() {
     // not addressable by the user; tags are the one axis a person controls
     // directly — arbitrary labels for review layers ("verified"), cross-project
     // grouping ("mobile"), or case collection ("bug-report"). NULL means
-    // untagged; the column is never written by the automatic pipeline.
+    // untagged. Rewrites archive the previous verified review in fact-db.ts.
     if (!factColumnNames.has('tags')) {
         db.prepare('ALTER TABLE facts ADD COLUMN tags TEXT').run();
     }
@@ -697,7 +697,7 @@ export function initDatabase() {
  * archived transcript, which the `read` tool serves. Applies to rows written
  * from now on; existing rows are left as they are.
  */
-export const TOOL_INPUT_MAX_CHARS = 1000;
+export const TOOL_INPUT_MAX_CHARS = 1000; // Persisted tool preview format. // configurable-ok
 function capToolInput(json) {
     if (json.length <= TOOL_INPUT_MAX_CHARS)
         return json;
@@ -940,14 +940,14 @@ export function deleteExchange(db, id) {
  * bounded only by row count (2,000) held it for over 5s on a large DB: each
  * row is an FTS delete (its whole text tokenized again) and a vec0 delete.
  */
-export const DELETE_BATCH_MAX_MS = 400;
+export const DELETE_BATCH_MAX_MS = 400; // Shared lock budget for batched deletes. // configurable-ok
 /**
  * Pause between two delete batches. A process waiting for the lock retries at
  * intervals of up to 100ms (SQLite's busy handler); batches that follow each
  * other at once leave it microseconds to land in, and it starves until its 5s
  * are over. The pause is longer than its longest sleep.
  */
-export const DELETE_BATCH_PAUSE_MS = 120;
+export const DELETE_BATCH_PAUSE_MS = 120; // Pause paired with the shared lock budget. // configurable-ok
 /**
  * Wait between two write transactions that follow each other, long enough for
  * a process waiting on the write lock to take it (see DELETE_BATCH_PAUSE_MS).

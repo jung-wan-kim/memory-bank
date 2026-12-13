@@ -3,15 +3,7 @@ import path from 'path';
 import { getExcludedProjects, isExcludedProject, detectCodingAgent } from './paths.js';
 import { archiveFileExists, prepareArchiveIndex, finishArchiveIndex, summaryPathFor, writeSummary, loadComparisons, saveComparisons } from './archive-io.js';
 import { createHash } from 'node:crypto';
-function extractSessionIdFromPath(filePath) {
-    // Extract session ID from filename: /path/to/abc-123-def.jsonl -> abc-123-def
-    const basename = path.basename(filePath, '.jsonl');
-    // Session IDs are UUIDs, validate format
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(basename)) {
-        return basename;
-    }
-    return null;
-}
+import { isSessionExcluded, parseForIndex, SESSION_ID } from './session-exclusion.js';
 export async function syncConversations(sourceDir, destDir, options = {}) {
     const result = {
         copied: 0,
@@ -78,7 +70,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 // to summarize at all — is judged when it is parsed below, not here:
                 // judging here meant reading every summary-less file in full on every
                 // sync just to build this list.
-                if (!options.skipSummaries && extractSessionIdFromPath(destFile)) {
+                if (!options.skipSummaries && SESSION_ID.test(path.basename(destFile, '.jsonl'))) {
                     if (!archiveFileExists(summaryPathFor(destFile))) {
                         summaryCandidates.push(destFile);
                     }
@@ -93,15 +85,15 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         }
     }
     saveComparisons(hints, comparisons);
-    // Index copied files (unless skipIndex is set)
-    if (!options.skipIndex && filesToIndex.length > 0) {
-        const { initDatabase } = await import('./db.js');
-        const { parseGuarded } = await import('./conversation-guard.js');
-        const { indexExchanges } = await import('./index-exchanges.js');
-        // The embedding model is loaded by the first exchange that needs a vector
-        // (generateEmbedding does it) — a sync where nothing changed loads nothing.
-        const db = initDatabase();
-        try {
+    // Both stages must honor a previously recorded opt-out. Copy-only runs
+    // with no summary candidates still open neither the index nor the model.
+    if (!filesToIndex.length && !summaryCandidates.length)
+        return result;
+    const { initDatabase } = await import('./db.js');
+    const db = initDatabase();
+    try {
+        if (filesToIndex.length) {
+            const { indexExchanges } = await import('./index-exchanges.js');
             for (const work of filesToIndex) {
                 const { file } = work;
                 try {
@@ -109,7 +101,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                     // One pass: parse + exclusion markers. A file that cannot be read to
                     // the end throws here — it is reported below and NOT indexed this
                     // run (an unreadable file was once indexed as "no marker found").
-                    const { exchanges, excluded } = await parseGuarded(file, project, file);
+                    const { exchanges, excluded } = await parseForIndex(db, file, project);
                     // Guards, the already-indexed check and the write all live in
                     // indexExchanges; the coding agent is tagged on what it writes.
                     if (!excluded)
@@ -126,13 +118,9 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 }
             }
         }
-        finally {
-            db.close();
-        }
-    }
-    // Generate summaries for files that need them
-    if (!options.skipSummaries && summaryCandidates.length > 0) {
-        const { parseGuarded } = await import('./conversation-guard.js');
+        // Generate summaries for files that need them
+        if (!summaryCandidates.length)
+            return result;
         const { shouldIndexExchange } = await import('./noise.js');
         const { summarizeConversation } = await import('./summarizer.js');
         // The limit counts summary CALLS, not candidates. It used to be spent on
@@ -150,18 +138,20 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
             }
             try {
                 const project = path.basename(path.dirname(filePath));
-                const { exchanges, excluded } = await parseGuarded(filePath, project, filePath);
+                const { exchanges, excluded, sessionId } = await parseForIndex(db, filePath, project);
                 if (excluded) {
                     continue; // exclusion marker: never summarized
                 }
                 // Summarize what the index holds: worker prompts and machine noise are not conversation.
                 const toSummarize = exchanges.filter(shouldIndexExchange);
-                if (toSummarize.length === 0) {
+                if (toSummarize.length === 0 || isSessionExcluded(db, sessionId)) {
                     continue; // nothing to summarize yet — takes no slot
                 }
                 calls++;
                 console.error(`  Summarizing ${path.basename(filePath)} (${toSummarize.length} exchanges)...`);
                 const summary = await summarizeConversation(toSummarize);
+                if (isSessionExcluded(db, sessionId))
+                    continue;
                 writeSummary(summaryPathFor(filePath), summary);
                 result.summarized++;
             }
@@ -175,6 +165,9 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         if (waiting > 0) {
             console.error(`  (${waiting} more without a summary were not looked at — the limit of ${summaryLimit} summary calls per sync was reached)`);
         }
+        return result;
     }
-    return result;
+    finally {
+        db.close();
+    }
 }

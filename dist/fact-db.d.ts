@@ -84,7 +84,7 @@ export declare function deactivateFact(db: Database.Database, id: string): void;
 export declare function deleteFact(db: Database.Database, id: string): void;
 export declare function insertRevision(db: Database.Database, params: InsertRevisionParams): string;
 export declare function getRevisions(db: Database.Database, factId: string): FactRevision[];
-/** Options of searchSimilarFacts that only the injection selection (and its replay bench) passes. */
+/** Project-family and historical visibility options shared with injection replay. */
 export interface FactSearchOptions {
     /** Widen the project scope to the repository family (project-family.ts). */
     scopeFamily?: boolean;
@@ -225,7 +225,9 @@ export declare function searchAllFacts(db: Database.Database, embedding: number[
 }>;
 /** sqlite-vec's ceiling for one KNN (`LIMIT`/k above it is refused). */
 export declare const FACT_KNN_MAX = 4096;
-export interface FilteredFactSearch {
+export interface FilteredFactSearch extends FactSearchOptions {
+    /** Per-language visible shortlist limit. Direct searches may exhaust vec0. */
+    maxCandidates?: number;
     /** The project whose facts (plus global facts) are in scope; null = every scope. */
     project: string | null;
     /**
@@ -249,13 +251,9 @@ export interface FilteredFactHit {
 /**
  * Nearest facts under conditions that are applied BEFORE the cut to `limit`.
  *
- * searchSimilarFacts takes a fixed number of candidates (max(limit×2, 50) per table) and filters after
- * it; the MCP tools then filtered once more after ITS cut. A project whose facts sat behind other
- * projects' facts, or a category filter, came back with a few rows or none while matching facts existed
- * (measured: 3 returned of 14 in scope; `category=decision` → 0 with 2 in the top 50). Here the candidate
- * list grows ×4 until neither index can improve the top results or the sqlite-vec ceiling is reached.
- * `truncated` says when the ceiling prevented establishing the top results.
- * Both language indexes are searched (the best distance per fact wins), like searchSimilarFacts.
+ * Grow the candidate list ×4 while either language index could still improve the
+ * results. A caller's budget or the sqlite-vec ceiling can end the search early.
+ * Replay removes future rows before charging the visible candidate budget.
  */
 export declare function searchFactsFiltered(db: Database.Database, embedding: number[], opts: FilteredFactSearch): {
     results: FilteredFactHit[];
@@ -265,7 +263,7 @@ export declare function searchFactsFiltered(db: Database.Database, embedding: nu
 /** Max characters in one tag. Long enough for "needs-verification", short
  *  enough that a tag stays a label rather than a sentence. */
 export declare const MAX_TAG_LENGTH = 64;
-/** Max tags on one fact. Bounds the JSON column and keeps LIKE scans cheap. */
+/** Max tags on one fact. Bounds the JSON column and tag scans. */
 export declare const MAX_TAGS_PER_FACT = 32;
 /**
  * Normalize one user-supplied tag: trim, collapse inner whitespace to '-',

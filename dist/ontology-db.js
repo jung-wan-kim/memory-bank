@@ -650,6 +650,8 @@ function rowToFact(row) {
             : [],
         embedding,
         created_at: row['created_at'],
+        ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
+        ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
         updated_at: row['updated_at'],
         consolidated_count: row['consolidated_count'],
         is_active: Boolean(row['is_active']),

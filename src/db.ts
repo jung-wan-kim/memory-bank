@@ -26,9 +26,9 @@ export type VecDtype = 'float32' | 'int8';
 /** dtype + int8 scale of one vec0 table. float32 tables carry scale 1. */
 export interface VecQuant { dtype: VecDtype; scale: number }
 /** Legacy scale: vec_exchanges, and any int8 table with no recorded scale. */
-export const VEC_INT8_SCALE = 127;
+export const VEC_INT8_SCALE = 127; // Legacy vector encoding. // configurable-ok
 /** Scale scripts/migrate-vec-facts-int8.mjs records for the fact-side tables it converts. */
-export const FACT_VEC_INT8_SCALE = 600;
+export const FACT_VEC_INT8_SCALE = 600; // On-disk fact vector format. // configurable-ok
 /** Per-table scale record. A missing row means the legacy 127. */
 export const VEC_INT8_SCALE_TABLE = 'vec_int8_scale';
 /** The fact-side vec0 tables (per-table scale, compaction, int8 migration). */
@@ -219,7 +219,7 @@ function narrowFtsUpdateTrigger(db: Database.Database): void {
  * measured; the interval of the session-start maintenance, the other cleanup
  * that is not done per open.
  */
-export const FACTS_ACTIVE_INDEX_REDROP_MS = 6 * 60 * 60 * 1000;
+export const FACTS_ACTIVE_INDEX_REDROP_MS = 6 * 60 * 60 * 1000; // Index migration cooldown. // configurable-ok
 const FACTS_ACTIVE_INDEX_DROPPED_AT = 'idx_facts_active_dropped_at';
 
 function dropFactsActiveIndex(db: Database.Database): void {
@@ -631,7 +631,7 @@ export function initDatabase(): Database.Database {
   // not addressable by the user; tags are the one axis a person controls
   // directly — arbitrary labels for review layers ("verified"), cross-project
   // grouping ("mobile"), or case collection ("bug-report"). NULL means
-  // untagged; the column is never written by the automatic pipeline.
+  // untagged. Rewrites archive the previous verified review in fact-db.ts.
   if (!factColumnNames.has('tags')) {
     db.prepare('ALTER TABLE facts ADD COLUMN tags TEXT').run();
   }
@@ -761,7 +761,7 @@ export function initDatabase(): Database.Database {
  * archived transcript, which the `read` tool serves. Applies to rows written
  * from now on; existing rows are left as they are.
  */
-export const TOOL_INPUT_MAX_CHARS = 1000;
+export const TOOL_INPUT_MAX_CHARS = 1000; // Persisted tool preview format. // configurable-ok
 
 function capToolInput(json: string): string {
   if (json.length <= TOOL_INPUT_MAX_CHARS) return json;
@@ -1068,7 +1068,7 @@ export function deleteExchange(db: Database.Database, id: string): void {
  * bounded only by row count (2,000) held it for over 5s on a large DB: each
  * row is an FTS delete (its whole text tokenized again) and a vec0 delete.
  */
-export const DELETE_BATCH_MAX_MS = 400;
+export const DELETE_BATCH_MAX_MS = 400; // Shared lock budget for batched deletes. // configurable-ok
 
 /**
  * Pause between two delete batches. A process waiting for the lock retries at
@@ -1076,7 +1076,7 @@ export const DELETE_BATCH_MAX_MS = 400;
  * other at once leave it microseconds to land in, and it starves until its 5s
  * are over. The pause is longer than its longest sleep.
  */
-export const DELETE_BATCH_PAUSE_MS = 120;
+export const DELETE_BATCH_PAUSE_MS = 120; // Pause paired with the shared lock budget. // configurable-ok
 
 export interface DeleteExchangesOptions {
   /** Commit the batch once it has taken this long (default DELETE_BATCH_MAX_MS). 0 = one row per batch. */

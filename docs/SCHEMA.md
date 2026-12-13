@@ -1,5 +1,23 @@
 # Database Schema
 
+## Facts and session processing
+
+The conversation tables below can be rebuilt from the local archive. Preserve the fact layer and its processing state when rebuilding. The following fields are added on demand, so a database that has never used a feature can lack its column.
+
+| Location | Meaning and upgrade behavior |
+| --- | --- |
+| `extraction_log.extracted` | A nonnegative number counts extracted facts. Negative values identify a seeded session (`-1`), a permanent failure (`-2`), a live claim (`-3`), a retryable internal failure (`-4`) or an explicit exclusion (`-5`). An exclusion revokes a pending claim and survives a restart. It does not erase previously stored conversations or decisions. |
+| `extraction_log.seen_versions` | JSON groups the SHA-256 digests of the exchange ID, question and answer into `done` and `deferred`. An older completion with a matching row count establishes its first baseline without calling a model again. Earlier text changes cannot be inferred from that count. |
+| `facts.source_exchange_ids` | Newly extracted facts refer to the exchanges in the batch presented to the model. The batch identifies possible evidence. It does not prove that every exchange supports that statement. Older facts can refer to an entire session. |
+| `facts.created_at`, `facts.content_at` and `facts.statement_window` | Creation time keeps the ingestion cursor stable. The statement window records the surviving version's source interval at merge time. It can predate insertion. Legacy content times are a fallback when no source time can be resolved. Overlapping or partially resolved source evidence defers automatic replacement. |
+| `facts.consolidated_count` | A cumulative weight used for ranking. It can increase on duplicate merges and revisions. Only the user can give a sentence the `verified` label. |
+| `facts.tags` and `facts.review_history` | A rewrite moves the previous `verified` label to an array of records containing `tag`, `content_sha256` and `archived_at`. Other labels remain active. The archive time describes when the review was retired. |
+| Exact-deduplication backups, `restore_done` | Restoration and the receipt for the surviving fact share a transaction. A repeated restore cannot subtract the same count twice. For a legacy backup the first restore checks whether a removed row still has the cleanup timestamp. |
+
+Before opening the index for an excluded session, the end-of-session worker stages an empty private file next to the database. Its suffix is `.excluded-` followed by the session ID's SHA-256 digest. If the database was busy, the next extraction checks the file and records the exclusion before attempting a claim. Keep a pending file with its database until the exclusion is committed. If the filesystem and the database both reject writes, the worker stops that attempt but cannot make the exclusion durable.
+
+Use the fact-layer backup when preserving local review and extraction state. A file exchange between devices transfers only the fields selected by the exporter.
+
 ## Tables
 
 ### `exchanges`

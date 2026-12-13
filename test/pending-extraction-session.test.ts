@@ -3,7 +3,8 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pendingExtractionCoreQuery, EXTRACTION_STATE, MAX_INTERNAL_RETRIES, CLAIM_LEASE_MINUTES } from '../src/pending-extraction.js';
+import { pendingExtractionCoreQuery, EXTRACTION_STATE, MAX_INTERNAL_RETRIES, CLAIM_LEASE_MINUTES, claimSessionSql, renewClaimSql, failureMarkerUpsertSql } from '../src/pending-extraction.js';
+import { isSessionExcluded, markSessionExcluded } from '../src/session-exclusion.js';
 
 /**
  * "backfill 이 이 세션을 집는가"를 한 세션에 대해 묻는 꼴 (2026-11-11, 2차 검수 R2-CE-03).
@@ -58,6 +59,39 @@ afterEach(() => {
 });
 
 describe('pending 술어를 한 세션에 대해 묻기', () => {
+  it('revokes an active owner and persists the opt-out through a restart and repeated claims', () => {
+    seed('private', 2);
+    seed('kept', 2);
+    expect(picks('private')).toBe(true);
+    db.prepare(claimSessionSql('worker')).run('private', minutesAgo(0), 'original');
+    markSessionExcluded(db, 'private');
+    expect(db.prepare(renewClaimSql()).run(minutesAgo(0), 'private', 'original').changes).toBe(0);
+    expect(db.prepare(failureMarkerUpsertSql()).run('private', minutesAgo(0), -4, 1, 'original').changes).toBe(0);
+    db.close();
+    db = new Database(path.join(tmp, 't.sqlite'));
+    markSessionExcluded(db, 'private');
+    expect(isSessionExcluded(db, 'private')).toBe(true);
+    expect(db.prepare('SELECT claim_owner FROM extraction_log').get()).toEqual({ claim_owner: null });
+    for (const variant of ['hook', 'worker'] as const) {
+      expect(db.prepare(claimSessionSql(variant)).run('private', minutesAgo(0), 'next').changes).toBe(0);
+    }
+    expect(picks('private')).toBe(false);
+    expect([...pendingList()]).toEqual(['kept']);
+  });
+
+  it('works without migration on a pre-log database, including an old log without claim_owner', () => {
+    db.exec('DROP TABLE extraction_log');
+    expect(isSessionExcluded(db, 'private')).toBe(false);
+    markSessionExcluded(db, 'private');
+    expect(isSessionExcluded(db, 'private')).toBe(true);
+    seed('retry', 2);
+    marker('retry', EXTRACTION_STATE.RETRIABLE_INTERNAL, 1);
+    expect(picks('retry')).toBe(true);
+    markSessionExcluded(db, 'retry');
+    expect(picks('retry')).toBe(false);
+    expect(isSessionExcluded(db, 'retry')).toBe(true);
+  });
+
   it('세션마다 답이 전체 목록과 같다 — 대상·마커·교환 수·제외 프로젝트·서브에이전트·재시도·claim', () => {
     seed('plain', 3);
     seed('one-exchange', 1);

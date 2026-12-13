@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import type { ExtractedFact } from './types.js';
+import { type ExtractionInput } from './extraction-input.js';
 export declare const EXTRACTION_SYSTEM_PROMPT = "You are an expert at extracting long-term facts from conversations.\n\n## Rules\n- 1 fact = 1 sentence (concise)\n- Ignore trivial exchanges (greetings, \"yes\", \"thanks\")\n- Code snippets are NOT facts - extract only decisions/patterns\n- Credentials are NOT facts - never copy an API key, token, password or any other\n  secret value into a fact (that a credential exists, or where it is kept, can be one)\n- No duplicate facts within the same batch\n- Prefer durable facts (decisions, conventions, constraints, lessons) over\n  session-ephemeral details (\"user is currently editing file X\" is NOT a fact)\n- The session's environment is NOT a fact: where the project folder is, that it\n  is a git repository, which branch is checked out\n- Capture problem\u2192solution lessons as \"pattern\"\n  (e.g., \"X error in this project is caused by Y and fixed by Z\")\n\n## scope determination\n- project: specific files/paths/DB/API/framework/business logic\n- global: coding style, language/response format, common tool usage\n\n## Output format (JSON array)\n[\n  {\n    \"fact\": \"<one English sentence stating the fact>\",\n    \"fact_kr\": \"<the same sentence in natural Korean>\",\n    \"category\": \"decision\",\n    \"scope_type\": \"project\",\n    \"confidence\": 0.9\n  }\n]\n(This shows the shape only. Write real sentences in \"fact\" and \"fact_kr\" \u2014 never copy the bracketed text.)\n\n## fact_kr rules\n- Natural Korean translation of \"fact\"\n- Keep technical terms (API/tool/framework names, file paths, commands) in English\n\n## category choices\n- decision: architecture/technology decisions\n- preference: user preferences\n- pattern: repeated patterns\n- knowledge: project knowledge\n- constraint: constraints\n\n## confidence criteria\n- 0.9+: explicit decision/declaration\n- 0.7-0.9: inferred from behavior\n- Below 0.7: do not extract";
 /** 선점(claim)을 잃어 작업을 중단할 때 던진다. 호출자는 이것을 실패가 아니라
  *  "다른 러너가 이 세션을 가져갔다"로 읽어야 한다 — 예산을 소모하지 않는다. */
@@ -98,7 +99,7 @@ export declare function extractFactsFromExchanges(db: Database.Database, session
  * 되어 다른 워커가 선점하는 것을 막는다(R7 HIGH-1). throw 하면 즉시 중단한다 —
  * 이미 claim 을 잃었다는 뜻이므로 계속하면 중복 작업이다.
  */
-renewLease?: () => void): Promise<ExtractedFact[]>;
+renewLease?: () => void, input?: ExtractionInput): Promise<ExtractedFact[]>;
 export declare function saveExtractedFacts(db: Database.Database, facts: ExtractedFact[], project: string, sourceExchangeIds: string[], codingAgent?: string, 
 /**
  * 🚨 저장 구간은 파이프라인에서 **가장 긴** 단계다 — fact 당 임베딩 2회 +
@@ -117,7 +118,7 @@ renewLease?: () => void,
  * 둘을 원자적으로 묶으면 창의 크기와 무관하게 닫힌다: 커밋 순간 소유권이 없으면
  * fact 도 남지 않으므로 중복이 생길 수 없다.
  */
-commitMarker?: (extracted: number, saved: number) => number): Promise<string[]>;
+commitMarker?: (extracted: number, saved: number) => number, batchSources?: ReadonlyMap<ExtractedFact, string[]>): Promise<string[]>;
 /**
  * 추출 실패의 분류 — **라우팅(예산 소모 여부)과 보고(로그·카운터)가 같은 정의를 쓴다.**
  *
@@ -162,6 +163,8 @@ export interface ExtractionStats {
     rejectedInvalid?: Record<string, number>;
     /** 이번 추출이 읽은 그 세션의 교환 수 — 완료 마커(seen_exchanges)에 남긴다 */
     seenExchanges?: number;
+    /** Only link a candidate to exchanges from the prompt that produced it. */
+    sources?: Map<ExtractedFact, string[]>;
 }
 /** runFactExtraction 의 결과. `skipped` 가 있으면 이 세션은 이번 실행에서 처리되지 않았다. */
 export interface ExtractionRunResult {
@@ -175,7 +178,7 @@ export interface ExtractionRunResult {
     rejectedInvalid?: Record<string, number>;
     /** project 사실을 받은 경로가 아닌 본 저장소 루트에 묶었을 때만 — 그 루트(worktree 세션) */
     scopeProject?: string;
-    skipped?: 'claim_not_acquired' | 'claim_error' | 'excluded_project' | 'excluded_project_unmarked' | 'not_indexed' | 'no_new_exchanges';
+    skipped?: 'claim_not_acquired' | 'claim_error' | 'excluded_project' | 'excluded_project_unmarked' | 'not_indexed' | 'no_new_exchanges' | 'excluded_marker';
 }
 export declare function runFactExtraction(db: Database.Database, sessionId: string, project: string, codingAgent?: string, 
 /**

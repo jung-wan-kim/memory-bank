@@ -276,8 +276,8 @@ directory to resolve — gets no LLM call at all: the result is an error that na
 
 ## tag_fact
 
-Add, remove or replace the user tags of a fact. Tags are the one label the user controls; the automatic
-pipeline never writes them.
+Add, remove or replace a fact's labels. When consolidation changes the wording,
+the prior `verified` review goes into history. Other labels remain on the fact.
 
 **Tool name:** `mcp__plugin_memory-bank_memory-bank__tag_fact`
 

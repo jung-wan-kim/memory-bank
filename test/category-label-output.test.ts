@@ -120,7 +120,7 @@ describe('세션 시작 블록 (scripts/fact-consolidate-hook.js)', () => {
     expect(lines[0]).toBe('# Project Key Facts (auto-recalled)');
     const factLines = lines.slice(1);
     expect(factLines).toHaveLength(STORED.length); // 줄바꿈이 든 category 가 줄을 늘리지 않는다
-    const shape = new RegExp(`^- \\[${FIVE}\\] Stored fact (\\d+) of the category label test \\(\\d+x confirmed\\)$`);
+    const shape = new RegExp(`^- \\[${FIVE}\\] Stored fact (\\d+) of the category label test \\(consolidated count: \\d+\\)$`);
     const labelOf = new Map<number, string>();
     for (const line of factLines) {
       const m = shape.exec(line);

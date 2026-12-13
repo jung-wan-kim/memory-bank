@@ -250,6 +250,9 @@ async function main() {
             buckets.transient += 1;
             escalateFailures += 1;
             log(`session ${next.sid}: ERROR (excluded_project_unmarked) — 제외 마커 미기록, 다음 run 재선정 · 점검 필요`);
+          } else if (result.skipped === 'excluded_marker') {
+            // SessionEnd or a sync can register the opt-out after we selected the session.
+            log(`session ${next.sid}: skip (excluded_marker) — 사용자 제외 표식`);
           } else if (result.skipped === 'excluded_project') {
             // 정상 흐름이다 — 영구 마커가 써졌고 재시도 대상이 아니다. 이걸 transient+
             // escalate 로 세면 "다음 run 재시도"·"INTERNAL failures" 가 둘 다 거짓이

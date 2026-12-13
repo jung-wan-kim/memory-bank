@@ -29,8 +29,8 @@ import { buildReembedPending } from '../dist/reembed-selector.js';
 const FACTS_ONLY = process.argv.includes('--facts-only');
 const maxExArg = process.argv.indexOf('--max-exchanges');
 const MAX_EXCHANGES = maxExArg > -1 ? parseInt(process.argv[maxExArg + 1], 10) : Infinity;
-const BATCH = 200;
-const WAL_CHECKPOINT_EVERY_BATCHES = 10; // ~2000 rows between WAL truncations
+const BATCH = 200; // Existing exchange batch size for the checkpoint policy. // configurable-ok
+const WAL_CHECKPOINT_EVERY_BATCHES = 10; // ~2000 rows between WAL truncations // configurable-ok
 
 // A heavy writer with many long-lived concurrent readers (every session's MCP
 // server holds the DB open) starves SQLite's auto-checkpoint: the checkpointer
@@ -97,13 +97,9 @@ function releaseLock() {
 }
 
 async function reembedFacts(db) {
-  let existingKr = new Set();
-  try {
-    existingKr = new Set(db.prepare('SELECT id FROM vec_facts_kr_rowids').all().map((r) => r.id));
-  } catch { /* fallback to full KR rebuild */ }
-
   const pending = db.prepare(`
-    SELECT f.id, f.fact, f.fact_kr, f.embedding_version
+    SELECT f.id, f.fact, f.fact_kr, f.embedding_version,
+      EXISTS (SELECT 1 FROM vec_facts_kr_rowids k WHERE k.id = f.id) AS has_kr
     FROM facts f
     WHERE f.is_active = 1
       AND (
@@ -115,6 +111,10 @@ async function reembedFacts(db) {
   `).all(EMBEDDING_VERSION);
   if (pending.length) log(`facts: ${pending.length} rows to re-embed`);
 
+  // A pull can rewrite or retire this id while the model is running. Only
+  // publish vectors for the exact pair read above, under the same write lock.
+  const publish = db.prepare(`UPDATE facts SET embedding = ?, embedding_version = ?
+    WHERE id = ? AND is_active = 1 AND fact = ? AND fact_kr IS ? AND embedding_version IS ?`);
   let done = 0;
   for (const row of pending) {
     if (migrationActive()) {
@@ -124,28 +124,27 @@ async function reembedFacts(db) {
     const emb = await generateEmbedding(row.fact);
     const buf = Buffer.from(new Float32Array(emb).buffer); // facts.embedding column stays float32 (canonical source)
     // Rebuild KR vector when version changed OR when vec_facts_kr is missing this row
-    const needKr = Boolean(row.fact_kr) && (row.embedding_version !== EMBEDDING_VERSION || !existingKr.has(row.id));
+    const needKr = Boolean(row.fact_kr) && (row.embedding_version !== EMBEDDING_VERSION || !row.has_kr);
     const krEmb = needKr ? await generateEmbedding(row.fact_kr) : null;
     const tx = db.transaction(() => {
+      if (!publish.run(buf, EMBEDDING_VERSION, row.id, row.fact, row.fact_kr, row.embedding_version).changes) return false;
       // dtype/scale read INSIDE the tx — serialized against a migration swap
       // because tx.immediate() below takes the write lock before this read.
       const qF = getVecQuant(db, 'vec_facts');
       const qK = getVecQuant(db, 'vec_facts_kr');
-      db.prepare('UPDATE facts SET embedding = ?, embedding_version = ? WHERE id = ?')
-        .run(buf, EMBEDDING_VERSION, row.id);
       db.prepare('DELETE FROM vec_facts WHERE id = ?').run(row.id);
       db.prepare(`INSERT INTO vec_facts (id, embedding) VALUES (?, ${vecParamSql(qF)})`).run(row.id, embeddingToVecBlob(emb, qF));
       if (needKr) {
         db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(row.id);
         if (krEmb) {
           db.prepare(`INSERT INTO vec_facts_kr (id, embedding) VALUES (?, ${vecParamSql(qK)})`).run(row.id, embeddingToVecBlob(krEmb, qK));
-          existingKr.add(row.id);
         }
       } else if (!row.fact_kr) {
         db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(row.id);
       }
+      return true;
     });
-    tx.immediate(); // a deferred BEGIN reads first and hits BUSY_SNAPSHOT if another writer commits before our upgrade
+    if (!tx.immediate()) continue; // A newer snapshot remains eligible for the next pass.
     done += 1;
     if (done % 500 === 0) log(`facts: ${done}/${pending.length}`);
     if (done % (BATCH * WAL_CHECKPOINT_EVERY_BATCHES) === 0) checkpointWal(db);
@@ -158,25 +157,27 @@ async function reembedFacts(db) {
 }
 
 async function embedKoreanFacts(db) {
-  let existing = new Set();
-  try {
-    existing = new Set(db.prepare('SELECT id FROM vec_facts_kr').all().map((r) => r.id));
-  } catch { /* table scan unsupported → rebuild all */ }
-
-  const rows = db.prepare(
-    "SELECT id, fact_kr FROM facts WHERE is_active = 1 AND fact_kr IS NOT NULL AND fact_kr != ''"
-  ).all().filter((r) => !existing.has(r.id));
+  // A stale English version needs the paired rebuild, not a KR-only repair.
+  // Only bring missing entries across the JS boundary, including their EN text.
+  const rows = db.prepare(`SELECT f.id, f.fact, f.fact_kr FROM facts f
+    WHERE f.is_active = 1 AND f.embedding_version = ? AND f.fact_kr IS NOT NULL AND f.fact_kr != ''
+      AND NOT EXISTS (SELECT 1 FROM vec_facts_kr_rowids k WHERE k.id = f.id)`
+  ).all(EMBEDDING_VERSION);
   if (rows.length) log(`facts-kr: ${rows.length} Korean vectors to build`);
 
+  const stillCurrent = db.prepare(`SELECT 1 FROM facts
+    WHERE id = ? AND is_active = 1 AND fact = ? AND fact_kr = ? AND embedding_version = ?`);
   let done = 0;
   for (const row of rows) {
     const emb = await generateEmbedding(row.fact_kr);
     const tx = db.transaction(() => {
+      if (!stillCurrent.get(row.id, row.fact, row.fact_kr, EMBEDDING_VERSION)) return false;
       const qK = getVecQuant(db, 'vec_facts_kr');
       db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(row.id);
       db.prepare(`INSERT INTO vec_facts_kr (id, embedding) VALUES (?, ${vecParamSql(qK)})`).run(row.id, embeddingToVecBlob(emb, qK));
+      return true;
     });
-    tx.immediate(); // write lock before the dtype/scale read (see reembedFacts)
+    if (!tx.immediate()) continue;
     if (++done % 500 === 0) log(`facts-kr: ${done}/${rows.length}`);
   }
   if (rows.length) log(`facts-kr: done (${done})`);

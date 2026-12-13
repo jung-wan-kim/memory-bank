@@ -60,6 +60,8 @@ export declare const EXTRACTION_STATE: {
     /** 처리 중 선점(claim). 리스 만료 후에는 pending 으로 되돌아온다. */
     readonly CLAIMED: -3;
     readonly RETRIABLE_INTERNAL: -4;
+    /** Explicit user opt-out. Neither a resumed hook nor a backfill may overwrite it. */
+    readonly EXCLUDED: -5;
 };
 /** 내부 실패 재시도 예산 — 소진하면 PERMANENT 로 승격(무한 재시도 방지). */
 export declare const MAX_INTERNAL_RETRIES = 3;

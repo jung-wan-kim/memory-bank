@@ -6,6 +6,8 @@ tmp/
 *.db
 *.db-shm
 *.db-wal
+*.db.excluded-*
+*.sqlite.excluded-*
 .env
 .claude/settings.local.json
 supabase/.temp/

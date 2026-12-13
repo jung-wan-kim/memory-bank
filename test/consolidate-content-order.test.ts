@@ -50,8 +50,10 @@ vi.mock('../src/embeddings.js', () => ({
 
 import { callHaiku, parseJsonResponse } from '../src/llm.js';
 import { initDatabase } from '../src/db.js';
-import { insertFact, ensureFactContentAtColumn, factContentTimes } from '../src/fact-db.js';
+import { insertFact, ensureFactContentAtColumn, factContentTimes, getActiveFact } from '../src/fact-db.js';
+import { formatInjectBlock } from '../src/inject-select.js';
 import { consolidateAllPending, applyConsolidationResult, buildConsolidationPrompt } from '../src/consolidator.js';
+import { detectRelations } from '../src/ontology-classifier.js';
 import type { Fact } from '../src/types.js';
 
 const restoreConsole = suppressConsole();
@@ -78,10 +80,10 @@ describe('the pair is ordered by when its content was stated', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function seed(fact: string, at: string, opts: { count?: number; sources?: string[] } = {}): string {
+  function seed(fact: string, at: string, opts: { count?: number; sources?: string[]; embedding?: number[] } = {}): string {
     const id = insertFact(db, {
       fact, category: 'decision', scope_type: 'project', scope_project: '/proj',
-      source_exchange_ids: opts.sources ?? [], embedding: BASE,
+      source_exchange_ids: opts.sources ?? [], embedding: opts.embedding ?? BASE,
     });
     db.prepare('UPDATE facts SET created_at = ?, updated_at = ?, consolidated_count = ? WHERE id = ?').run(at, at, opts.count ?? 1, id);
     return id;
@@ -100,6 +102,140 @@ describe('the pair is ordered by when its content was stated', () => {
       is_active: Boolean(r.is_active),
     };
   };
+
+  function exchange(id: string, at: string) {
+    db.prepare(`INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end)
+      VALUES (?, '/proj', ?, 'question', 'answer', 'fixture', 1, 2)`).run(id, at);
+  }
+
+  async function supersedes(id: string) {
+    vi.mocked(parseJsonResponse).mockReturnValueOnce({ has_relation: true, relation_type: 'SUPERSEDES', reasoning: 'changed' });
+    await detectRelations(db, factOf(id));
+    vi.clearAllMocks();
+    return db.prepare('SELECT source_fact_id, target_fact_id FROM ontology_relations').all();
+  }
+
+  it.each([1, 215])('orders both the graph and the merge by the exchanges, with March stored on day %i', async (stored) => {
+    exchange('march', '2026-03-01 00:00:00');
+    exchange('september', '2026-09-01T09:00:00+09:00');
+    const latest = seed('Use pnpm for this repository.', day(185), { sources: ['september'] });
+    const backfilled = seed('Use npm for this repository.', day(stored), { sources: ['march'] });
+    expect(await supersedes(backfilled)).toEqual([{ source_fact_id: latest, target_fact_id: backfilled }]);
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'replaced' });
+    await consolidateAllPending(db, null, { now: new Date(day(250)) });
+    expect(prompts()).toEqual([buildConsolidationPrompt(row(backfilled).fact, row(latest).fact)]);
+    expect(row(latest).is_active).toBe(1);
+    expect(row(backfilled).is_active).toBe(0);
+    expect(contentAt(latest)).toBe('2026-09-01T00:00:00.000Z');
+  });
+
+  it('does not mistake legacy content_at based on a late import for source evidence', async () => {
+    exchange('march', '2026-03-01T00:00:00Z');
+    exchange('september', '2026-09-01T00:00:00Z');
+    const a = seed('Use npm for the project', '2026-01-01', { sources: ['march'] });
+    const b = seed('Use pnpm for the project', '2026-09-01', { sources: ['september'] });
+    ensureFactContentAtColumn(db);
+    db.prepare('UPDATE facts SET content_at = ? WHERE id = ?').run('2026-10-01T00:00:00Z', a);
+    expect(await supersedes(a)).toEqual([{ source_fact_id: b, target_fact_id: a }]);
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'replaced' });
+    await consolidateAllPending(db, null, { now: new Date('2026-12-01') });
+    expect(row(a).is_active).toBe(0);
+    expect(row(b).is_active).toBe(1);
+  });
+
+  it('retains the statement time across a backfilled evolution and a third, intermediate decision', async () => {
+    exchange('first', day(1));
+    exchange('last', day(5));
+    exchange('middle', day(3));
+    const a = seed('Use version one', day(13), { sources: ['first'] });
+    const b = seed('Use version three', day(10), { sources: ['last'] });
+    verdict({ relation: 'EVOLUTION', merged_fact: '', reason: 'moved' });
+    await consolidateAllPending(db, null);
+    expect(row(a).fact).toBe('Use version three');
+    expect(row(b).is_active).toBe(0);
+    expect(contentAt(a)).toBe(day(5));
+    const c = seed('Use version two', day(16), { sources: ['middle'] });
+    expect(await supersedes(c)).toEqual([{ source_fact_id: a, target_fact_id: c }]);
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'replaced' });
+    await consolidateAllPending(db, null);
+    expect(row(c).is_active).toBe(0);
+    expect(row(a).is_active).toBe(1);
+  });
+
+  it.each(['tie', 'overlap', 'partial'])('does not supersede either decision with %s source evidence', async (kind) => {
+    exchange('a', day(2));
+    exchange('b', day(kind === 'tie' ? 2 : 1));
+    exchange('c', day(3));
+    const a = seed('Use version one', day(10), { sources: ['a'] });
+    const sources = kind === 'tie' ? ['b'] : ['b', kind === 'overlap' ? 'c' : 'missing'];
+    const b = seed('Use version two', day(11), { sources });
+    expect(await supersedes(b)).toEqual([]);
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'replaced' });
+    await consolidateAllPending(db, null);
+    expect(row(a).is_active).toBe(1);
+    expect(row(b).is_active).toBe(1);
+  });
+
+  it('skips a tied neighbour without hiding the next, clearly older comparison', async () => {
+    exchange('older', day(1));
+    exchange('current', day(3));
+    seed('Use version three with new settings', day(6), { sources: ['current'] });
+    // Force the older neighbour to rank second regardless of tied vector order.
+    const vector = [...BASE];
+    vector[0] += 0.04;
+    const older = seed('Use version one', day(7), { sources: ['older'], embedding: vector });
+    seed('Use version three', day(8), { sources: ['current'] });
+    verdict({ relation: 'INDEPENDENT', merged_fact: '', reason: 'separate' });
+    await consolidateAllPending(db, { createdAt: day(7), id: older });
+    expect(prompts()).toEqual([buildConsolidationPrompt('Use version one', 'Use version three')]);
+  });
+
+  it('does not apply a verdict after a source timestamp changes direction during the call', async () => {
+    exchange('first', day(1));
+    exchange('last', day(3));
+    const a = seed('Use version one', day(8), { sources: ['first'] });
+    const b = seed('Use version three', day(9), { sources: ['last'] });
+    vi.mocked(callHaiku).mockImplementationOnce(async () => {
+      db.prepare('UPDATE exchanges SET timestamp = ? WHERE id = ?').run(day(4), 'first');
+      return '{}';
+    });
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'replaced' });
+    const result = await consolidateAllPending(db, { createdAt: day(8), id: a });
+    expect(result.changedPairs).toBe(1);
+    expect(row(a).is_active).toBe(1);
+    expect(row(b).is_active).toBe(1);
+  });
+
+  it('does not write the old graph direction if source timing reverses during classification', async () => {
+    exchange('first', day(1));
+    exchange('last', day(3));
+    const a = seed('Use version one', day(8), { sources: ['first'] });
+    seed('Use version three', day(9), { sources: ['last'] });
+    vi.mocked(callHaiku).mockImplementationOnce(async () => {
+      db.prepare('UPDATE exchanges SET timestamp = ? WHERE id = ?').run(day(4), 'first');
+      return '{}';
+    });
+    expect(await supersedes(a)).toEqual([]);
+  });
+
+  it('does not promote a whole-session range to an exact storage date after a merge', async () => {
+    for (const n of [1, 2, 3, 4]) exchange('turn-' + n, day(n));
+    const a = seed('Use version one', day(8), { sources: ['turn-1'] });
+    seed('Use version three', day(9), { sources: ['turn-2', 'turn-4'] });
+    verdict({ relation: 'EVOLUTION', merged_fact: '', reason: 'moved' });
+    await consolidateAllPending(db, null);
+    expect(row(a).fact).toBe('Use version three');
+    const shown = formatInjectBlock([{ fact: getActiveFact(db, a)!, note: '' }]).lines.join('\n');
+    expect(shown).not.toContain(day(8).slice(0, 10));
+    expect(shown).not.toContain(day(1).slice(0, 10));
+    expect(shown).toContain(day(2).slice(0, 10) + '–' + day(4).slice(0, 10));
+    const c = seed('Use version two', day(10), { sources: ['turn-3'] });
+    expect(await supersedes(c)).toEqual([]);
+    verdict({ relation: 'CONTRADICTION', merged_fact: '', reason: 'ambiguous' });
+    await consolidateAllPending(db, null);
+    expect(row(c).is_active).toBe(1);
+    expect(row(a).is_active).toBe(1);
+  });
 
   it('after EVOLUTION the older row holds the later sentence: a fact created between the two is the EXISTING one of the next pair', async () => {
     const a = seed('Sessions are stored in memory', day(1));

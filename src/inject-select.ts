@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { l2DistanceToSimilarity } from './db.js';
-import { factVectorDistance, searchSimilarFacts } from './fact-db.js';
+import { factVectorDistance, searchFactsFiltered } from './fact-db.js';
 import { getRelatedFacts } from './ontology-db.js';
 import { truncateFact } from './fact-text.js';
 import { categoryLabel } from './fact-validity.js';
@@ -14,21 +14,21 @@ import type { Fact, OntologyRelation } from './types.js';
  * pipeline would measure that copy.
  */
 
-export const TOP_K = 5;
+export const TOP_K = 5; // Evaluated together with the baseline margin. // configurable-ok
 // Probe-baseline relevance gate (e5 scores are compressed, so absolute
 // thresholds cannot separate relevant from irrelevant). A fact is injected
 // only when sim(query, fact) exceeds the query's own background baseline by
 // this margin. Measured on KR/EN real-DB pairs: related +0.047~+0.123,
 // unrelated -0.028~-0.091; long compound "memory" facts can leak in at
 // +0.04~+0.045, so the margin sits just above that noise band.
-export const BASELINE_MARGIN = 0.045;
-export const MAX_CONTEXT_FACTS = 8;
+export const BASELINE_MARGIN = 0.045; // Measured separation above. // configurable-ok
+export const MAX_CONTEXT_FACTS = 8; // Shared replay and prompt output contract. // configurable-ok
 // Token budget: fact 평균 140자·p90 207자 실측 — 절단 없이 8건이면 ~470 tok/프롬프트.
 // fact 당 160자(fact-text.ts FACT_CHAR_CAP) + 블록 1,000자 예산으로 상한. 잘린 내용이 필요하면 search_facts 로 조회.
-export const BLOCK_CHAR_BUDGET = 1000;
+export const BLOCK_CHAR_BUDGET = 1000; // Replay uses the same output budget. // configurable-ok
 export const BLOCK_HEADER = '📌 관련 과거 결정:';
 /** Neighbours per seed whose margin is computed when the relation gate is on (relation degree reaches 122 live). */
-export const REL_SCORE_CAP = 30;
+export const REL_SCORE_CAP = 30; // Replay comparison bound. // configurable-ok
 
 /**
  * Selection knobs the replay bench varies. The live hook passes
@@ -79,6 +79,8 @@ export interface SelectedLine {
 }
 
 export interface InjectSelection {
+  /** True when a language index could still contain a better in-scope result. */
+  searchTruncated: boolean;
   /** KNN rows that survived the scope filter (≤ TOP_K). */
   candidates: number;
   /** sim − baseline of each candidate, in rank order. */
@@ -151,7 +153,10 @@ export function selectInjectFacts(
 ): InjectSelection {
   let tStage = Date.now();
   // threshold 0: take top-k by distance, then gate by baseline margin below
-  const candidates = searchSimilarFacts(db, embedding, project, TOP_K, 0, {
+  // One expansion (50 → 200) per language on the interactive path. Keep the
+  // same work budget in replay, independent of machine speed or cache warmth.
+  const { results: candidates, truncated: searchTruncated } = searchFactsFiltered(db, embedding, {
+    project, limit: TOP_K, threshold: 0, maxCandidates: 200,
     scopeFamily: opts.scopeFamily, visibleId: opts.visibleFactId,
   });
   const search_ms = Date.now() - tStage;
@@ -159,7 +164,7 @@ export function selectInjectFacts(
   const gated = scored.filter((r) => r.margin >= BASELINE_MARGIN);
   const topMargins = scored.map((r) => r.margin);
   if (gated.length === 0) {
-    return { candidates: candidates.length, topMargins, gated, lines: [], relGatedOut: 0, relUnscored: 0, timings: { search_ms } };
+    return { candidates: candidates.length, searchTruncated, topMargins, gated, lines: [], relGatedOut: 0, relUnscored: 0, timings: { search_ms } };
   }
 
   tStage = Date.now();
@@ -191,7 +196,7 @@ export function selectInjectFacts(
     }
   }
   return {
-    candidates: candidates.length, topMargins, gated, lines, relGatedOut, relUnscored,
+    candidates: candidates.length, searchTruncated, topMargins, gated, lines, relGatedOut, relUnscored,
     timings: { search_ms, related_ms: Date.now() - tStage },
   };
 }
@@ -206,7 +211,9 @@ export function formatInjectBlock(items: ReadonlyArray<{ fact: Fact; note: strin
   let blockChars = BLOCK_HEADER.length;
   let shown = 0;
   for (const { fact, note } of items) {
-    const dateStr = fact.created_at.slice(0, 10);
+    const [from, to] = (fact.statement_window ?? fact.content_at ?? fact.created_at)
+      .split('/').map(date => date.slice(0, 10));
+    const dateStr = to && from !== to ? from + '–' + to : from;
     // categoryLabel, not the stored value: a row stored before the writers folded categories can hold anything.
     const line = `- ${note ? note + ' ' : ''}[${categoryLabel(fact.category)}] ${truncateFact(fact.fact)} (${dateStr})`;
     if (blockChars + line.length > BLOCK_CHAR_BUDGET && shown > 0) break;

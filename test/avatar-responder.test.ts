@@ -79,8 +79,8 @@ function insertTestFact(db: Database.Database, id: string, fact: string, embeddi
   const embBuf = Buffer.from(new Float32Array(embedding).buffer);
   db.prepare(`
     INSERT INTO facts (id, fact, category, scope_type, scope_project, source_exchange_ids, embedding, created_at, updated_at, consolidated_count, is_active)
-    VALUES (?, ?, 'decision', 'project', ?, '[]', ?, ?, ?, 1, 1)
-  `).run(id, fact, project, embBuf, now, now);
+    VALUES (?, ?, 'decision', ?, ?, '[]', ?, ?, ?, 1, 1)
+  `).run(id, fact, project === null ? 'global' : 'project', project, embBuf, now, now);
   db.prepare('INSERT INTO vec_facts (id, embedding) VALUES (?, ?)').run(id, embBuf);
 }
 
@@ -125,6 +125,40 @@ describe('avatar-responder', () => {
     expect(result.confidence).toBe(0.9);
     expect(result.sources.length).toBeGreaterThan(0);
     expect(result.sources[0].fact.id).toBe('fact-react');
+  });
+
+  it('keeps both directions of a global fact’s relations within the requested project', async () => {
+    const near = new Array(384).fill(0.1);
+    const far = new Array(384).fill(-0.1); // Only reachable by following a relation.
+    insertTestFact(db, 'seed', 'Shared runtime policy', near, null);
+    insertTestFact(db, 'direct-a', 'Use runtime A', near, '/project-a');
+    insertTestFact(db, 'direct-b', 'Private runtime B', near, '/project-b');
+    insertTestFact(db, 'related-a', 'A exception', far, '/project-a');
+    insertTestFact(db, 'related-global', 'General exception', far, null);
+    insertTestFact(db, 'out-b', 'Private outgoing decision', far, '/project-b');
+    insertTestFact(db, 'in-b', 'Private incoming decision', far, '/project-b');
+    db.exec(`
+      INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id) VALUES
+        ('r1', 'seed', 'CONTRADICTS', 'out-b'),
+        ('r2', 'in-b', 'SUPPORTS', 'seed'),
+        ('r3', 'seed', 'SUPPORTS', 'related-a'),
+        ('r4', 'related-global', 'SUPPORTS', 'seed')
+    `);
+    vi.mocked(callHaiku).mockResolvedValue('{}');
+    vi.mocked(parseJsonResponse).mockReturnValue({ answer: 'ok', confidence: 0.8, cited_fact_ids: [] });
+
+    const scoped = await askAvatar(db, 'Which runtime?', '/project-a');
+    const prompt = vi.mocked(callHaiku).mock.calls[0][1];
+    expect(prompt).not.toMatch(/Private|direct-b|out-b|in-b/);
+    expect(prompt).toContain('A exception');
+    expect(prompt).toContain('General exception');
+    expect(scoped.sources.map(s => s.fact.id).sort()).toEqual(['direct-a', 'seed']);
+    expect(scoped.relatedDecisions.map(d => d.fact.id).sort()).toEqual(['related-a', 'related-global']);
+
+    const unscoped = await askAvatar(db, 'Which runtime?');
+    expect(unscoped.relatedDecisions.map(d => d.fact.id).sort())
+      .toEqual(['in-b', 'out-b', 'related-a', 'related-global']);
+    expect(vi.mocked(callHaiku).mock.calls[1][1]).toContain('Private runtime B');
   });
 
   // ONT-07 — every neighbour of the top facts went into the prompt in full (one fact: 106 neighbours, 76K chars).

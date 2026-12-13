@@ -138,6 +138,78 @@ describe('색인 안 된 세션의 추출', () => {
 });
 
 describe('추출 전 색인 (preindexSession)', () => {
+  it.each(['open', 'write'])('retains an opt-out when DB %s fails, before the next sync', async failure => {
+    const { default: Database } = await import('better-sqlite3');
+    const { initDatabase } = await import('../src/db.js');
+    const { preindexSession, INDEX_EXCLUSION_MARKERS } = await import('../src/session-preindex.js');
+    const { markSessionExcluded, isSessionExcluded, stageSessionExclusion } = await import('../src/session-exclusion.js');
+    const { runFactExtraction } = await import('../src/fact-extractor.js');
+    const { EXTRACTION_STATE } = await import('../src/pending-extraction.js');
+    const original = transcriptLines(SID, 2);
+    writeTranscript(original);
+    await preindexSession(SID);
+    expect(indexedCount()).toBe(2);
+    db.close();
+    writeTranscript(original + '\n' + JSON.stringify({
+      type: 'user', sessionId: SID, message: { role: 'user', content: INDEX_EXCLUSION_MARKERS[0] },
+    }));
+    expect(await preindexSession(SID)).toEqual({ status: 'excluded_marker' });
+    stageSessionExclusion(SID);
+    if (failure === 'write') {
+      const locked = new Database(process.env.MEMORY_BANK_DB_PATH!, { readonly: true });
+      try { expect(() => markSessionExcluded(locked, SID)).toThrow(); } finally { locked.close(); }
+    }
+    const other = new Database(path.join(tmp, 'other.sqlite'));
+    try { expect(isSessionExcluded(other, SID)).toBe(false); } finally { other.close(); }
+    db = initDatabase();
+    expect(isSessionExcluded(db, SID)).toBe(true);
+    expect(markerRow()).toBeUndefined(); // inspecting a pending exclusion does not mutate the DB
+    const result = await runFactExtraction(db, SID, '/tmp/index-lag-project', undefined, { claimVariant: 'worker' });
+    expect(result).toMatchObject({ skipped: 'excluded_marker', extracted: 0, saved: 0 });
+    expect(calls).toBe(0);
+    expect(markerRow()?.extracted).toBe(EXTRACTION_STATE.EXCLUDED);
+    expect(fs.readdirSync(tmp).filter(name => name.includes('.excluded-'))).toEqual([]);
+  });
+
+  it('preserves the exclusion in a fact-layer backup and when the conversation index is cleared', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const { markSessionExcluded, isSessionExcluded } = await import('../src/session-exclusion.js');
+    const { backupFactLayer, clearConversationIndex } = await import('../src/rebuild.js');
+    const file = path.join(tmp, 'facts.sqlite');
+    markSessionExcluded(db, SID);
+    expect(backupFactLayer(db, file).extraction_log).toBe(1);
+    clearConversationIndex(db);
+    expect(isSessionExcluded(db, SID)).toBe(true);
+    const backup = new Database(file, { readonly: true });
+    try {
+      expect(isSessionExcluded(backup, SID)).toBe(true);
+    } finally {
+      backup.close();
+    }
+  });
+
+  it('a late user opt-out blocks both repeat hooks and backfill without deleting indexed turns', async () => {
+    const { preindexSession, INDEX_EXCLUSION_MARKERS } = await import('../src/session-preindex.js');
+    const { markSessionExcluded } = await import('../src/session-exclusion.js');
+    const { runFactExtraction } = await import('../src/fact-extractor.js');
+    const original = transcriptLines(SID, 2);
+    writeTranscript(original);
+    expect(await preindexSession(SID)).toEqual({ status: 'indexed' });
+    expect(indexedCount()).toBe(2);
+    writeTranscript(original + '\n' + JSON.stringify({
+      type: 'user', sessionId: SID, message: { role: 'user', content: INDEX_EXCLUSION_MARKERS[0] },
+    }));
+    expect(await preindexSession(SID)).toEqual({ status: 'excluded_marker' });
+    markSessionExcluded(db, SID);
+    for (const claimVariant of ['hook', 'worker'] as const) {
+      const result = await runFactExtraction(db, SID, '/tmp/index-lag-project', undefined, { claimVariant });
+      expect(result).toMatchObject({ skipped: 'excluded_marker', extracted: 0, saved: 0 });
+    }
+    expect(calls).toBe(0);
+    expect(indexedCount()).toBe(2);
+    expect(db.prepare('SELECT count(*) AS n FROM facts').get()).toEqual({ n: 0 });
+  });
+
   it('대화 파일을 색인하고, 그 뒤 추출이 실제로 돌아 양수 마커를 남긴다', async () => {
     writeTranscript(transcriptLines(SID, 3));
     const { preindexSession } = await import('../src/session-preindex.js');

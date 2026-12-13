@@ -19,6 +19,7 @@ let sandbox: string;
 interface StubOptions {
   /** preindexSession 이 돌려줄 상태. 'THROW' 면 예외를 던진다. */
   preindex?: string;
+  exclusionWriteFails?: boolean;
   /** runFactExtraction 이 돌려줄 값(JSON). */
   result?: Record<string, unknown>;
   /** runFactExtraction 이 던질 실패의 분류(classifyExtractionFailure 가 돌려줄 값). */
@@ -47,6 +48,16 @@ export async function preindexSession(sessionId) {
   const status = ${JSON.stringify(opts.preindex ?? 'indexed')};
   if (status === 'THROW') throw new Error('preindex exploded');
   return { status };
+}
+`);
+  fs.writeFileSync(path.join(dist, 'session-exclusion.js'), `
+import fs from 'node:fs';
+export function stageSessionExclusion(sessionId) {
+  fs.appendFileSync(${order}, 'staged:' + sessionId + '\\n');
+}
+export function markSessionExcluded(_db, sessionId) {
+  fs.appendFileSync(${order}, 'exclude:' + sessionId + '\\n');
+  if (${opts.exclusionWriteFails ?? false}) throw new Error('exclusion write failed');
 }
 `);
   fs.writeFileSync(path.join(dist, 'fact-extractor.js'), `
@@ -139,6 +150,27 @@ beforeEach(() => { sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-extract-w
 afterEach(() => { fs.rmSync(sandbox, { recursive: true, force: true }); });
 
 describe('훅 워커: 추출 전에 그 세션을 색인한다', () => {
+  it('records the exclusion before opening a DB that remains locked', () => {
+    writeStubs({ preindex: 'excluded_marker', dbOpenFailures: 10 });
+    const { code, order, log } = runWorker();
+    expect(code).toBe(0);
+    expect(order).toContain(`staged:${SID}`);
+    expect(order).not.toContain('extract');
+    expect(log).toContain('db_open_failed');
+  });
+
+  it.each([false, true])('제외 표식은 기존 문답의 추출도 막고 기록 실패를 알린다 (실패=%s)', (exclusionWriteFails) => {
+    writeStubs({ preindex: 'excluded_marker', exclusionWriteFails });
+    const { code, order, log } = runWorker();
+    expect(code).toBe(0);
+    expect(order).toContain(`exclude:${SID}`);
+    expect(order).toContain(`staged:${SID}`);
+    expect(order.indexOf(`staged:${SID}`)).toBeLessThan(order.indexOf('db-open'));
+    expect(order).not.toContain('extract');
+    expect(order).toContain('db-close');
+    expect(log).toContain(exclusionWriteFails ? 'exclusion write failed' : 'SKIPPED (excluded_marker)');
+  });
+
   it('색인 → 추출 순서로 한 번씩 부르고, 같은 세션 id 를 넘긴다', () => {
     writeStubs();
     const { code, order, log } = runWorker();

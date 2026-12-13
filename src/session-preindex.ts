@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseGuarded } from './conversation-guard.js';
+import { SESSION_ID } from './session-exclusion.js';
 import { getAgentSources, getExcludedProjects, getProjectsDir, isExcludedProject } from './paths.js';
 
 /**
@@ -33,8 +34,6 @@ export type PreindexResult =
   | { status: 'excluded_marker' }     // the transcript carries an exclusion marker — left unindexed
   | { status: 'invalid_session_id' }  // not a session id — nothing was looked up
   | { status: 'failed'; error: string };
-
-const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The transcript indexSession would pick for this session (same walk: the first

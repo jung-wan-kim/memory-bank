@@ -271,6 +271,31 @@ describe('repairIndex: deletes only on request, after a backup', () => {
 });
 
 describe('repairIndex: re-indexing goes through the same guards as sync', () => {
+  it('does not write exclusions during inspection, or send an older copy to the model during repair', async () => {
+    const { verifyIndex, repairIndex } = await import('../src/verify.js');
+    const { isSessionExcluded } = await import('../src/session-exclusion.js');
+    const { EXCLUSION_MARKERS } = await import('../src/conversation-guard.js');
+    const sid = '11111111-aaaa-4000-8000-000000000000';
+    const file = write(`proj/${sid}.jsonl`, conversation('recorded before the user opted out'));
+    const before = await verifyIndex();
+    expect(before.notIndexed).toEqual([{ path: file }]);
+    fs.writeFileSync(file, conversation(EXCLUSION_MARKERS[0]));
+    expect((await verifyIndex()).notIndexed).toEqual([]);
+    const reader = new Database(process.env.TEST_DB_PATH!, { readonly: true });
+    try {
+      expect(isSessionExcluded(reader, sid)).toBe(false);
+      expect((await repairIndex(before)).skippedFiles).toBe(1);
+      expect(isSessionExcluded(reader, sid)).toBe(true);
+      fs.writeFileSync(file, conversation('recovered old copy'));
+      expect(await verifyIndex()).toMatchObject({ notIndexed: [], missingSummary: [], corrupted: [] });
+      expect((await repairIndex(before)).skippedFiles).toBe(1);
+      expect(calls.embeddings).toBe(0);
+      expect(calls.summaries).toBe(0);
+    } finally {
+      reader.close();
+    }
+  });
+
   it('worker prompts, machine noise and marked conversations handed to repair are not indexed or summarized', async () => {
     const { repairIndex } = await import('../src/verify.js');
     const { WORKER_PROMPT_PREFIXES } = await import('../src/paths.js');

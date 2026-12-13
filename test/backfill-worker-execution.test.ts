@@ -298,6 +298,19 @@ export function pendingExtractionCoreQuery(cfg) {
       .toEqual({ minExchanges: 3, excludeProjects: ['/x'], quietMinutes: 17, addedLater: 'kept' });
   });
 
+  it('선정 뒤에 제외된 세션은 재시도나 경보 없이 건너뛴다', () => {
+    writeStubs({ staleTable: false });
+    fs.writeFileSync(path.join(sandbox, 'dist', 'fact-extractor.js'), `
+export async function runFactExtraction() { return { extracted: 0, saved: 0, skipped: 'excluded_marker' }; }
+export function classifyExtractionFailure() { return 'internal'; }
+export const FAILURE_REPORT = {};
+`);
+    const { out, code } = runWorker();
+    expect(code).toBe(0);
+    expect(out).toContain('skip (excluded_marker)');
+    expect(out).not.toMatch(/ERROR|INTERNAL failures|transient-deferred/);
+  });
+
   it('선정 뒤 색인에서 사라진 세션(not_indexed)은 경보 없이 건너뛴다', () => {
     writeStubs({ staleTable: false });
     fs.writeFileSync(path.join(sandbox, 'dist', 'fact-extractor.js'), `

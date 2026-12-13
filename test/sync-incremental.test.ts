@@ -251,6 +251,63 @@ describe('sync: an exchange already in the index is not embedded or written agai
 });
 
 describe('sync: exclusion markers are judged on user messages only', () => {
+  it.each(['all', 'unprocessed', 'session', 'summary-only', 'repair'])(
+    'rechecks the in-flight and queued sessions when the first summary observes an opt-out (%s)',
+    async mode => {
+      vi.stubEnv('TEST_PROJECTS_DIR', sourceDir);
+      vi.stubEnv('TEST_ARCHIVE_DIR', destDir);
+      const { markSessionExcluded } = await import('../src/session-exclusion.js');
+      const summarizer = await import('../src/summarizer.js');
+      const ids = mode === 'session' ? [uuid(51)] : [uuid(51), uuid(52)];
+      for (const sid of ids) writeSource(sid + '.jsonl', turn('queued question ' + sid));
+      const spy = vi.spyOn(summarizer, 'summarizeConversation').mockImplementationOnce(async () => {
+        // A separate connection represents the concurrent SessionEnd worker.
+        const writer = new Database(process.env.TEST_DB_PATH!);
+        try {
+          for (const sid of ids) markSessionExcluded(writer, sid);
+        } finally { writer.close(); }
+        return 'do not publish this result';
+      });
+      try {
+        const { indexConversations, indexSession, indexUnprocessed } = await import('../src/indexer.js');
+        if (mode === 'all') await indexConversations();
+        if (mode === 'unprocessed') await indexUnprocessed();
+        if (mode === 'session') await indexSession(ids[0]);
+        if (mode === 'summary-only') await sync({ skipIndex: true, skipSummaries: false });
+        if (mode === 'repair') {
+          const { verifyIndex, repairIndex } = await import('../src/verify.js');
+          await sync({ skipIndex: true });
+          await repairIndex(await verifyIndex());
+        }
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(calls.embeddings).toEqual([]);
+        expect(rows()).toEqual([]);
+        for (const sid of ids) {
+          expect(fs.existsSync(path.join(destDir, 'proj', sid + '-summary.txt'))).toBe(false);
+        }
+      } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
+    },
+  );
+
+  it('remembers a late opt-out across sync runs without deleting earlier rows or summarizing a stale copy', async () => {
+    const { EXCLUSION_MARKERS } = await import('../src/conversation-guard.js');
+    const { pendingExtractionCoreQuery } = await import('../src/pending-extraction.js');
+    const sid = uuid(31);
+    const file = sid + '.jsonl';
+    const original = [line('user', 'first recorded question', { sessionId: sid }), line('assistant', 'first answer')];
+    writeSource(file, original);
+    expect(await sync()).toMatchObject({ indexed: 1, errors: [] });
+    const { sql } = pendingExtractionCoreQuery({ quietMinutes: 0, minExchanges: 1, excludeProjects: [] });
+    expect(rows(sql).map(r => r.sid)).toEqual([sid]);
+    writeSource(file, [...original, line('user', EXCLUSION_MARKERS[0], { sessionId: sid })]);
+    expect(await sync({ skipSummaries: false })).toMatchObject({ indexed: 0, summarized: 0, errors: [] });
+    expect(rows(sql)).toEqual([]);
+    writeSource(file, [...original, ...turn('stale copy without marker')]);
+    expect(await sync({ skipSummaries: false })).toMatchObject({ indexed: 0, summarized: 0, errors: [] });
+    expect(rows('SELECT user_message FROM exchanges')).toEqual([{ user_message: 'first recorded question' }]);
+    expect(calls.summaries).toEqual([]);
+  });
+
   it('a marker that only appears in tool output or in an assistant message does not drop the session', async () => {
     const { EXCLUSION_MARKERS } = await import('../src/conversation-guard.js');
     writeSource('reads-the-source.jsonl', [

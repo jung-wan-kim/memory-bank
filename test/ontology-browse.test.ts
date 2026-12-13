@@ -209,7 +209,7 @@ describe('formatOntologyBrowse (search_ontology output)', () => {
     expect(text).not.toContain('Fact 0-1-5');
     expect(text).not.toContain('Fact 0-0-0');
     expect(text).toMatch(/3 more facts/);
-    expect(text).toMatch(/ID: fact-\d+ \| Confirmed: 8x \| 2026-01-01/);
+    expect(text).toMatch(/ID: fact-\d+ \| Consolidated count: 8 \| 2026-01-01/);
   });
 
   it('facts_per_category and max_categories are honoured, and what was left out is counted', () => {

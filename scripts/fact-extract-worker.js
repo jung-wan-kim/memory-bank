@@ -35,6 +35,7 @@ import { initDatabase } from '../dist/db.js';
 import { runFactExtraction, classifyExtractionFailure, FAILURE_REPORT } from '../dist/fact-extractor.js';
 import { getExtractionConfig, pendingExtractionCoreQuery } from '../dist/pending-extraction.js';
 import { preindexSession } from '../dist/session-preindex.js';
+import { markSessionExcluded, stageSessionExclusion } from '../dist/session-exclusion.js';
 import { getIndexDir } from '../dist/paths.js';
 
 function log(line) {
@@ -57,7 +58,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** 한 세션의 추출이 이보다 오래 걸리지는 않는다 — 넘으면 pid 가 재사용된 것으로 본다. */
 const LOCK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 /** 잠금 파일이 생겼지만 내용이 아직 안 쓰인 틈. 이 안의 "내용 없음"은 주인 미상이지 stale 이 아니다. */
-const LOCK_WRITE_GRACE_MS = 60 * 1000;
+const LOCK_WRITE_GRACE_MS = 60 * 1000; // fixed grace for an incompletely written lock, configurable-ok
 
 function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
@@ -112,8 +113,8 @@ function acquireSessionLock(sessionId) {
 // ---- DB 열기 -------------------------------------------------------------------
 // 선점 전의 실패다: 마커도 재시도 예산도 건드리지 않았으므로 실패 분류표(선점 이후의
 // 실패를 전제로 '예산 소모'라고 적는다)에 넘기지 않고 따로 보고한다.
-const DB_OPEN_ATTEMPTS = 3;
-const DB_OPEN_RETRY_MS = 400;
+const DB_OPEN_ATTEMPTS = 3; // bound the detached worker's DB-open retries, configurable-ok
+const DB_OPEN_RETRY_MS = 400; // align with the existing worker retry budget, configurable-ok
 
 async function openDatabase() {
   let lastError;
@@ -221,11 +222,22 @@ async function main() {
   } catch (e) {
     pre = { status: 'failed', error: e instanceof Error ? e.message : String(e) };
   }
+  if (pre?.status === 'excluded_marker') {
+    try { stageSessionExclusion(sessionId); }
+    catch (error) {
+      // Still attempt the DB write. A full filesystem must never enable extraction.
+      log(`worker: ERROR (exclusion_not_staged) session=${sessionId}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
   log(`worker: preindex session=${sessionId} status=${pre?.status}${pre?.error ? ` — ${pre.error}` : ''}`);
 
   const opened = await openDatabase();
   if (!opened.db) {
     const e = opened.error;
+    if (pre?.status === 'excluded_marker') {
+      log(`worker: ERROR (db_open_failed) session=${sessionId}: ${e instanceof Error ? e.message : e} — excluded_marker, extraction skipped`);
+      return;
+    }
     log(
       `worker: ERROR (db_open_failed) session=${sessionId}: ${e instanceof Error ? e.message : e} — `
       + `DB 를 열지 못함(${DB_OPEN_ATTEMPTS}회 시도). 선점 전이라 마커·재시도 예산은 그대로: `
@@ -246,6 +258,17 @@ async function main() {
   };
 
   try {
+    if (pre?.status === 'excluded_marker') {
+      // Previously indexed turns are still present. Never extract them, even if
+      // recording the opt-out for a future backfill fails.
+      try {
+        markSessionExcluded(db, sessionId);
+        log(`worker: SKIPPED (excluded_marker) session=${sessionId}`);
+      } catch (error) {
+        log(`worker: ERROR (exclusion_not_persisted) session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
     if (pre?.status === 'failed') {
       const decision = afterFailedPreindex(db, sessionId);
       if (!decision.extract) {

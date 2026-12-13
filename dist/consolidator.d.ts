@@ -109,7 +109,7 @@ export declare function consolidateAllPending(db: Database.Database, since: {
 /**
  * Apply a verdict to its pair. `existingFact` is the fact with the OLDER
  * content and `newFact` the later one (consolidateOne orders them; see
- * inContentOrder). The fact that stays records the later of the two content
+ * orderFacts). The fact that stays records the later of the two content
  * times.
  *
  * `opts.embedding` is the vector of the sentence the verdict writes. It is

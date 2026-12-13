@@ -8,13 +8,13 @@ import { clipLine, summarizeRelated } from './related-format.js';
  * can be tested: what they filter, what they cap, and what they say they left out.
  */
 /** Source conversations listed per traced fact (a fact can record thousands of source ids). */
-export const TRACE_MAX_SOURCES = 5;
+export const TRACE_MAX_SOURCES = 5; // Bounded trace response. // configurable-ok
 /** Connected facts listed per seed in explore_graph, and the characters of each. */
-export const EXPLORE_MAX_CONNECTED = 20;
-export const EXPLORE_FACT_CHARS = 300;
+export const EXPLORE_MAX_CONNECTED = 20; // Graph output contract. // configurable-ok
+export const EXPLORE_FACT_CHARS = 300; // Graph preview width. // configurable-ok
 // getRelatedFacts defaults, spelled out because the scope argument comes after them.
-const RELATED_DECAY = 0.6;
-const RELATED_MIN_RELEVANCE = 0.2;
+const RELATED_DECAY = 0.6; // Shared relation lookup policy. // configurable-ok
+const RELATED_MIN_RELEVANCE = 0.2; // Shared relation lookup policy. // configurable-ok
 const similarityOf = (distance) => l2DistanceToSimilarity(distance).toFixed(3);
 export function formatFactSearch(db, queryEmbedding, params) {
     // Normalize tags the same way the writer does, so "Mobile" matches "mobile".
@@ -62,7 +62,7 @@ export function formatFactSearch(db, queryEmbedding, params) {
             output += `- Tags: ${fact.tags.join(', ')}\n`;
         const factAgent = fact.coding_agent || 'claude-code';
         output += `- Scope: ${fact.scope_type}${fact.scope_project ? ` (${fact.scope_project})` : ''} | Agent: ${factAgent}\n`;
-        output += `- Confirmed: ${fact.consolidated_count}x | Similarity: ${similarityOf(distance)}\n`;
+        output += `- Consolidated count: ${fact.consolidated_count} | Similarity: ${similarityOf(distance)}\n`;
         if (domainName)
             output += `- Ontology: ${domainName}/${catName}\n`;
         output += `- Created: ${fact.created_at}\n`;
@@ -112,7 +112,7 @@ export function formatFactTrace(db, queryEmbedding, params) {
     for (const { fact, distance } of results) {
         output += `## ${fact.fact}\n`;
         output += `- Category: ${fact.category} | Scope: ${fact.scope_type}\n`;
-        output += `- Similarity: ${similarityOf(distance)} | Confirmed: ${fact.consolidated_count}x\n`;
+        output += `- Similarity: ${similarityOf(distance)} | Consolidated count: ${fact.consolidated_count}\n`;
         output += `- Created: ${fact.created_at}\n`;
         // Trace back to source exchanges
         const sourceIds = [...new Set(fact.source_exchange_ids ?? [])];

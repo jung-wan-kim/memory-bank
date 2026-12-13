@@ -10,6 +10,7 @@ import { createRelation } from '../src/ontology-db.js';
 import { summarizeRelated, clipLine, RELATED_MAX_ITEMS, RELATED_MAX_CHARS } from '../src/related-format.js';
 import { formatFactSearch, formatFactTrace, formatCrossProjectInsights, formatGraphExploration, TRACE_MAX_SOURCES } from '../src/facts-tool.js';
 import { vecAt, QUERY_VECTOR } from './helpers/search-seed.js';
+import { selectInjectFacts } from '../src/inject-select.js';
 
 const PROJECT = '/work/project-a';
 const OTHER = '/work/project-b';
@@ -43,6 +44,54 @@ function fact(text: string, theta: number, over: { scope?: 'global' | 'project';
     coding_agent: over.agent,
   });
 }
+
+describe('automatic retrieval under competing project traffic', () => {
+  it('only reopens the language index with more candidates', () => {
+    for (let i = 0; i < 60; i++) fact(`Other team note ${i}`, 0.05, { project: OTHER });
+    const wanted = fact('Look up the local release decision.', 0.2);
+    const reads: string[] = [];
+    const reader = new Database(db.name, { readonly: true, verbose: sql => {
+      const m = /FROM (vec_facts(?:_kr)?)\s+WHERE embedding MATCH/i.exec(String(sql));
+      if (m) reads.push(m[1]);
+    }});
+    try {
+      sqliteVec.load(reader);
+      const result = selectInjectFacts(reader, QUERY_VECTOR, 0, PROJECT);
+      expect(result.gated.map(hit => hit.fact.id)).toEqual([wanted]);
+      expect(reads).toEqual(['vec_facts', 'vec_facts_kr', 'vec_facts']);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('finds an eligible decision after 60 closer out-of-scope facts', () => {
+    for (let i = 0; i < 60; i++) fact(`Other team note ${i}`, 0.05, { project: OTHER });
+    const wanted = fact('Only the current project uses this release procedure.', 0.15);
+    const selection = selectInjectFacts(db, QUERY_VECTOR, 0, PROJECT);
+    expect(selection.gated.map(hit => hit.fact.id)).toEqual([wanted]);
+    expect(selection.searchTruncated).toBe(false);
+    expect(selectInjectFacts(db, QUERY_VECTOR, 0, PROJECT, {
+      scopeFamily: true, relMargin: null, visibleFactId: id => id !== wanted,
+    }).gated).toEqual([]);
+  });
+
+  it('reports exhaustion of its smaller budget while direct search can keep going', () => {
+    expect(selectInjectFacts(db, QUERY_VECTOR, 0, PROJECT).searchTruncated).toBe(false);
+    db.transaction(() => {
+      for (let i = 0; i < 205; i++) fact(`Other project decision ${i}`, 0.03, { project: OTHER });
+    })();
+    const wanted = fact('The local release decision beyond the request budget.', 0.2);
+    const selection = selectInjectFacts(db, QUERY_VECTOR, 0, PROJECT);
+    expect(selection.gated).toEqual([]);
+    expect(selection.searchTruncated).toBe(true);
+    expect(searchFactsFiltered(db, QUERY_VECTOR, {project: PROJECT}).results[0].fact.id).toBe(wanted);
+    const replay = selectInjectFacts(db, QUERY_VECTOR, 0, PROJECT, {
+      scopeFamily: false, relMargin: null, visibleFactId: id => id === wanted,
+    });
+    expect(replay.gated.map(hit => hit.fact.id)).toEqual([wanted]);
+    expect(replay.searchTruncated).toBe(false);
+  });
+});
 
 // SQ-10 — scope, category, agent and tag conditions ran after the candidate list was cut, so facts that
 // exist came back as "no matching facts".
@@ -236,6 +285,8 @@ describe('related facts in tool output are few, short and in scope', () => {
     for (let i = 0; i < 4; i++) createRelation(db, hub, 'SUPPORTS', fact(`Foreign neighbour ${i}`, 1.3, { project: OTHER }));
 
     const text = formatFactSearch(db, QUERY_VECTOR, { query: 'caching', project: PROJECT, limit: 1 });
+    expect(text).toMatch(/Consolidated count: \d+/);
+    expect(text).not.toContain('Confirmed:');
     expect(text).toContain('## [knowledge] The hub decision about caching');
     const relatedLines = [...text.matchAll(/^  - \[SUPPORTS\] (.*)$/gm)];
     expect(relatedLines).toHaveLength(5);
@@ -280,6 +331,8 @@ describe('related facts in tool output are few, short and in scope', () => {
     for (let i = 0; i < 9; i++) createRelation(db, traced, 'INFLUENCES', fact(`Trace neighbour ${i}`, 1.3));
 
     const text = formatFactTrace(db, QUERY_VECTOR, { query: 'sources', project: PROJECT, limit: 1 });
+    expect(text).toMatch(/Consolidated count: \d+/);
+    expect(text).not.toContain('Confirmed:');
     expect(TRACE_MAX_SOURCES).toBe(5);
     expect(text).toContain('## A fact with many sources');
     expect([...text.matchAll(/^- \*\*\[demo, \d{4}-\d{2}-\d{2}\]\*\*$/gm)]).toHaveLength(5);

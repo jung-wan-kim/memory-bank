@@ -63,9 +63,10 @@ export interface ExactDedupeRestore {
 }
 /**
  * Undo applyExactDedupe from its backup table. A removed fact is switched back
- * on only if it is still inactive; a survivor gives back exactly the count it
+ * on only if it is still inactive from this run; a survivor gives back exactly the count it
  * was given (later confirmations stay) and gets its old sources back only if
  * nothing was added to them since. Refuses when a vector table's dtype/scale
- * differs from the backup's.
+ * differs from the backup's. Each group is consumed once, including skipped
+ * members: replaying an old backup must never undo a later cleanup.
  */
 export declare function restoreExactDedupe(db: Database.Database, backupTable: string): ExactDedupeRestore;

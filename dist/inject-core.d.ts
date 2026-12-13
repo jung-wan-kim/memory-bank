@@ -16,7 +16,8 @@ export interface InjectRequestMeta {
 }
 export { hostSkipReason };
 /**
- * The block plus the ledger keys (fact id + text key per injected fact) that
+ * The block plus the ledger keys (fact id + text key, plus a revision key
+ * when a previously delivered id changes its wording) that
  * mark it as shown in this session. Committing those keys is the job of
  * whoever DELIVERS the block: the daemon only computes it, and a client that
  * gave up waiting falls back to its own computation — when the daemon still

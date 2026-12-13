@@ -26,8 +26,8 @@ You represent their past engineering decisions, preferences, and patterns.
 - 0.7-0.9: inferred from related decisions
 - 0.5-0.7: weak inference, needs verification
 - below 0.5: not enough information`;
-/** Characters of a related (not directly retrieved) fact in the prompt. */
-const RELATED_PROMPT_CHARS = 400;
+/** Fixed per-neighbour prompt cap covered by the ONT-07 clipping regression. */
+const RELATED_PROMPT_CHARS = 400; // configurable-ok
 /**
  * A call that failed because nobody is logged in or the key is not accepted: "Not logged in · Please run
  * /login" and "Invalid API key · Please run /login" (what the Claude CLI under the Agent SDK prints), a 401, an
@@ -69,7 +69,8 @@ opts = {}) {
     for (const { fact } of vectorResults.slice(0, 5)) {
         // A few neighbours per fact, the ones that change its reading first: all of them used to go into the
         // prompt in full (one fact has had 106 neighbours, 76K characters).
-        const related = pickRelated(getRelatedFacts(db, fact.id, 1)).picked;
+        // A global seed can have project-specific neighbours in either direction.
+        const related = pickRelated(getRelatedFacts(db, fact.id, 1, undefined, undefined, scopeProject)).picked;
         for (const { fact: relFact, relation } of related) {
             if (!expandedFactIds.has(relFact.id)) {
                 expandedFactIds.add(relFact.id);

@@ -25,8 +25,8 @@ function boundedInt(raw: string | undefined, def: number, cap: number, min = 1):
  * 423세션 중 355개는 마지막 교환이 저장 10분 이내, 296개는 저장 뒤 30분 안에 다음
  * 교환). 대가는 SessionEnd 훅이 돌지 못한 세션(강제 종료)의 추출이 그만큼 늦어지는 것.
  */
-export const DEFAULT_QUIET_MINUTES = 60;
-const MAX_QUIET_MINUTES = 7 * 24 * 60;
+export const DEFAULT_QUIET_MINUTES = 60; // BACKFILL_QUIET_MINUTES fallback, configurable-ok
+const MAX_QUIET_MINUTES = 7 * 24 * 60; // one-week validation bound for the override, configurable-ok
 
 export interface ExtractionConfig {
   minExchanges: number;
@@ -95,10 +95,12 @@ export const EXTRACTION_STATE = {
   /** 처리 중 선점(claim). 리스 만료 후에는 pending 으로 되돌아온다. */
   CLAIMED: -3,
   RETRIABLE_INTERNAL: -4,
+  /** Explicit user opt-out. Neither a resumed hook nor a backfill may overwrite it. */
+  EXCLUDED: -5,
 } as const;
 
 /** 내부 실패 재시도 예산 — 소진하면 PERMANENT 로 승격(무한 재시도 방지). */
-export const MAX_INTERNAL_RETRIES = 3;
+export const MAX_INTERNAL_RETRIES = 3; // shared worker and pending-query retry policy, configurable-ok
 
 /**
  * claim 리스 수명(분). 이 시간이 지난 claim 은 "죽은 소유자"로 보고 회수한다.
@@ -107,7 +109,7 @@ export const MAX_INTERNAL_RETRIES = 3;
  * 영구 미추출된다 — R4 와 같은 손실 클래스가 claim 축에서 재현되는 것이다.
  * 추출 1회는 LLM·임베딩·온톨로지까지 수 분이므로 넉넉히 잡는다.
  */
-export const CLAIM_LEASE_MINUTES = 30;
+export const CLAIM_LEASE_MINUTES = 30; // worker and hook must agree on claim expiry, configurable-ok
 
 /**
  * SQLite 식 "리스가 아직 살아있는 claim" 조건 (테이블 별칭을 받는다).
@@ -153,8 +155,8 @@ export function claimSessionSql(variant: 'worker' | 'hook'): string {
       + ` OR (extraction_log.extracted = ${EXTRACTION_STATE.CLAIMED}`
       + ` AND (datetime(extraction_log.processed_at) IS NULL`
       + `      OR datetime(extraction_log.processed_at) <= datetime('now', '-${CLAIM_LEASE_MINUTES} minutes')))`
-    // 살아있는 claim 이 아니면 무엇이든 선점 가능
-    : `NOT (${freshClaimPredicate()})`;
+    // A marker can arrive between the caller's eligibility check and this write.
+    : `extraction_log.extracted <> ${EXTRACTION_STATE.EXCLUDED} AND NOT (${freshClaimPredicate()})`;
   // 🚨 소유권 토큰(claim_owner)이 없으면 "내 claim 만 건드린다"는 계약을 SQL 로
   // 표현할 수 없다 — `extracted = -3` 은 **상태**만 보므로 A 의 롤백이 B 의 살아있는
   // claim 을 지우거나 덮어써 상호배제가 깨진다(Codex R7 HIGH-2).

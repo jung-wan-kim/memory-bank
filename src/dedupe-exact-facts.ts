@@ -95,7 +95,7 @@ export function applyExactDedupe(
     db.exec(`CREATE TABLE ${backupTable} (
       id TEXT PRIMARY KEY, role TEXT NOT NULL, survivor_id TEXT NOT NULL,
       consolidated_count INTEGER, source_exchange_ids TEXT, updated_at TEXT,
-      count_added INTEGER NOT NULL DEFAULT 0, sources_after TEXT,
+      count_added INTEGER NOT NULL DEFAULT 0, sources_after TEXT, restore_done INTEGER NOT NULL DEFAULT 0,
       vec BLOB, vec_kr BLOB, vec_quant TEXT NOT NULL, vec_kr_quant TEXT NOT NULL
     )`);
     const backup = db.prepare(`INSERT INTO ${backupTable}
@@ -145,10 +145,11 @@ export interface ExactDedupeRestore {
 
 /**
  * Undo applyExactDedupe from its backup table. A removed fact is switched back
- * on only if it is still inactive; a survivor gives back exactly the count it
+ * on only if it is still inactive from this run; a survivor gives back exactly the count it
  * was given (later confirmations stay) and gets its old sources back only if
  * nothing was added to them since. Refuses when a vector table's dtype/scale
- * differs from the backup's.
+ * differs from the backup's. Each group is consumed once, including skipped
+ * members: replaying an old backup must never undo a later cleanup.
  */
 export function restoreExactDedupe(db: Database.Database, backupTable: string): ExactDedupeRestore {
   if (!BACKUP_RE.test(backupTable)) throw new Error(`not a backup table of this script: ${backupTable}`);
@@ -157,8 +158,21 @@ export function restoreExactDedupe(db: Database.Database, backupTable: string): 
   }
   const result: ExactDedupeRestore = { reactivated: 0, survivorsRestored: 0, skippedChanged: 0 };
   db.transaction(() => {
+    const runTime = backupTable.slice(-14);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'restore_done'").get(backupTable)) {
+      // Old clients left no receipt. Only undo a group if at least one of its
+      // removed facts still bears this run's UTC deactivation timestamp.
+      db.exec(`ALTER TABLE ${backupTable} ADD COLUMN restore_done INTEGER NOT NULL DEFAULT 0`);
+      result.skippedChanged = db.prepare(`UPDATE ${backupTable} SET restore_done = 1
+        WHERE survivor_id NOT IN (
+          SELECT b.survivor_id FROM ${backupTable} b JOIN facts f ON f.id = b.id
+          WHERE b.role = 'removed' AND f.is_active = 0 AND strftime('%Y%m%d%H%M%S', f.updated_at) = ?
+        )`).run(runTime).changes;
+    }
     const quants: Record<'vec_facts' | 'vec_facts_kr', VecQuant> = { vec_facts: getVecQuant(db, 'vec_facts'), vec_facts_kr: getVecQuant(db, 'vec_facts_kr') };
-    const rows = db.prepare(`SELECT * FROM ${backupTable}`).all() as Array<{
+    const rows = db.prepare(`SELECT * FROM ${backupTable} WHERE survivor_id IN (
+      SELECT id FROM ${backupTable} WHERE role = 'survivor' AND restore_done = 0
+    )`).all() as Array<{
       id: string; role: string; consolidated_count: number; source_exchange_ids: string | null; updated_at: string;
       count_added: number; sources_after: string | null; vec: Buffer | null; vec_kr: Buffer | null; vec_quant: string; vec_kr_quant: string;
     }>;
@@ -168,10 +182,10 @@ export function restoreExactDedupe(db: Database.Database, backupTable: string): 
           throw new Error(`${table} is ${JSON.stringify(quants[table])} now but the backup holds ${recorded} bytes — not restored`);
         }
       }
-      const current = db.prepare('SELECT is_active, source_exchange_ids FROM facts WHERE id = ?')
-        .get(r.id) as { is_active: number; source_exchange_ids: string | null } | undefined;
+      const current = db.prepare(`SELECT is_active, source_exchange_ids, strftime('%Y%m%d%H%M%S', updated_at) AS changed_at
+        FROM facts WHERE id = ?`).get(r.id) as { is_active: number; source_exchange_ids: string | null; changed_at: string | null } | undefined;
       if (r.role === 'removed') {
-        if (!current || current.is_active !== 0) { result.skippedChanged++; continue; }
+        if (!current || current.is_active !== 0 || current.changed_at !== runTime) { result.skippedChanged++; continue; }
         db.prepare('UPDATE facts SET is_active = 1, updated_at = ? WHERE id = ?').run(r.updated_at, r.id);
         for (const [table, bytes] of [['vec_facts', r.vec], ['vec_facts_kr', r.vec_kr]] as const) {
           db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(r.id);
@@ -187,6 +201,7 @@ export function restoreExactDedupe(db: Database.Database, backupTable: string): 
         result.survivorsRestored++;
       }
     }
+    db.exec(`UPDATE ${backupTable} SET restore_done = 1 WHERE role = 'survivor' AND restore_done = 0`);
   }).immediate();
   return result;
 }

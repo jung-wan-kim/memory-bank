@@ -57,6 +57,8 @@ export interface SelectedLine {
     margin: number | null;
 }
 export interface InjectSelection {
+    /** True when a language index could still contain a better in-scope result. */
+    searchTruncated: boolean;
     /** KNN rows that survived the scope filter (≤ TOP_K). */
     candidates: number;
     /** sim − baseline of each candidate, in rank order. */

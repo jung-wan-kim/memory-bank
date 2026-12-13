@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseGuarded } from './conversation-guard.js';
+import { SESSION_ID } from './session-exclusion.js';
 import { getAgentSources, getExcludedProjects, getProjectsDir, isExcludedProject } from './paths.js';
 /**
  * Index one session's transcript right before its facts are extracted.
@@ -24,7 +25,6 @@ import { getAgentSources, getExcludedProjects, getProjectsDir, isExcludedProject
 // One list, one rule: the markers and the check are conversation-guard.ts's — the same ones sync and
 // the indexer use (only the text of user messages counts).
 export { EXCLUSION_MARKERS as INDEX_EXCLUSION_MARKERS } from './conversation-guard.js';
-const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * The transcript indexSession would pick for this session (same walk: the first
  * non-excluded project folder holding a .jsonl whose name contains the id), or null.

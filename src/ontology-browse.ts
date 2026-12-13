@@ -14,29 +14,29 @@ import type { DomainTree } from './types.js';
  */
 
 /** Most characters one answer carries, closing note included. */
-export const ONTOLOGY_MAX_OUTPUT_CHARS = 20_000;
+export const ONTOLOGY_MAX_OUTPUT_CHARS = 20_000; // Tool output contract. // configurable-ok
 /**
  * Characters of the ceiling kept for what is written after the last block: one domain's closing lines
  * ("…and N more categories", "N empty categories not listed") and the final note — none of them carries a name.
  */
-const CLOSING_RESERVE_CHARS = 600;
+const CLOSING_RESERVE_CHARS = 600; // Room for pagination instructions. // configurable-ok
 const BODY_MAX_CHARS = ONTOLOGY_MAX_OUTPUT_CHARS - CLOSING_RESERVE_CHARS;
 /** Characters of one fact line — the full text is one search_facts away. */
-export const ONTOLOGY_FACT_CHARS = 300;
+export const ONTOLOGY_FACT_CHARS = 300; // Fact preview width. // configurable-ok
 /** Facts shown per category when a `category` filter is given and facts_per_category is not. */
-export const ONTOLOGY_DEFAULT_FACTS_PER_CATEGORY = 5;
+export const ONTOLOGY_DEFAULT_FACTS_PER_CATEGORY = 5; // Default for facts_per_category. // configurable-ok
 /** Categories listed per domain: in the overview / when a `domain` filter drills into one / with facts. */
-export const ONTOLOGY_DEFAULT_CATEGORIES_OVERVIEW = 8;
-export const ONTOLOGY_DEFAULT_CATEGORIES_DOMAIN = 200;
-export const ONTOLOGY_DEFAULT_CATEGORIES_WITH_FACTS = 20;
+export const ONTOLOGY_DEFAULT_CATEGORIES_OVERVIEW = 8; // max_categories default. // configurable-ok
+export const ONTOLOGY_DEFAULT_CATEGORIES_DOMAIN = 200; // Domain page size. // configurable-ok
+export const ONTOLOGY_DEFAULT_CATEGORIES_WITH_FACTS = 20; // Page with previews. // configurable-ok
 /** Largest max_categories the tool accepts. A domain with more is paged with category_offset. */
-export const ONTOLOGY_MAX_CATEGORIES = 200;
+export const ONTOLOGY_MAX_CATEGORIES = 200; // Matches the tool schema. // configurable-ok
 /**
  * Lower bounds of what a category block prints (heading + count line; two lines per fact). They decide how
  * many categories can possibly fit under the output ceiling, so only those categories' facts are loaded.
  */
-const CATEGORY_BLOCK_MIN_CHARS = 16;
-const FACT_LINES_MIN_CHARS = 40;
+const CATEGORY_BLOCK_MIN_CHARS = 16; // Minimum rendered heading. // configurable-ok
+const FACT_LINES_MIN_CHARS = 40; // Minimum rendered fact. // configurable-ok
 
 export interface OntologyBrowseParams {
   domain?: string;
@@ -119,7 +119,7 @@ export function formatOntologyBrowse(db: Database.Database, params: OntologyBrow
   }
 
   // Room kept for a block's count line and closing "more facts" line, written once the facts that fit are known.
-  const BLOCK_FRAME_CHARS = 200;
+  const BLOCK_FRAME_CHARS = 200; // Heading and whitespace allowance. // configurable-ok
 
   /**
    * One category's block within `room` characters: null when it does not fit at all, `cutShort` when only
@@ -139,7 +139,7 @@ export function formatOntologyBrowse(db: Database.Database, params: OntologyBrow
     let shown = 0;
     for (const fact of facts) {
       let lines = `- **[${fact.category}]** ${clipLine(fact.fact, ONTOLOGY_FACT_CHARS)}\n`;
-      lines += `  - ID: ${fact.id} | Confirmed: ${fact.consolidated_count}x | ${fact.created_at.slice(0, 10)}\n`;
+      lines += `  - ID: ${fact.id} | Consolidated count: ${fact.consolidated_count} | ${fact.created_at.slice(0, 10)}\n`;
       if (params.include_relations) {
         const related = summarizeRelated(getRelatedFacts(db, fact.id, 1));
         for (const rel of related.shown) lines += `  - ↔ [${rel.relationType}] "${rel.text}"\n`;

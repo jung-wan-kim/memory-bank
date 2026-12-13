@@ -1,9 +1,9 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { canonicalizeProject } from './project-canon.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
 import { getVecQuant, embeddingToVecBlob, vecParamSql, normalizeVecDistance, l2DistanceToSimilarity } from './db.js';
 import { factRejectReason, factTextRejectReason, factKrRejectReason } from './fact-validity.js';
-import { scopeMatcher } from './project-family.js';
+import { resolveRepoRoots, scopeMatcher } from './project-family.js';
 import { VEC0_KNN_K_MAX } from './vec-limits.js';
 /** dtype/scale-aware MATCH/INSERT param for a fact-side vec table: the SQL
  * placeholder (vec_int8(?) wrap for int8), the correctly-encoded blob and the
@@ -94,6 +94,24 @@ export function getFactsByProject(db, project) {
     ORDER BY consolidated_count DESC
   `).all(canon).map(rowToFact);
 }
+// A review applies only to the previous wording. Keep a digest, not another copy
+// of the text, alongside the fact so the existing fact-layer backup includes it.
+// The old tag has no approval timestamp: archived_at is when we retired it.
+function archiveVerification(db, row, now) {
+    const tags = parseTags(row.tags);
+    if (!tags.includes('verified'))
+        return null;
+    // The caller already holds the write lock. Inspect the row on every rewrite
+    // so a rolled-back column addition is never remembered on the connection.
+    if (!('review_history' in row))
+        db.exec('ALTER TABLE facts ADD COLUMN review_history TEXT');
+    const history = JSON.parse(row.review_history ?? '[]');
+    if (!Array.isArray(history))
+        throw new Error('updateFact: invalid review_history');
+    history.push({ tag: 'verified', content_sha256: createHash('sha256').update(row.fact).digest('hex'), archived_at: now });
+    const remaining = tags.filter(tag => tag !== 'verified');
+    return { tags: remaining.length ? JSON.stringify(remaining) : null, history: JSON.stringify(history) };
+}
 export function updateFact(db, id, params) {
     if (params.fact !== undefined) {
         const reason = factTextRejectReason(params.fact);
@@ -131,11 +149,20 @@ export function updateFact(db, id, params) {
     db.transaction(() => {
         // Read inside the write transaction: the comparison and the union below
         // must see the row this UPDATE is about to change.
-        const current = db.prepare('SELECT fact, fact_kr, source_exchange_ids FROM facts WHERE id = ?')
+        // A potential rewrite also needs the optional tags/review columns, which
+        // older schemas may lack. Keep the common count-only read narrow.
+        const current = db.prepare(params.fact === undefined
+            ? 'SELECT fact, fact_kr, source_exchange_ids FROM facts WHERE id = ?'
+            : 'SELECT * FROM facts WHERE id = ?')
             .get(id);
         const rowUpdates = [...updates];
         const rowValues = [...values];
         const sentenceChanges = current !== undefined && params.fact !== undefined && params.fact !== current.fact;
+        const review = sentenceChanges ? archiveVerification(db, current, now) : null;
+        if (review) {
+            rowUpdates.push('tags = ?', 'review_history = ?');
+            rowValues.push(review.tags, review.history);
+        }
         // The Korean sentence translates the stored one; after a rewrite the old
         // one would describe a sentence the row no longer holds — it is replaced
         // by the one given, or cleared.
@@ -193,9 +220,9 @@ export function setFactKorean(db, id, text, vector) {
 }
 // ── Content time ────────────────────────────────────────────────────────────
 //
-// facts.content_at — when the fact's CURRENT content was last stated: the
-// latest creation time among the facts merged into it. NULL means the row was
-// never merged into, and its content is as old as the row (created_at).
+// facts.content_at is a point in time. Legacy merges used the latest row
+// creation time. Source-backed merges also record facts.statement_window
+// and leave content_at NULL if the evidence spans more than one instant.
 //
 // A merge keeps the older row. After EVOLUTION that row holds the later fact's
 // sentence, after DUPLICATE a statement the later fact confirmed — but its
@@ -289,9 +316,6 @@ export function insertRevision(db, params) {
 export function getRevisions(db, factId) {
     return db.prepare('SELECT * FROM fact_revisions WHERE fact_id = ? ORDER BY created_at DESC').all(factId);
 }
-// vec0 refuses a larger k (vec-limits.ts) — at 6400 the replay bench threw once
-// fewer than candidateFetch of the nearest 3,200 rows were visible.
-const VISIBLE_FETCH_CAP = VEC0_KNN_K_MAX;
 // Fetch current rows by primary key in bounded batches. Keep the original
 // vector ordering (including ties) rather than relying on SQLite's IN order.
 // Unary + prevents a legacy two-valued active index or a broad scope index
@@ -331,65 +355,12 @@ function* rankedFacts(db, ranked, threshold, scope, project) {
     }
 }
 export function searchSimilarFacts(db, embedding, project, limit = 5, threshold = 0.85, opts = {}) {
-    const canonProject = project ? canonicalizeProject(db, project) : project;
-    const inScope = scopeMatcher(canonProject, opts.scopeFamily === true);
-    // Search both language indexes: the query language is unknown, and
-    // multilingual models score same-language pairs far higher than
-    // cross-language pairs. Keep the best (smallest) distance per fact id.
-    //
-    // Overfetch well beyond `limit`: the scope filter below runs AFTER the
-    // vector lookup, and in a multi-project DB the global top-N is easily
-    // dominated by other projects' facts — fetching only limit*2 starves the
-    // requested scope of candidates entirely.
-    const candidateFetch = Math.max(limit * 2, 50);
-    // Per-table dtype: the two language indexes can be at DIFFERENT dtypes
-    // mid-migration, and int8 distances come back ×scale — normalize
-    // BEFORE the cross-table merge or the scales are incomparable.
-    const knn = (table, n) => factKnn(table, () => {
-        const p = vecParamFor(db, table, embedding);
-        const rows = db.prepare(`
-      SELECT id, distance FROM ${table}
-      WHERE embedding MATCH ${p.sql}
-      ORDER BY distance
-      LIMIT ?
-    `).all(p.blob, n);
-        for (const r of rows)
-            r.distance = normalizeVecDistance(r.distance, p.q);
-        return rows;
-    }, []);
-    const visibleId = opts.visibleId;
-    const fetch = (table) => {
-        if (!visibleId)
-            return knn(table, candidateFetch);
-        // Grow the fetch until candidateFetch visible rows are in hand (or the index runs out).
-        for (let n = Math.min(candidateFetch * 4, VISIBLE_FETCH_CAP);; n = Math.min(n * 4, VISIBLE_FETCH_CAP)) {
-            const rows = knn(table, n);
-            const visible = rows.filter((r) => visibleId(r.id));
-            if (visible.length >= candidateFetch || rows.length < n || n >= VISIBLE_FETCH_CAP)
-                return visible.slice(0, candidateFetch);
-        }
-    };
-    const best = new Map();
-    for (const vr of [...fetch('vec_facts'), ...fetch('vec_facts_kr')]) {
-        const cur = best.get(vr.id);
-        if (cur === undefined || vr.distance < cur)
-            best.set(vr.id, vr.distance);
-    }
-    const merged = [...best.entries()]
-        .map(([id, distance]) => ({ id, distance }))
-        .sort((a, b) => a.distance - b.distance);
-    const results = [];
-    const scope = canonProject && !opts.scopeFamily ? 'in-scope' : 'all';
-    for (const hit of rankedFacts(db, merged, threshold, scope, canonProject)) {
-        const fact = hit.fact;
-        // Scope filter: same project (or its repository family, when asked) or global only
-        if (fact.scope_type === 'project' && !inScope(fact.scope_project))
-            continue;
-        results.push(hit);
-        if (results.length >= limit)
-            break;
-    }
-    return results;
+    // Preserve the legacy candidate budget for callers such as graph classification.
+    const hits = searchFactsFiltered(db, embedding, {
+        project, limit, threshold, scopeFamily: opts.scopeFamily, visibleId: opts.visibleId,
+        maxCandidates: Math.max(limit * 2, 50),
+    });
+    return hits.results.map(({ fact, distance }) => ({ fact, distance }));
 }
 /**
  * Distance from `embedding` to one fact's stored vectors: the smaller of its
@@ -524,14 +495,14 @@ export function searchSimilarFactsSameScope(db, embedding, scope, limit = 5, thr
     return results;
 }
 /** Global facts in the session-start block: at most this many of `limit`; the other slots are the project's. */
-export const TOP_FACTS_GLOBAL_MAX = 3;
+export const TOP_FACTS_GLOBAL_MAX = 3; // Overridden by opts.globalMax. // configurable-ok
 /**
  * consolidated_count stops adding to the score here. It counts DUPLICATE/EVOLUTION
  * merges, not independent confirmations, so it grows fastest for text that every
  * session re-states (memory-file facts: 20 merges in two days from one source
  * conversation, measured 2026-11-10) — uncapped, its log outweighed everything else.
  */
-const TOP_FACTS_COUNT_CAP = 4;
+const TOP_FACTS_COUNT_CAP = 4; // Fixed weight in the ranking formula. // configurable-ok
 /** MEMORY_BANK_KEY_FACTS_GLOBAL_MAX: a non-negative integer; anything else is the default. */
 export function topFactsGlobalMax(raw) {
     const t = (raw ?? '').trim();
@@ -700,23 +671,25 @@ export function searchAllFacts(db, embedding, limit = 10, threshold = 0.6) {
     return results;
 }
 /** sqlite-vec's ceiling for one KNN (`LIMIT`/k above it is refused). */
-export const FACT_KNN_MAX = 4096;
+export const FACT_KNN_MAX = VEC0_KNN_K_MAX;
 /**
  * Nearest facts under conditions that are applied BEFORE the cut to `limit`.
  *
- * searchSimilarFacts takes a fixed number of candidates (max(limit×2, 50) per table) and filters after
- * it; the MCP tools then filtered once more after ITS cut. A project whose facts sat behind other
- * projects' facts, or a category filter, came back with a few rows or none while matching facts existed
- * (measured: 3 returned of 14 in scope; `category=decision` → 0 with 2 in the top 50). Here the candidate
- * list grows ×4 until neither index can improve the top results or the sqlite-vec ceiling is reached.
- * `truncated` says when the ceiling prevented establishing the top results.
- * Both language indexes are searched (the best distance per fact wins), like searchSimilarFacts.
+ * Grow the candidate list ×4 while either language index could still improve the
+ * results. A caller's budget or the sqlite-vec ceiling can end the search early.
+ * Replay removes future rows before charging the visible candidate budget.
  */
 export function searchFactsFiltered(db, embedding, opts) {
     const limit = opts.limit ?? 5;
     const threshold = opts.threshold ?? 0.85;
     const canonProject = opts.project ? canonicalizeProject(db, opts.project) : opts.project;
-    const scope = opts.scope === 'other-projects' ? 'other-projects' : canonProject ? 'in-scope' : 'all';
+    // If this path has no worktree family, filter in SQL before decoding facts.
+    const family = opts.scopeFamily && opts.scope !== 'other-projects' && canonProject && resolveRepoRoots(canonProject).length
+        ? scopeMatcher(canonProject, true) : undefined;
+    const scope = opts.scope === 'other-projects' ? 'other-projects' : canonProject && !family ? 'in-scope' : 'all';
+    const requested = opts.maxCandidates ?? FACT_KNN_MAX;
+    const cap = Number.isFinite(requested)
+        ? Math.max(1, Math.min(FACT_KNN_MAX, Math.floor(requested))) : FACT_KNN_MAX;
     const knn = (table, n) => factKnn(table, () => {
         const p = vecParamFor(db, table, embedding);
         const rows = db.prepare(`
@@ -730,11 +703,31 @@ export function searchFactsFiltered(db, embedding, opts) {
             r.distance = normalizeVecDistance(r.distance, p.q);
         return rows;
     }, []);
-    for (let fetchCount = Math.min(FACT_KNN_MAX, Math.max(limit * 4, 50));; fetchCount = Math.min(fetchCount * 4, FACT_KNN_MAX)) {
-        const a = knn('vec_facts', fetchCount);
-        const b = knn('vec_facts_kr', fetchCount);
+    const page = (table, count) => {
+        const visible = opts.visibleId;
+        if (!visible)
+            return { rows: knn(table, count), capped: false };
+        for (let k = Math.min(count * 4, FACT_KNN_MAX);; k = Math.min(k * 4, FACT_KNN_MAX)) {
+            const raw = knn(table, k);
+            const rows = raw.filter(row => visible(row.id));
+            if (rows.length >= count || raw.length < k)
+                return { rows: rows.slice(0, count), capped: false };
+            if (k === FACT_KNN_MAX)
+                return { rows, capped: true };
+        }
+    };
+    let a;
+    let b;
+    let previousSize = 0;
+    for (let fetchCount = Math.min(cap, Math.max(limit * 4, 50));; fetchCount = Math.min(fetchCount * 4, cap)) {
+        // Do not rerun an exhausted index just because the other language needs more.
+        if (!a || a.rows.length === previousSize)
+            a = page('vec_facts', fetchCount);
+        if (!b || b.rows.length === previousSize)
+            b = page('vec_facts_kr', fetchCount);
+        previousSize = fetchCount;
         const best = new Map();
-        for (const vr of [...a, ...b]) {
+        for (const vr of [...a.rows, ...b.rows]) {
             const cur = best.get(vr.id);
             if (cur === undefined || vr.distance < cur)
                 best.set(vr.id, vr.distance);
@@ -743,6 +736,8 @@ export function searchFactsFiltered(db, embedding, opts) {
         const results = [];
         const bySentence = new Map();
         for (const { fact, distance } of rankedFacts(db, merged, threshold, scope, canonProject)) {
+            if (family && fact.scope_type === 'project' && !family(fact.scope_project))
+                continue;
             if (opts.filter && !opts.filter(fact))
                 continue;
             if (opts.foldSameText) {
@@ -767,13 +762,15 @@ export function searchFactsFiltered(db, embedding, opts) {
         // Each table's last distance bounds that table alone. Even a full list
         // may have a worse final hit than a candidate on the other table's next page.
         const cutoff = results.length >= limit ? results.at(-1)?.distance : undefined;
-        const complete = [a, b].every(rows => {
+        const complete = [a, b].every(({ rows, capped }) => {
+            if (capped)
+                return false;
             if (rows.length < fetchCount)
                 return true;
             const last = rows[rows.length - 1].distance;
             return l2DistanceToSimilarity(last) < threshold || (cutoff !== undefined && last >= cutoff);
         });
-        if (complete || fetchCount >= FACT_KNN_MAX) {
+        if (complete || fetchCount >= cap) {
             return {
                 results,
                 examined: merged.length,
@@ -802,6 +799,8 @@ function rowToFact(row) {
             : [],
         embedding,
         created_at: row['created_at'],
+        ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
+        ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
         updated_at: row['updated_at'],
         consolidated_count: row['consolidated_count'],
         is_active: Boolean(row['is_active']),
@@ -815,17 +814,17 @@ function rowToFact(row) {
 //
 // The ontology overlay (domain/category) is LLM-generated: useful, but the user
 // cannot address it. Tags are the one labelling axis a person controls directly.
-// The automatic pipeline (fact-extractor, consolidator, ontology-classifier)
-// never writes this column, so a tag survives re-classification and re-embedding.
+// Labels survive re-classification and re-embedding. A sentence rewrite
+// archives the previous verified marker and keeps the remaining labels.
 // ─────────────────────────────────────────────────────────────────────────────
 /** Max characters in one tag. Long enough for "needs-verification", short
  *  enough that a tag stays a label rather than a sentence. */
-export const MAX_TAG_LENGTH = 64;
-/** Max tags on one fact. Bounds the JSON column and keeps LIKE scans cheap. */
-export const MAX_TAGS_PER_FACT = 32;
+export const MAX_TAG_LENGTH = 64; // Shared tag format. // configurable-ok
+/** Max tags on one fact. Bounds the JSON column and tag scans. */
+export const MAX_TAGS_PER_FACT = 32; // Shared tag format. // configurable-ok
 /** Characters allowed in a tag: any unicode letter/number (Korean included)
  *  plus - _ . / : — deliberately excluding " and \ so a tag can never break
- *  the JSON encoding or the LIKE matcher below. */
+ *  the JSON encoding or the exact matcher below. */
 const TAG_ALLOWED = /^[\p{L}\p{N}\-_./:]+$/u;
 /**
  * Normalize one user-supplied tag: trim, collapse inner whitespace to '-',
@@ -998,9 +997,10 @@ export function findFactsByTags(db, rawTags, opts = {}) {
         params.push(canon);
     }
     const joiner = opts.match === 'any' ? ' OR ' : ' AND ';
-    const tagClauses = tags.map(() => `tags LIKE '%"' || ? || '"%'`);
+    // Match a complete JSON string literally. In LIKE an underscore matches any character.
+    const tagClauses = tags.map(() => 'instr(tags, ?) > 0');
     where.push(`(${tagClauses.join(joiner)})`);
-    params.push(...tags);
+    params.push(...tags.map(tag => JSON.stringify(tag)));
     const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
     const rows = db
         .prepare(`SELECT * FROM facts WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`)

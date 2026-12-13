@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { initDatabase } from './db.js';
-import { parseGuarded } from './conversation-guard.js';
+import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
 import { indexExchanges } from './index-exchanges.js';
 import { initEmbeddings } from './embeddings.js';
 import { summarizeConversation } from './summarizer.js';
@@ -89,6 +89,7 @@ export async function indexConversations(
       // Prepare all conversations first
       type ConvToProcess = {
         file: string;
+        sessionId?: string;
         work: ArchiveIndexWork;
         summaryPath: string;
         exchanges: ConversationExchange[];
@@ -107,7 +108,7 @@ export async function indexConversations(
         }
 
         // Parse conversation (and judge its exclusion markers in the same pass)
-        const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+        const { exchanges, excluded, sessionId } = await parseForIndex(db, archivePath, project);
         if (excluded || !exchanges.length) finishArchiveIndex(work);
         if (excluded) {
           console.log(`  Skipped ${file} (exclusion marker)`);
@@ -121,6 +122,7 @@ export async function indexConversations(
 
         toProcess.push({
           file,
+          sessionId,
           work,
           summaryPath: summaryPathFor(archivePath),
           exchanges
@@ -136,7 +138,9 @@ export async function indexConversations(
 
           await processBatch(needsSummary, async (conv) => {
             try {
+              if (isSessionExcluded(db, conv.sessionId)) return null;
               const summary = await summarizeConversation(conv.exchanges);
+              if (isSessionExcluded(db, conv.sessionId)) return null;
               writeSummary(conv.summaryPath, summary);
               const wordCount = summary.split(/\s+/).length;
               console.log(`  ✓ ${conv.file}: ${wordCount} words`);
@@ -153,6 +157,10 @@ export async function indexConversations(
 
       // Now process embeddings and DB inserts (fast, sequential is fine)
       for (const conv of toProcess) {
+        if (isSessionExcluded(db, conv.sessionId)) {
+          finishArchiveIndex(conv.work);
+          continue;
+        }
         // The plugin's own worker-prompt sessions are ephemeral state, not
         // knowledge — never indexed (legacy transcripts sit under REAL project
         // slugs, so the slug exclusion can't catch them). That guard, the
@@ -220,31 +228,34 @@ export async function indexSession(sessionId: string, concurrency: number = 1, n
           const work = prepareArchiveIndex(sourcePath, archivePath);
 
           // Parse and summarize
-          const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+          const { exchanges, excluded, sessionId: parsedId } = await parseForIndex(db, archivePath, project);
 
           if (excluded) {
             console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
           } else if (exchanges.length > 0) {
             // Generate summary (unless --no-summaries)
             const summaryPath = summaryPathFor(archivePath);
-            if (!noSummaries && !archiveFileExists(summaryPath)) {
+            if (!noSummaries && !archiveFileExists(summaryPath) && !isSessionExcluded(db, parsedId)) {
               // A failed summary must not cost the exchange index. No summary file
               // is written, so the next sync summarizes this conversation again.
               try {
                 const summary = await summarizeConversation(exchanges);
-                writeSummary(summaryPath, summary);
-                console.log(`Summary: ${summary.split(/\s+/).length} words`);
+                if (!isSessionExcluded(db, parsedId)) {
+                  writeSummary(summaryPath, summary);
+                  console.log(`Summary: ${summary.split(/\s+/).length} words`);
+                }
               } catch (error) {
                 console.error(`Summary failed (indexing continues; next sync retries it): ${error instanceof Error ? error.message : String(error)}`);
               }
             }
 
             // Index (guards + already-indexed check: indexExchanges)
-            await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
-
+            if (!isSessionExcluded(db, parsedId)) {
+              await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
+              console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
+            }
           }
           finishArchiveIndex(work);
-          if (!excluded && exchanges.length) console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
         } finally {
           db.close();
         }
@@ -274,6 +285,7 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
 
     type UnprocessedConv = {
       project: string;
+      sessionId?: string;
       file: string;
       work: ArchiveIndexWork;
       summaryPath: string;
@@ -308,13 +320,13 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
         const work = prepareArchiveIndex(sourcePath, archivePath);
 
         // Parse and check
-        const { exchanges, excluded } = await parseGuarded(archivePath, project, archivePath);
+        const { exchanges, excluded, sessionId } = await parseForIndex(db, archivePath, project);
         if (excluded || exchanges.length === 0) {
           finishArchiveIndex(work);
           continue;
         }
 
-        unprocessed.push({ project, file, work, summaryPath, exchanges });
+        unprocessed.push({ project, file, work, summaryPath, exchanges, sessionId });
       }
     }
 
@@ -333,7 +345,9 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
 
         await processBatch(needsSummary, async (conv) => {
           try {
+            if (isSessionExcluded(db, conv.sessionId)) return null;
             const summary = await summarizeConversation(conv.exchanges);
+            if (isSessionExcluded(db, conv.sessionId)) return null;
             writeSummary(conv.summaryPath, summary);
             const wordCount = summary.split(/\s+/).length;
             console.log(`  ✓ ${conv.project}/${conv.file}: ${wordCount} words`);
@@ -351,7 +365,7 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
     // Now index embeddings
     console.log(`\nIndexing embeddings...`);
     for (const conv of unprocessed) {
-      await indexExchanges(db, conv.exchanges); // guards + already-indexed check
+      if (!isSessionExcluded(db, conv.sessionId)) await indexExchanges(db, conv.exchanges);
       finishArchiveIndex(conv.work);
     }
 

@@ -58,7 +58,7 @@ import { ensureNativeAbi } from '../dist/node-abi.js';
 import { consolidateWorkerGate } from '../dist/consolidate-health.js';
 
 /** Upper bound for the whole block (10 facts × 160 chars cap ≈ 1,700 worst case). */
-const BLOCK_CHAR_BUDGET = 1500;
+const BLOCK_CHAR_BUDGET = 1500; // Fixed SessionStart context budget. // configurable-ok
 
 /**
  * Write to stdout; resolves true once the write has gone through, false when it
@@ -128,7 +128,7 @@ async function main() {
         for (const fact of getTopFacts(db, project, 10, { globalMax })) {
           // categoryLabel, not the stored value: a row stored before the writers folded
           // categories (an older version's sync import) can hold a newline or any length.
-          const line = `- [${categoryLabel(fact.category)}] ${truncateFact(fact.fact)} (${fact.consolidated_count}x confirmed)`;
+          const line = `- [${categoryLabel(fact.category)}] ${truncateFact(fact.fact)} (consolidated count: ${fact.consolidated_count})`;
           if (chars + line.length > BLOCK_CHAR_BUDGET) break;
           lines.push(line);
           shown.push(fact);

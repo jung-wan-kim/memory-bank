@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { factRejectReason, factKrRejectReason, normalizeCategory } from './fact-validity.js';
 import { secretRejectReason } from './secret-scan.js';
 import { resolveRepoRoots } from './project-family.js';
+import { encodeProgress, readExtractionInput } from './extraction-input.js';
+import { isSessionExcluded } from './session-exclusion.js';
 import { claimSessionSql, renewClaimSql, failureMarkerUpsertSql, freshClaimPredicate, isExcludedProjectPath, EXTRACTION_STATE, MAX_INTERNAL_RETRIES, ensureSeenExchangesColumn, } from './pending-extraction.js';
 export const EXTRACTION_SYSTEM_PROMPT = `You are an expert at extracting long-term facts from conversations.
 
@@ -59,6 +61,14 @@ export const EXTRACTION_SYSTEM_PROMPT = `You are an expert at extracting long-te
  *  "다른 러너가 이 세션을 가져갔다"로 읽어야 한다 — 예산을 소모하지 않는다. */
 export class ClaimLostError extends Error {
     constructor(message) { super(message); this.name = 'ClaimLostError'; }
+}
+class SessionExcludedError extends Error {
+}
+class InvalidExtractionResponse extends Error {
+}
+function checkExclusion(db, sessionId) {
+    if (isSessionExcluded(db, sessionId))
+        throw new SessionExcludedError('Session excluded from extraction');
 }
 const BATCH_SIZE = 5; // configurable-ok
 // 세션당 저장 상한 = min(절대 상한, max(바닥, 배치당 몫 × 선택 배치 수)).
@@ -271,28 +281,44 @@ export async function extractFactsFromExchanges(db, sessionId, stats,
  * 되어 다른 워커가 선점하는 것을 막는다(R7 HIGH-1). throw 하면 즉시 중단한다 —
  * 이미 claim 을 잃었다는 뜻이므로 계속하면 중복 작업이다.
  */
-renewLease) {
-    const exchanges = db.prepare(`
-    SELECT id, user_message, assistant_message
-    FROM exchanges
-    WHERE session_id = ?
-    ORDER BY timestamp ASC
-  `).all(sessionId);
+renewLease, input = readExtractionInput(db, sessionId, false)) {
+    const exchanges = input.rows;
     if (stats)
         stats.seenExchanges = exchanges.length;
-    const substantive = exchanges.filter(ex => isSubstantiveExchange(ex.user_message, ex.assistant_message));
+    const substantive = exchanges.filter(ex => {
+        if (input.done.has(ex.version))
+            return false;
+        if (isSubstantiveExchange(ex.user_message, ex.assistant_message))
+            return true;
+        input.done.add(ex.version);
+        return false;
+    });
     if (substantive.length === 0)
         return [];
-    const batches = [];
-    for (let i = 0; i < substantive.length; i += BATCH_SIZE) {
-        batches.push(substantive.slice(i, i + BATCH_SIZE));
-    }
     const budget = extractCallBudget();
+    // A resumed session spends its budget on changed or failed rows first. Keep
+    // chronological order when filling any remaining space from earlier omissions.
+    const spare = Math.max(0, budget.calls * BATCH_SIZE - (substantive.length - input.deferred.size));
+    for (const version of [...input.deferred].slice(0, spare))
+        input.deferred.delete(version);
+    const pending = input.deferred.size
+        ? substantive.filter(row => !input.deferred.has(row.version))
+        : substantive;
+    const batches = [];
+    for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+        batches.push(pending.slice(i, i + BATCH_SIZE));
+    }
     if (budget.clampedFrom !== undefined && batches.length > budget.calls) {
         console.error(`fact-extractor: MEMORY_BANK_MAX_EXTRACT_CALLS=${budget.clampedFrom} is above the ceiling — `
             + `${budget.calls} of ${batches.length} batches are sent`);
     }
     const selectedBatches = selectSpreadBatches(batches, budget.calls);
+    const selected = new Set(selectedBatches);
+    for (const batch of batches) {
+        if (!selected.has(batch))
+            for (const row of batch)
+                input.deferred.add(row.version);
+    }
     // 🚨 세션 상한은 배치 루프를 **다 돈 뒤에** 적용한다. 예전에는 루프 맨 위에서
     // "20건이 찼으면 중단"이라, 긴 세션은 앞쪽 2~3개 배치에서 상한이 차고 뒤쪽 배치는
     // LLM 에 가지도 않았다(실측 2026-11-10: 20건에서 끊긴 74회의 대조된 사실 82.5% 가
@@ -305,17 +331,26 @@ renewLease) {
         const batchFacts = [];
         candidatesPerBatch.push(batchFacts);
         const prompt = buildExtractionPrompt(selectedBatches[b]);
+        checkExclusion(db, sessionId);
         renewLease?.(); // 배치 직전 갱신 — LLM 왕복이 리스를 넘겨도 회수되지 않는다
         try {
             const response = await callHaiku(EXTRACTION_SYSTEM_PROMPT, prompt);
             const extracted = parseJsonResponse(response, 'array');
-            if (extracted && Array.isArray(extracted)) {
+            if (!Array.isArray(extracted) || extracted.some(fact => typeof fact?.fact !== 'string' || !fact.fact.trim() || !Number.isFinite(fact.confidence)
+                || typeof fact.category !== 'string' || typeof fact.scope_type !== 'string')) {
+                throw new InvalidExtractionResponse(`Invalid extraction response in batch ${b + 1}: expected an array of facts`);
+            }
+            if (extracted.length === 0) {
+                // A valid empty batch has no uncommitted facts to lose if a later batch fails.
+                for (const row of selectedBatches[b])
+                    input.done.add(row.version);
+            }
+            else {
+                const sourceIds = selectedBatches[b].map(row => row.id);
                 const rejectReasons = {};
                 const secretReasons = {};
                 let unknownCategories = 0;
                 for (const fact of extracted) {
-                    if (typeof fact?.fact !== 'string' || fact.fact.trim() === '')
-                        continue;
                     // Template residue ('...', 'concise statement', 'a|b|c' category), a copy
                     // of the prompt's example and session-environment boilerplate are
                     // dropped here, before the save transaction — insertFact would throw
@@ -347,6 +382,7 @@ renewLease) {
                         unknownCategories++;
                     fact.category = folded.category;
                     batchFacts.push(fact);
+                    stats?.sources?.set(fact, sourceIds);
                 }
                 const rejected = Object.values(rejectReasons).reduce((n, c) => n + c, 0);
                 if (rejected > 0) {
@@ -372,6 +408,8 @@ renewLease) {
             }
         }
         catch (error) {
+            if (error instanceof InvalidExtractionResponse)
+                throw error;
             // 실패를 3분류한다 — 예전에는 전부 삼켜서, 공급자 장애로 한 건도 못 뽑은
             // 세션이 extraction_log 에 '완료(0건)'로 기록되고 pending 쿼리에서 영구 제외됐다
             // (그 대화의 fact 는 영원히 추출되지 않음 = 데이터 손실).
@@ -439,7 +477,7 @@ renewLease,
  * 둘을 원자적으로 묶으면 창의 크기와 무관하게 닫힌다: 커밋 순간 소유권이 없으면
  * fact 도 남지 않으므로 중복이 생길 수 없다.
  */
-commitMarker) {
+commitMarker, batchSources) {
     // 저장 직전 판정: 자격증명이 든 사실은 어떤 호출자가 넘겼든 여기서 걸러진다.
     // (추출 루프가 이미 한 번 걸렀으므로 그 경로에서는 0건이다.)
     const secretReasons = {};
@@ -473,7 +511,7 @@ commitMarker) {
                 category: p.fact.category,
                 scope_type: p.fact.scope_type,
                 scope_project: p.fact.scope_type === 'project' ? project : null,
-                source_exchange_ids: sourceExchangeIds,
+                source_exchange_ids: batchSources?.get(p.fact) ?? sourceExchangeIds,
                 embedding: p.embedding,
                 coding_agent: codingAgent,
                 fact_kr: p.fact.fact_kr ?? null,
@@ -554,6 +592,8 @@ export async function runFactExtraction(db, sessionId, project, codingAgent,
  * 선점·복원을 이 함수가 단독으로 소유하므로 호출자 간 로직 분기가 없다.
  */
 opts) {
+    if (isSessionExcluded(db, sessionId, { recover: true }))
+        return { extracted: 0, saved: 0, skipped: 'excluded_marker' };
     // Skip self-referential repos (memory-bank's own monitoring sessions) — mark
     // as processed with zero facts so they are never re-attempted, no LLM calls.
     if (isExcludedProject(project)) {
@@ -577,7 +617,7 @@ opts) {
         VALUES (?, ?, 0, 0)
         ON CONFLICT(session_id) DO UPDATE SET processed_at = excluded.processed_at,
           extracted = 0, saved = 0
-        WHERE NOT (${freshClaimPredicate()})
+        WHERE NOT (${freshClaimPredicate()}) AND extraction_log.extracted <> ${EXTRACTION_STATE.EXCLUDED}
       `).run(sessionId, new Date().toISOString());
             markerWritten = res.changes > 0;
             if (!markerWritten) {
@@ -598,42 +638,23 @@ opts) {
     // 여기서 0/0 완료 마커를 쓰면 정상 종료한 세션이 pending 에서 영구 제외된다
     // (실측 2026-11-10: 7월 이후 0건 마커 15,833개 중 6,548개가 지금은 실질 교환이 있다).
     // 마커도 claim 도 남기지 않고 사유만 돌려준다 — 색인된 뒤 backfill 이 다시 집는다.
-    let indexedExchanges;
+    let input;
+    const hasSeenColumn = ensureSeenExchangesColumn(db);
     try {
-        indexedExchanges = db.prepare('SELECT COUNT(*) AS n FROM exchanges WHERE session_id = ?')
-            .get(sessionId).n;
+        // Use one snapshot for the skip decision, the prompts and their source IDs.
+        input = readExtractionInput(db, sessionId, hasSeenColumn);
     }
     catch (e) {
-        // 선점 전의 DB 오류 — 마커·예산에 아무 변화가 없으므로 실패 분류기에 넘기지 않는다.
-        console.error(`extraction: session ${sessionId} — 색인 교환 수 조회 실패(${e instanceof Error ? e.message : String(e)}), 이번 실행은 보류합니다`);
+        console.error(`extraction: session ${sessionId} — 입력 조회 실패(${e instanceof Error ? e.message : String(e)}), 이번 실행은 보류합니다`);
         return { extracted: 0, saved: 0, skipped: 'claim_error' };
     }
-    if (indexedExchanges === 0) {
+    if (!input.rows.length) {
         console.error(`extraction: session ${sessionId} — 색인된 교환 0개, 완료 마커를 쓰지 않습니다(not_indexed)`);
         return { extracted: 0, saved: 0, skipped: 'not_indexed' };
     }
-    // 🚨 훅 변형은 확정 마커 위에서도 선점한다(--resume 으로 교환이 늘어난 세션의 재추출).
-    // 그런데 같은 세션의 SessionEnd 가 60초 안에 두 번 오는 일이 잦고(실측 840쌍), 교환이
-    // 그대로인 두 번째 실행은 같은 입력을 통째로 다시 추출해 사실이 두 벌이 된다. 완료
-    // 마커가 기억하는 교환 수(seen_exchanges)와 지금 수가 같으면 할 일이 없다.
-    // 교환 수를 모르는 옛 마커(NULL)·컬럼을 만들지 못한 DB 는 예전 동작(재추출) 그대로다.
-    // 컬럼은 변형과 무관하게 보장한다 — backfill 이 끝낸 세션의 마커도 교환 수를 남겨야
-    // 뒤이은 SessionEnd 가 그것을 다시 추출하지 않는다.
-    const hasSeenColumn = ensureSeenExchangesColumn(db);
-    if ((opts?.claimVariant ?? 'hook') === 'hook' && hasSeenColumn) {
-        let prior;
-        try {
-            prior = db.prepare('SELECT extracted, seen_exchanges FROM extraction_log WHERE session_id = ?')
-                .get(sessionId);
-        }
-        catch (e) {
-            // 읽지 못하면 판단하지 않는다 — 아래 선점 단계가 같은 DB 오류를 보류로 처리한다.
-            console.error(`extraction: session ${sessionId} — 이전 마커 조회 실패(${e instanceof Error ? e.message : String(e)})`);
-        }
-        if (prior && prior.extracted >= 0 && prior.seen_exchanges === indexedExchanges) {
-            console.error(`extraction: session ${sessionId} — 지난 추출 뒤 새 교환 없음(${indexedExchanges}개 그대로), 다시 추출하지 않습니다`);
-            return { extracted: 0, saved: 0, skipped: 'no_new_exchanges' };
-        }
+    if ((opts?.claimVariant ?? 'hook') === 'hook' && input.unchanged) {
+        console.error(`extraction: session ${sessionId} — 지난 추출 뒤 새 교환 없음(${input.rows.length}개 그대로), 다시 추출하지 않습니다`);
+        return { extracted: 0, saved: 0, skipped: 'no_new_exchanges' };
     }
     // 🚨 LLM 을 부르기 **전에** 세션을 선점한다. SessionEnd 훅과 backfill 워커는
     // 서로를 직렬화할 수단이 없고 마커는 파이프라인 끝에 써지므로, 선점이 없으면
@@ -702,6 +723,7 @@ opts) {
      * 계속 진행하면 새 소유자와 중복 작업이 된다.
      */
     const renewLease = () => {
+        checkExclusion(db, sessionId);
         if (!holdsClaim)
             return;
         const renewed = db.prepare(renewClaimSql())
@@ -712,13 +734,16 @@ opts) {
         }
     };
     /** 내 claim 만 되돌린다 — 소유권 토큰으로 다른 러너의 claim 을 건드리지 않는다. */
-    const releaseClaim = () => {
+    const releaseClaim = (retryChangedInput = false) => {
         if (!holdsClaim)
             return;
         try {
             if (preClaim) {
+                // The old success only describes the previous input. Keep its version
+                // hashes, but let backfill retry the delta without charging the budget.
+                const requeue = retryChangedInput && preClaim.extracted >= 0 && !input.unchanged;
                 db.prepare('UPDATE extraction_log SET extracted = ?, saved = ?, claim_owner = NULL '
-                    + `WHERE session_id = ? AND extracted = ${EXTRACTION_STATE.CLAIMED} AND claim_owner = ?`).run(preClaim.extracted, preClaim.saved, sessionId, owner);
+                    + `WHERE session_id = ? AND extracted = ${EXTRACTION_STATE.CLAIMED} AND claim_owner = ?`).run(requeue ? EXTRACTION_STATE.RETRIABLE_INTERNAL : preClaim.extracted, requeue ? 0 : preClaim.saved, sessionId, owner);
             }
             else {
                 db.prepare(`DELETE FROM extraction_log WHERE session_id = ? AND extracted = ${EXTRACTION_STATE.CLAIMED} AND claim_owner = ?`).run(sessionId, owner);
@@ -733,31 +758,42 @@ opts) {
         try {
             const attempts = (preClaim?.extracted === EXTRACTION_STATE.RETRIABLE_INTERNAL ? preClaim.saved : 0) + 1;
             const exhausted = attempts >= MAX_INTERNAL_RETRIES;
-            db.prepare(failureMarkerUpsertSql()).run(sessionId, new Date().toISOString(), exhausted ? EXTRACTION_STATE.PERMANENT : EXTRACTION_STATE.RETRIABLE_INTERNAL, exhausted ? 0 : attempts, owner);
+            db.transaction(() => {
+                const failed = db.prepare(failureMarkerUpsertSql()).run(sessionId, new Date().toISOString(), exhausted ? EXTRACTION_STATE.PERMANENT : EXTRACTION_STATE.RETRIABLE_INTERNAL, exhausted ? 0 : attempts, owner);
+                if (failed.changes && hasSeenColumn) {
+                    db.prepare('UPDATE extraction_log SET seen_versions=? WHERE session_id=?').run(encodeProgress(input), sessionId);
+                }
+            })();
             console.error(`extraction: session ${sessionId} 실패 [${kind}] (attempt ${attempts}/${MAX_INTERNAL_RETRIES}`
                 + `${exhausted ? ' — 예산 소진, 영구 마커로 승격' : ' — 다음 run 재시도'}) — ${FAILURE_REPORT[kind].note}`);
         }
         catch { /* best-effort */ }
     };
-    const stats = { droppedBatches: 0 };
+    const stats = { droppedBatches: 0, sources: new Map() };
     let facts;
     let saved = 0;
     // worktree 에서 끝난 세션의 project 사실은 본 저장소 루트에 묶는다(extractionScopeProject).
     let scopeProject = project;
     try {
-        facts = await extractFactsFromExchanges(db, sessionId, stats, renewLease);
+        facts = await extractFactsFromExchanges(db, sessionId, stats, renewLease, input);
         // 🚨 저장 **직전** 소유권을 재확인한다. 마지막 갱신 이후에 claim 을 빼앗겼다면
         // (배치가 1개뿐이면 갱신도 1회뿐이라 창이 넓다) 여기서 멈춰야 한다 — 그대로
         // 저장하면 새 소유자와 함께 fact 를 두 벌 쓰게 된다.
         renewLease();
         if (facts.length > 0) {
             const agent = codingAgent || detectAgentFromSession(db, sessionId);
-            const exchangeIds = db.prepare('SELECT id FROM exchanges WHERE session_id = ?').all(sessionId).map(r => r.id);
             scopeProject = extractionScopeProject(project);
-            saved = (await saveExtractedFacts(db, facts, scopeProject, exchangeIds, agent, renewLease, writeCompletionMarker)).length;
+            saved = (await saveExtractedFacts(db, facts, scopeProject, [], agent, renewLease, writeCompletionMarker, stats.sources)).length;
+        }
+        else if (db.transaction(() => writeCompletionMarker(0, 0))() === 0 && holdsClaim) {
+            throw new ClaimLostError('claim lost before recording empty extraction');
         }
     }
     catch (e) {
+        if (e instanceof SessionExcludedError || isSessionExcluded(db, sessionId)) {
+            releaseClaim();
+            return { extracted: 0, saved: 0, skipped: 'excluded_marker' };
+        }
         // 실패를 분류한다 — 이 판정을 워커가 아니라 **선점 소유자**가 내려야
         // 소유권 토큰으로 안전하게 마커를 쓸 수 있다(호출자 간 로직 중복도 사라진다).
         //  · 공급자 실패(LlmCallError, transient/unknown) → claim 해제 후 rethrow.
@@ -773,13 +809,14 @@ opts) {
             writeInternalFailureMarker(kind); // deterministic 거절 · 내부 실패 — 예산 소모
         }
         else {
-            releaseClaim(); // 공급자 일시 실패 — 예산 미소모, 즉시 재시도
+            releaseClaim(true); // 공급자 일시 실패 — 예산 미소모, 즉시 재시도
         }
         throw e;
     }
     // 완료 마커 — saveExtractedFacts 의 트랜잭션 안에서 호출된다(원자적 커밋).
-    // fact 가 0건이면 트랜잭션이 없으므로 여기서 직접 호출한다.
+    // 사실이 없을 때도 제외 상태와 완료 기록은 한 트랜잭션에서 확인한다.
     function writeCompletionMarker(extracted, savedCount) {
+        checkExclusion(db, sessionId);
         // dropped_batches 컬럼은 마이그레이션이 지연될 수 있다 — 없으면 4-컬럼 폴백으로
         // **마커는 반드시** 남긴다(미기록 = 재추출 = 중복, Codex R5 HIGH-1).
         const logColumns = db.prepare(`SELECT name FROM pragma_table_info('extraction_log')`)
@@ -807,11 +844,17 @@ opts) {
             dropped_batches = excluded.dropped_batches, claim_owner = NULL${seenSet}${ownGuard}
         `).run(sessionId, now, extracted, savedCount, stats.droppedBatches, ...seenArgs, ...ownArgs)
                 : db.prepare(`
-          INSERT INTO extraction_log (session_id, processed_at, extracted, saved${seenCol})
-          VALUES (?, ?, ?, ?${seenVal})
+          INSERT INTO extraction_log (session_id, processed_at, extracted, saved, claim_owner${seenCol})
+          VALUES (?, ?, ?, ?, NULL${seenVal})
           ON CONFLICT(session_id) DO UPDATE SET processed_at = excluded.processed_at,
-            extracted = excluded.extracted, saved = excluded.saved${seenSet}${ownGuard}
+            extracted = excluded.extracted, saved = excluded.saved, claim_owner = NULL${seenSet}${ownGuard}
         `).run(sessionId, now, extracted, savedCount, ...seenArgs, ...ownArgs);
+            if (res.changes && hasSeenColumn) {
+                // A failed insert must not make an uncommitted candidate look processed.
+                const done = new Set(input.rows.filter(row => !input.deferred.has(row.version)).map(row => row.version));
+                db.prepare('UPDATE extraction_log SET seen_versions=? WHERE session_id=?')
+                    .run(encodeProgress({ ...input, done }), sessionId);
+            }
         }
         catch (e) {
             // 아주 오래된 DB 는 extraction_log 자체가 없다. 이 경로는 선점도 없었으므로
@@ -833,17 +876,6 @@ opts) {
                 + `query: SELECT session_id, dropped_batches FROM extraction_log WHERE dropped_batches > 0)`);
         }
         return res.changes; // 0 = 소유권 상실 → 호출자가 롤백/표면화
-    }
-    if (facts.length === 0) {
-        try {
-            if (writeCompletionMarker(0, 0) === 0 && holdsClaim) {
-                console.error(`extraction: session ${sessionId} 완료 마커 미기록(소유권 상실 추정) — 다음 run 재시도`);
-            }
-        }
-        catch (e) {
-            console.error(`extraction: session ${sessionId} 마커 기록 실패 — 다음 run 에서 재추출될 수 있습니다: `
-                + `${e instanceof Error ? e.message : String(e)}`);
-        }
     }
     return {
         extracted: facts.length, saved,

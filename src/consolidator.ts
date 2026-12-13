@@ -13,12 +13,12 @@ import {
   deactivateFact,
   insertRevision,
   getFactKorean,
-  factContentTimes,
   raiseFactContentTime,
   ensureFactContentAtColumn,
 } from './fact-db.js';
 import { factTextRejectReason, factKrRejectReason } from './fact-validity.js';
 import { secretRejectReason } from './secret-scan.js';
+import { firstOrderedPair, orderFacts, saveStatementWindow } from './fact-chronology.js';
 
 export const CONSOLIDATION_SYSTEM_PROMPT = `Compare two facts and determine their relationship.
 
@@ -44,17 +44,17 @@ export const CONSOLIDATION_SYSTEM_PROMPT = `Compare two facts and determine thei
  */
 export type ConsolidationVerdict = ConsolidationResult & { merged_fact_kr?: unknown };
 
-const MAX_HAIKU_CALLS = 10;
+const MAX_HAIKU_CALLS = 10; // configurable-ok: shared drain budget tested in consolidate-all-pending.test.ts
 // Cross-run retries for a driver fact whose comparison CALL keeps failing before
 // it is skipped (advanced past). A short/transient outage is retried (held) until
 // it recovers — a success resets the counter — while a persistently failing fact
 // reaches MAX and is skipped so it can't wedge the cursor. This spans runs on
 // purpose: a real provider outage lasts across separate worker runs, which a
 // run-local counter cannot see.
-const MAX_CONSOLIDATION_ATTEMPTS = 3;
+const MAX_CONSOLIDATION_ATTEMPTS = 3; // configurable-ok: cross-run retry contract tested in consolidate-all-pending.test.ts
 // e5 passage-passage scale (measured): near-dup 0.99, paraphrase 0.97,
 // related-but-distinct ~0.91, unrelated <=0.86. 0.95 selects dup candidates.
-const SIMILARITY_THRESHOLD = 0.95;
+const SIMILARITY_THRESHOLD = 0.95; // configurable-ok: calibrated for the e5 passage distances above
 
 export function buildConsolidationPrompt(existingFact: string, newFact: string): string {
   return `Existing fact: "${existingFact}"\nNew fact: "${newFact}"`;
@@ -86,30 +86,6 @@ interface ComparisonTally {
   pairChanged?: boolean;
   /** The pair was ordered by creation time: facts.content_at is not there and could not be added. */
   withoutContentTime?: boolean;
-}
-
-/**
- * The pair in the order its CONTENT was stated: `(content time, id)`. Which
- * fact is "existing" and which is "new" is a property of the pair, not of
- * which one is the driver: a backlog is driven oldest first, so the nearest
- * neighbour is often the LATER fact (measured on the 2,256-fact backlog of
- * 2026-11: 388 of 849 comparisons). Reading that pair driver-as-new told the
- * LLM the older sentence was the newer one — CONTRADICTION then switched off
- * the latest decision and EVOLUTION overwrote it.
- *
- * Content time, not created_at: a merge keeps the older ROW, which then holds
- * the later fact's sentence (EVOLUTION) or a statement the later fact
- * confirmed (DUPLICATE). By created_at that row read as the older of its next
- * pair even against a fact created in between — the same misreading, one merge
- * later (5 of 100 comparisons on real pairs). The merge records the later of
- * the two content times on the surviving fact (fact-db.ts, facts.content_at);
- * for a fact never merged into it is created_at, so such pairs order as before.
- */
-function inContentOrder(a: Fact, b: Fact, times: Map<string, string>): [older: Fact, newer: Fact] {
-  const ta = times.get(a.id) ?? a.created_at;
-  const tb = times.get(b.id) ?? b.created_at;
-  const aFirst = ta < tb || (ta === tb && a.id < b.id);
-  return aFirst ? [a, b] : [b, a];
 }
 
 /**
@@ -148,13 +124,12 @@ async function consolidateOne(
   }).filter((s) => s.fact.id !== driver.id);
   if (candidates.length === 0) return 'none';
 
-  const candidate = candidates[0].fact;
-  // false on a writable store = the column could not be added just now (another
-  // process held the write lock): this pair is ordered by creation time, and
-  // the run says how many were (the next comparison tries again).
-  const hasContentTime = ensureFactContentAtColumn(db);
-  if (!hasContentTime) tally.withoutContentTime = true;
-  const [existingFact, newFact] = inContentOrder(candidate, driver, factContentTimes(db, [candidate.id, driver.id], hasContentTime));
+  // If the column could not be added, only legacy storage times and source
+  // evidence are available. A later comparison will try the migration again.
+  if (!ensureFactContentAtColumn(db)) tally.withoutContentTime = true;
+  const order = firstOrderedPair(db, driver, candidates);
+  if (!order) return 'none';
+  const { older: existingFact, newer: newFact } = order;
   // Tag ONLY the provider call's rejection as an LlmCallError. Anything after
   // this (parseJsonResponse, the rewrite's embedding, applyConsolidationResult
   // DB writes) throws as a plain error, so the drain loop can hold on an
@@ -186,7 +161,7 @@ async function consolidateOne(
   // fact whose sentence is taken over, or the verdict's own (embedded here).
   let korean = plan.rewrite ? rewriteKorean(db, plan.rewrite) : null;
   if (korean && !korean.vector) korean = { text: korean.text, vector: await embedSentence(korean.text) };
-  const applied = applyConsolidationPlan(db, existingFact, newFact, plan, result.reason, embedding, korean);
+  const applied = applyConsolidationPlan(db, existingFact, newFact, plan, result.reason, embedding, korean, true);
   if (!applied.applied) {
     // Not an error and not a merge: the driver is examined, both facts are as
     // the other writer left them, and whichever is still active is compared
@@ -555,7 +530,7 @@ const HANGUL = /[\uAC00-\uD7A3]/;
 /**
  * Apply a verdict to its pair. `existingFact` is the fact with the OLDER
  * content and `newFact` the later one (consolidateOne orders them; see
- * inContentOrder). The fact that stays records the later of the two content
+ * orderFacts). The fact that stays records the later of the two content
  * times.
  *
  * `opts.embedding` is the vector of the sentence the verdict writes. It is
@@ -597,6 +572,7 @@ function applyConsolidationPlan(
   embedding: number[] | undefined,
   /** The rewrite's Korean sentence as resolved (and embedded) before this call; used when it still holds inside the transaction. */
   preparedKorean: KoreanSentence | null = null,
+  checkOrder = false,
 ): AppliedPlan {
   const { mergedFact, rewrite } = plan;
   if (rewrite && !embedding) {
@@ -629,11 +605,12 @@ function applyConsolidationPlan(
   const applied = db.transaction(() => {
     // The pair must still be the one that was judged: both facts active and
     // holding the sentences the verdict is about.
-    const stored = db.prepare('SELECT id, fact FROM facts WHERE id IN (?, ?) AND is_active = 1')
-      .all(existingFact.id, newFact.id) as Array<{ id: string; fact: string }>;
-    const unchanged = (f: Fact) => stored.some((r) => r.id === f.id && r.fact === f.fact);
-    if (!unchanged(existingFact) || !unchanged(newFact)) return false;
-
+    const existing = getActiveFact(db, existingFact.id);
+    const incoming = getActiveFact(db, newFact.id);
+    if (existing?.fact !== existingFact.fact || incoming?.fact !== newFact.fact) return false;
+    // A backfill may have resolved different source times while the model ran.
+    const order = orderFacts(db, existing, incoming);
+    if (checkOrder && (order.uncertain || order.newer.id !== incoming.id)) return false;
     // The Korean sentence is read here, inside the transaction and before any
     // write: deactivating the other fact removes its Korean vector row. A
     // vector prepared before the transaction is used when the sentence it
@@ -642,12 +619,14 @@ function applyConsolidationPlan(
       const now = rewriteKorean(db, rewrite);
       korean.sentence = now && !now.vector && preparedKorean?.vector && preparedKorean.text === now.text ? preparedKorean : now;
     }
-    // What the surviving fact says is now as recent as the later of the two
-    // (see inContentOrder) — read here, the pair's times as they are stored.
-    const times = factContentTimes(db, [existingFact.id, newFact.id]);
-    const existingTime = times.get(existingFact.id) ?? existingFact.created_at;
-    const newTime = times.get(newFact.id) ?? newFact.created_at;
-    raiseFactContentTime(db, plan.relation === 'CONTRADICTION' ? newFact.id : existingFact.id, existingTime > newTime ? existingTime : newTime);
+    const survivor = plan.relation === 'CONTRADICTION' ? newFact.id : existingFact.id;
+    if (order.window && ensureFactContentAtColumn(db)) {
+      // A backfilled statement can predate the first insertion of the row.
+      // Keep created_at intact: the drain cursor still uses it.
+      saveStatementWindow(db, survivor, order.window);
+    } else {
+      raiseFactContentTime(db, survivor, order.newer.content_at ?? order.newer.created_at);
+    }
     // The fact that vanishes in a merge hands its confirmations and sources to
     // the one that stays — read here, inside the transaction, not from the
     // snapshot taken before the LLM call. (Its ontology relations are not

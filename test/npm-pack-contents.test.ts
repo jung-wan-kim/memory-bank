@@ -77,6 +77,19 @@ describe('TC-REL-002 npm tarball contents (AC-012)', () => {
     expect(entry).toContain('stdio-server');
   });
 
+  it('ships UI code without local graph exports or other generated user data', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+    const assets = [
+      'ui/relations/README.md', 'ui/relations/app.js', 'ui/relations/generate-data.mjs',
+      'ui/relations/index.html', 'ui/relations/orbit-controls.js', 'ui/relations/three.min.js',
+      'ui/replacement-os.cjs', 'ui/server-guards.cjs', 'ui/server.cjs', 'ui/translate-worker.mjs',
+    ];
+    expect(set.has('ui/relations/data.json')).toBe(false);
+    expect(files.filter(f => f.startsWith('ui/')).sort()).toEqual(assets.slice().sort());
+    // A clean checkout may have no local export to expose a directory-wide allowlist.
+    expect(manifest.files.filter((p: string) => /^ui(?:\/|$)/.test(p)).sort()).toEqual(assets.slice().sort());
+  });
+
   it('leaves development, QA and workspace files out', () => {
     const forbiddenPrefixes = ['.codex/', '.claude/', 'docs/', 'bench/', 'test/', 'src/', 'vercel/', '.autoresearch/', '.qa-',
       '.githooks/', 'native/inject-client/target/', 'node_modules/', 'video/'];

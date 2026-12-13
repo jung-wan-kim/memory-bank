@@ -3,7 +3,7 @@ import path from 'path';
 import { initDatabase, isExchangeCurrent, deleteExchanges } from './db.js';
 import { getArchiveDir, getExcludedProjects, isExcludedProject } from './paths.js';
 import { archiveFileExists, archiveTrailingBytes, canonicalArchiveName, removeArchiveFile, statArchiveFile, summaryPathFor, writeSummary } from './archive-io.js';
-import { parseGuarded } from './conversation-guard.js';
+import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
 import { shouldIndexExchange } from './noise.js';
 import { backupExchangeRows, newBackupPath } from './row-backup.js';
 
@@ -122,7 +122,7 @@ export async function verifyIndex(): Promise<VerificationResult> {
       // "could not judge" — reported, and nothing else is concluded about it.
       let indexable;
       try {
-        const { exchanges, excluded } = await parseGuarded(conversationPath, project, conversationPath);
+        const { exchanges, excluded } = await parseForIndex(db, conversationPath, project, { readOnly: true });
         // The file was read to the end of its frames. Bytes after them that
         // begin no frame were not read: counted, so they are not dropped unseen.
         const tail = archiveTrailingBytes(conversationPath);
@@ -389,7 +389,7 @@ export async function repairIndex(issues: VerificationResult, opts: RepairOption
           outcome.skippedFiles++;
           continue;
         }
-        const { exchanges, excluded } = await parseGuarded(conversationPath, project, conversationPath);
+        const { exchanges, excluded, sessionId } = await parseForIndex(db, conversationPath, project);
         if (excluded) {
           console.log(`  Skipped (exclusion marker)`);
           outcome.skippedFiles++;
@@ -413,6 +413,10 @@ export async function repairIndex(issues: VerificationResult, opts: RepairOption
           const summaryPath = summaryPathFor(conversationPath);
           try {
             const summary = await summarizeConversation(indexable);
+            if (isSessionExcluded(db, sessionId)) {
+              outcome.skippedFiles++;
+              continue;
+            }
             if (summary === REFUSED_SUMMARY && archiveFileExists(summaryPath)) {
               // An older summary of this conversation beats the refusal marker.
               console.log(`  Summary refused, keeping the existing one`);
@@ -422,13 +426,17 @@ export async function repairIndex(issues: VerificationResult, opts: RepairOption
               console.log(`  Created summary: ${summary.split(/\s+/).length} words`);
             }
           } catch (error) {
-            removeArchiveFile(summaryPath);
+            if (!isSessionExcluded(db, sessionId)) removeArchiveFile(summaryPath);
             console.error(`  Summary failed (re-indexing continues; the summary is redone later): ${error instanceof Error ? error.message : String(error)}`);
           }
         }
 
         // Index exchanges
         if (toReindex.has(conversationPath)) {
+          if (isSessionExcluded(db, sessionId)) {
+            outcome.skippedFiles++;
+            continue;
+          }
           const indexed = await indexExchanges(db, indexable);
           outcome.reindexedFiles++;
           outcome.indexedExchanges += indexed.indexed;

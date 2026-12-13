@@ -77,12 +77,16 @@ export interface Fact {
   source_exchange_ids: string[];
   embedding: Float32Array | null;
   created_at: string;
+  /** Effective date of the current statement, when known after consolidation. */
+  content_at?: string | null;
+  /** ISO start/end of the current statement's source evidence, excluding prior revisions. */
+  statement_window?: string;
   updated_at: string;
   consolidated_count: number;
   is_active: boolean;
   ontology_category_id?: string | null;
   coding_agent?: string | null; // e.g., 'claude-code', 'codex', 'opencode'
-  /** User-assigned free-form labels. Never written by the automatic pipeline. */
+  /** User labels. The verified marker belongs to the reviewed sentence. */
   tags?: string[];
 }
 

@@ -12,7 +12,7 @@ import { getIndexDir } from './paths.js';
  *
  * Logging is strictly best-effort: it must never throw or block injection.
  */
-const MAX_LOG_BYTES = 5 * 1024 * 1024; // rotate at 5MB
+const MAX_LOG_BYTES = 5 * 1024 * 1024; // rotate at 5MB // configurable-ok
 /** Log form of a fact id — 12 chars keep lines short and are unique enough for joins. */
 export function shortId(id) {
     return id.slice(0, 12);

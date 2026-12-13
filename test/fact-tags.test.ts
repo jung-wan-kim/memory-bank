@@ -159,9 +159,18 @@ describe('fact tags', () => {
     });
 
     it('does not prefix-match — "api" must not hit "api-v2"', () => {
-      // The LIKE pattern includes the surrounding JSON quotes precisely so a
-      // shorter tag cannot match a longer one.
       expect(findFactsByTags(db, ['api'], { project: PROJECT })).toHaveLength(0);
+    });
+
+    it('treats underscores literally in both any and all tag queries', () => {
+      addFactTags(db, 'f1', ['release_ok']);
+      addFactTags(db, 'f2', ['release-ok']);
+      addFactTags(db, 'f3', ['releaseXok']);
+      for (const match of ['any', 'all'] as const) {
+        const ids = (tag: string) => findFactsByTags(db, [tag], { project: PROJECT, match }).map(f => f.id);
+        expect(ids('RELEASE_OK')).toEqual(['f1']);
+        expect(ids('release-ok')).toEqual(['f2']);
+      }
     });
 
     it('returns facts with their tags parsed', () => {

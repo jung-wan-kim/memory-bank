@@ -3,6 +3,7 @@ import { callHaiku, parseJsonResponse } from './llm.js';
 import { LlmRefusalError } from './llm-error-class.js';
 import { generateEmbedding } from './embeddings.js';
 import { searchSimilarFacts } from './fact-db.js';
+import { orderFacts } from './fact-chronology.js';
 import { ontologyNameRejectReason } from './fact-validity.js';
 import { listDomains, getDomainByName, getCategoryByName, createDomain, createCategory, classifyFact, createRelation, RelationRefusedError, searchSimilarCategories, upsertCategoryEmbedding, ontologyNameKey, looseOntologyNameKey, findCategoriesByNameKey, activeFactCounts, ensureCategoryNameKeys, } from './ontology-db.js';
 // Nearest existing categories presented per fact as reuse candidates —
@@ -10,7 +11,7 @@ import { listDomains, getDomainByName, getCategoryByName, createDomain, createCa
 // tokens); kept small so a 20-fact batch stays a few KB. The full domain
 // list (small) is always included so the LLM can still place a genuinely
 // new topic under the right domain.
-const BATCH_CATEGORY_CANDIDATES = 8;
+const BATCH_CATEGORY_CANDIDATES = 8; // configurable-ok: keep the measured prompt budget above
 // Nearest categories fetched per fact before namesakes are folded into one
 // candidate (foldCandidates). 38.3% of live candidate lists carried one name
 // twice or more — the same category under two or three domains — so the 8
@@ -20,7 +21,7 @@ const CANDIDATE_FETCH = BATCH_CATEGORY_CANDIDATES * 3;
 // General/Misc fallback. Without this cap, a fact that deterministically
 // fails (unparseable output, degenerate content) is re-selected by every
 // backfill run forever — one wasted LLM call per run per stuck fact.
-export const MAX_CLASSIFY_ATTEMPTS = 3;
+export const MAX_CLASSIFY_ATTEMPTS = 3; // configurable-ok: existing backfill parking policy
 // Deterministic reuse gate: when the nearest existing category is at least
 // this cosine-similar to the fact embedding, assign it WITHOUT an LLM call.
 //
@@ -95,8 +96,8 @@ function clip(text, max) {
     const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
     return `${text.slice(0, end)}…`;
 }
-const MAX_NAME_LEN = 60;
-const MAX_DESCRIPTION_LEN = 200;
+const MAX_NAME_LEN = 60; // configurable-ok: preserve the existing category naming contract
+const MAX_DESCRIPTION_LEN = 200; // configurable-ok: shared description length for stored and prompted categories
 // Longest fact text the classifier is shown. Was 400: a fact that opens with a
 // machine header (namespace=… context_area=… entity_id=…, about 200 characters
 // on the 639 such facts live) showed the model little besides its wrapper, and
@@ -104,7 +105,7 @@ const MAX_DESCRIPTION_LEN = 200;
 // wording. 2% of active facts exceed 400 characters and 1.2% exceed 1,000
 // (live DB, 2026-11-10), so a batch grows only where it matters: 20 long facts
 // are 20 KB of fact text, a usual batch stays about 3 KB.
-const CLASSIFY_FACT_CHARS = 1000;
+const CLASSIFY_FACT_CHARS = 1000; // configurable-ok: measured on 2026-11-10 as described above
 /** The folder name of the project a fact belongs to — context for the classifier; undefined for a global fact. */
 function projectLabel(fact) {
     if (fact.scope_type !== 'project' || !fact.scope_project)
@@ -845,7 +846,7 @@ export async function classifyFactsBatch(db, facts, reask = {}) {
 // already chunks to BACKFILL_BATCH_SIZE (≤50), but a future script calling
 // this function with a huge id list must not build a megaprompt — inputs are
 // processed in sub-batches of this size (no silent truncation).
-const BATCH_HARD_CAP = 50;
+const BATCH_HARD_CAP = 50; // configurable-ok: match the existing backfill batch ceiling
 /**
  * Attempt ledger for the facts a classification call failed on (content
  * failures only — see classifyFactsBatch): one attempt each, and a fact that
@@ -939,7 +940,7 @@ const RELATION_CANDIDATES = 1;
 // `Existing fact: "…"` could pass for the other half of the pair. Each fact is
 // now one line, cut here — 98.8% of active facts fit whole (live DB,
 // 2026-11-10).
-const RELATION_FACT_CHARS = 1000;
+const RELATION_FACT_CHARS = 1000; // configurable-ok: preserves the measured one-line relation prompt budget
 function relationFactText(text) {
     return clip(text.replace(/\s+/g, ' ').trim(), RELATION_FACT_CHARS);
 }
@@ -993,34 +994,10 @@ export async function detectRelations(db, newFact, opts = {}) {
     const candidates = similar.filter((s) => s.fact.id !== newFact.id).slice(0, topK);
     const reverseRelation = db.prepare(`SELECT 1 FROM ontology_relations WHERE source_fact_id = ? AND target_fact_id = ? LIMIT 1`);
     const existingTriple = db.prepare(`SELECT 1 FROM ontology_relations WHERE source_fact_id = ? AND relation_type = ? AND target_fact_id = ? LIMIT 1`);
-    let exchangeTime;
-    const statedAt = (fact) => {
-        try {
-            exchangeTime ??= db.prepare(`SELECT MIN(timestamp) AS t FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`);
-            const ids = (fact.source_exchange_ids ?? []).filter((x) => typeof x === 'string' && !x.startsWith('memory-doc:'));
-            if (ids.length > 0) {
-                const t = parseTimestamp(exchangeTime.get(JSON.stringify(ids))?.t);
-                if (Number.isFinite(t))
-                    return t;
-            }
-        }
-        catch { /* no exchanges table (fresh DB) — storage time below */ }
-        return parseTimestamp(fact.created_at);
-    };
     for (const { fact: candidate } of candidates) {
-        // "New" is the fact whose content was stated later, not the one being
-        // processed. The backfill worker walks historic facts in arbitrary order,
-        // and framing the processed (often older) fact as "new" made the model write
-        // older SUPERSEDES newer — 22.3% of SUPERSEDES rows ran against creation
-        // order, and processing both sides of a pair produced 245 mutual
-        // supersessions (measured 2026-10-03). Storage time alone is a poor clock:
-        // backfill extraction stores an old session's facts today — 39.6% of facts
-        // with a resolvable source exchange were stored more than 7 days after it
-        // (sample of 2,000, 2026-10-03). So the earliest source exchange decides,
-        // with storage time only when no exchange resolves; ties go to id order so
-        // the orientation is stable across runs.
-        const [newer, older] = isNewer(statedAt(newFact), newFact.id, statedAt(candidate), candidate.id)
-            ? [newFact, candidate] : [candidate, newFact];
+        // A backfill can process the oldest fact last. Use the same evidence as
+        // consolidation to orient the pair, even when the driver is older.
+        const { newer, older, uncertain } = orderFacts(db, newFact, candidate);
         // A legacy row already points the other way (older → newer, written
         // before this orientation fix): judging the pair again would add
         // newer → older and complete a mutual supersession. Same-direction
@@ -1052,10 +1029,36 @@ export async function detectRelations(db, newFact, opts = {}) {
                     stats.siblingSupersedes++;
                     continue;
                 }
-                const existed = existingTriple.get(newer.id, result.relation_type, older.id) !== undefined;
-                createRelation(db, newer.id, result.relation_type, older.id, result.reasoning);
-                if (!existed)
-                    stats.created++;
+                const type = result.relation_type;
+                const insert = () => {
+                    const existed = existingTriple.get(newer.id, type, older.id) !== undefined;
+                    createRelation(db, newer.id, type, older.id, result.reasoning);
+                    if (!existed)
+                        stats.created++;
+                };
+                if (type === 'SUPERSEDES') {
+                    if (uncertain)
+                        continue;
+                    // The classification call can outlive a concurrent backfill. Verify
+                    // the direction under the same write lock as the graph update.
+                    db.transaction(() => {
+                        const select = db.prepare('SELECT * FROM facts WHERE id = ?');
+                        const read = (fact) => {
+                            const row = select.get(fact.id);
+                            // The driver can be an as-yet unsaved fact.
+                            return row ? rowToFact(row) : fact === newFact ? fact : null;
+                        };
+                        const a = read(newer), b = read(older);
+                        if (!a?.is_active || !b?.is_active || a.fact !== newer.fact || b.fact !== older.fact)
+                            return;
+                        const current = orderFacts(db, a, b);
+                        if (!current.uncertain && current.newer.id === newer.id)
+                            insert();
+                    }).immediate();
+                }
+                else {
+                    insert();
+                }
             }
         }
         catch (error) {
@@ -1072,26 +1075,10 @@ export async function detectRelations(db, newFact, opts = {}) {
     }
     return stats;
 }
-/** Epoch ms of an ISO or SQLite ('YYYY-MM-DD HH:MM:SS', UTC) timestamp; NaN if unparseable. */
-function parseTimestamp(value) {
-    if (!value)
-        return NaN;
-    const v = String(value).trim();
-    const iso = v.includes('T') ? v : v.replace(' ', 'T');
-    return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
-}
-/** a was stated after b; an unknown time counts as oldest, ids break ties. */
-function isNewer(ta, aId, tb, bId) {
-    const x = Number.isFinite(ta) ? ta : -Infinity;
-    const y = Number.isFinite(tb) ? tb : -Infinity;
-    if (x !== y)
-        return x > y;
-    return aId > bId;
-}
 // Facts per classification call on the save path — the backfill worker's
 // default batch. A session saves at most 20 facts (fact-extractor
 // MAX_FACTS_PER_SESSION), so one save is one call; a larger list is split.
-const SAVE_BATCH_SIZE = 20;
+const SAVE_BATCH_SIZE = 20; // configurable-ok: matches the extractor's per-session cap
 /**
  * Insert-time ontology pipeline for the facts ONE save produced: classify
  * them together — one LLM call per SAVE_BATCH_SIZE facts instead of one per
@@ -1218,6 +1205,8 @@ function rowToFact(row) {
             : [],
         embedding,
         created_at: row['created_at'],
+        ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
+        ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
         updated_at: row['updated_at'],
         consolidated_count: row['consolidated_count'],
         is_active: Boolean(row['is_active']),

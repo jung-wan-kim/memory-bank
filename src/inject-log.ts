@@ -14,7 +14,7 @@ import { getIndexDir } from './paths.js';
  * Logging is strictly best-effort: it must never throw or block injection.
  */
 
-const MAX_LOG_BYTES = 5 * 1024 * 1024; // rotate at 5MB
+const MAX_LOG_BYTES = 5 * 1024 * 1024; // rotate at 5MB // configurable-ok
 
 export interface InjectLogEntry {
   ts: string;
@@ -26,6 +26,8 @@ export interface InjectLogEntry {
   project?: string;
   prompt_len?: number;
   candidates?: number;
+  /** An incomplete candidate search is distinct from an exhaustive no-match. */
+  search_truncated?: boolean;
   injected?: number;
   /** 세션 원장 dedup 으로 걸러진 fact 수 — 절감량이 로그로 상시 측정된다. */
   deduped?: number;

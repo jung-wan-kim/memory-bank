@@ -14,7 +14,7 @@ import { hostSkipReason } from './inject-host-skip.js';
 // 켜려면 MCP 서버 환경에 MEMORY_BANK_REPEAT_DETECT=1.
 // better-sqlite3 는 동기라 시작한 검색을 타이머로 선점할 수 없다(Promise.race 는
 // 무효 — Codex 리뷰 지적). 대신 시작 "전" 경과 예산을 확인해 생략한다.
-const REPEAT_ELAPSED_BUDGET_MS = 700;
+const REPEAT_ELAPSED_BUDGET_MS = 700; // Bound the opt-in scan by the measured latency above. // configurable-ok
 
 function repeatDetectEnabled(): boolean {
   return process.env.MEMORY_BANK_REPEAT_DETECT === '1';
@@ -41,7 +41,8 @@ export interface InjectRequestMeta {
 export { hostSkipReason };
 
 /**
- * The block plus the ledger keys (fact id + text key per injected fact) that
+ * The block plus the ledger keys (fact id + text key, plus a revision key
+ * when a previously delivered id changes its wording) that
  * mark it as shown in this session. Committing those keys is the job of
  * whoever DELIVERS the block: the daemon only computes it, and a client that
  * gave up waiting falls back to its own computation — when the daemon still
@@ -131,6 +132,7 @@ export async function computeInjectResult(
       const decision = {
         top_margins: selection.topMargins.map((m) => Math.round(m * 1000) / 1000),
         gated_ids: selection.gated.map((g) => shortId(g.fact.id)),
+        ...(selection.searchTruncated ? { search_truncated: true } : {}),
         ...(PRODUCTION_SELECT_OPTIONS.relMargin !== null
           ? { rel_gated_out: selection.relGatedOut, rel_unscored: selection.relUnscored }
           : {}),
@@ -145,18 +147,37 @@ export async function computeInjectResult(
       }
       timings.related_ms = selection.timings.related_ms;
 
-      // 세션 dedup: 이 세션에서 이미 주입한 fact 는 대화 컨텍스트에 이미 있다 —
-      // 재주입은 순수 토큰 낭비. 원장에 id 도 본문 키도 없는 fact 만 주입한다.
-      // 본문 키는 블록 안에서도 적용한다 — id 만 다른 같은 문장이 한 블록에 두 번 실리지 않게.
+      // Consolidation can rewrite a fact in place. The text key tells us if
+      // this wording was delivered, even when the id or the date stayed put.
+      // For older id-only ledgers, keep suppressing unmodified rows.
       const ledger = loadLedger(sessionId);
+      // The flat ledger is append-only and shared with the native client.
+      // Remember the last delivered wording of *revised* ids only. Otherwise
+      // A → B → A would suppress the rollback because A's text key is still
+      // present. A sequence keeps the second B distinct from the first B.
+      let idOnlyLedger = true;
+      const revisions = new Map<string, { sequence: number; textKey: string }>();
+      for (const key of ledger) {
+        if (key.startsWith('t:')) idOnlyLedger = false;
+        if (!key.startsWith('r:')) continue;
+        const match = /^r:(\d+):(t:[0-9a-f]{16}):(.+)$/.exec(key);
+        if (match) revisions.set(match[3], { sequence: Number(match[1]), textKey: match[2] });
+      }
       const fresh: Array<SelectedLine & { textKey: string }> = [];
       const blockTextKeys = new Set<string>();
       let dedupedCount = 0;
       let textDeduped = 0;
       for (const item of selection.lines) {
-        if (ledger.has(item.fact.id)) { dedupedCount++; continue; }
         const textKey = factTextKey(item.fact);
-        if (ledger.has(textKey) || blockTextKeys.has(textKey)) { textDeduped++; continue; }
+        const prior = revisions.get(item.fact.id);
+        const knownId = ledger.has(item.fact.id);
+        const alreadyShown = prior ? prior.textKey === textKey
+          : ledger.has(textKey) || (knownId && idOnlyLedger && !item.fact.content_at && !item.fact.statement_window);
+        if (alreadyShown || blockTextKeys.has(textKey)) {
+          if (knownId || prior) dedupedCount++;
+          else textDeduped++;
+          continue;
+        }
         blockTextKeys.add(textKey);
         fresh.push({ ...item, textKey });
       }
@@ -171,7 +192,12 @@ export async function computeInjectResult(
 
       const { lines, shown } = formatInjectBlock(fresh);
       const injectedItems = fresh.slice(0, shown);
-      const ledgerKeys = injectedItems.flatMap(({ fact, textKey }) => [fact.id, textKey]);
+      const ledgerKeys = injectedItems.flatMap(({ fact, textKey }) => {
+        const keys = [fact.id, textKey];
+        const prior = revisions.get(fact.id);
+        if (prior || ledger.has(fact.id)) keys.push(`r:${(prior?.sequence ?? 0) + 1}:${textKey}:${fact.id}`);
+        return keys;
+      });
       const injectedCount = injectedItems.length;
       const fromRel = injectedItems.filter((item) => item.origin === 'rel').length;
       const fromVec = injectedCount - fromRel;
