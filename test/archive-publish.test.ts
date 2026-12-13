@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import * as zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import Database from 'better-sqlite3';
-import { copyArchiveIfNewer, finishArchiveIndex, prepareArchiveIndex, summaryPathFor, writeSummary } from '../src/archive-io.js';
+import { copyArchiveIfNewer, finishArchiveIndex, prepareArchiveIndex, resolveArchiveFile, summaryPathFor, writeSummary } from '../src/archive-io.js';
 import { getIndexStats } from '../src/stats.js';
 import { syncConversations } from '../src/sync.js';
 
@@ -75,6 +76,46 @@ describe('archive snapshot publication', () => {
     fs.utimesSync(src, 1, 1);
     expect(() => copyArchiveIfNewer(src, dest)).toThrow(/conflict/i);
     expect(fs.readFileSync(dest, 'utf8')).toBe('old');
+  });
+
+  const compress = (zlib as { zstdCompressSync?: (data: Buffer) => Buffer }).zstdCompressSync;
+  describe('equal timestamps with the compressed archive selected', () => {
+    const line = '{"message":"이전"}\n';
+    function setup(content: string, bytes = compress!(Buffer.from(line))): void {
+      fs.writeFileSync(src, content);
+      fs.writeFileSync(dest + '.zst', bytes);
+      for (const f of [src, dest + '.zst']) fs.utimesSync(f, 2, 2);
+      expect(resolveArchiveFile(dest)).toBe(dest + '.zst');
+    }
+    it('publishes the extension and indexes that exact variant once', () => {
+      const longer = line + '{"message":"추가"}\n';
+      setup(longer);
+      const work = prepareArchiveIndex(src, dest);
+      expect(work.copied).toBe(true);
+      expect(work.generations).toHaveLength(1);
+      expect(resolveArchiveFile(dest)).toBe(dest);
+      expect(fs.readFileSync(dest, 'utf8')).toBe(longer);
+      finishArchiveIndex(work);
+      expect(prepareArchiveIndex(src, dest)).toMatchObject({ copied:false, generations:[] });
+    });
+    it('skips an exact match without replacing either file', () => {
+      setup(line);
+      expect(prepareArchiveIndex(src, dest)).toMatchObject({ copied:false, generations:[] });
+      expect(fs.readFileSync(dest, 'utf8')).toBe('old');
+    });
+    it.each(['',line.replace('이전','이후'),line.replace('이전','이후')+line])('rejects conflicts: %j', value => {
+      setup(value);
+      expect(() => prepareArchiveIndex(src, dest)).toThrow(/conflict/i);
+      expect(fs.readFileSync(dest, 'utf8')).toBe('old');
+    });
+    it('reports corrupt frames and enforces the decompression limit', () => {
+      setup(line, Buffer.from('corrupt'));
+      expect(() => prepareArchiveIndex(src, dest)).toThrow();
+      setup(line);
+      vi.stubEnv('MEMORY_BANK_MAX_DECOMPRESSED_BYTES','8');
+      try { expect(() => prepareArchiveIndex(src, dest)).toThrow(); }
+      finally { vi.unstubAllEnvs(); }
+    });
   });
 
   it('checks for replacement during the pre-publication callback', () => {

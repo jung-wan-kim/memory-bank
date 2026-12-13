@@ -88,20 +88,22 @@ function sameFile(a?: fs.Stats, b?: fs.Stats): boolean {
 }
 
 /** Equal timestamps cannot establish whether a changed transcript grew or was replaced. */
-function hasPrefix(src: string, dest: string, size: number): boolean {
+function hasPrefix(src: string, dest: string | Buffer, size: number): boolean {
   const a = fs.openSync(src, 'r');
   try {
-    const b = fs.openSync(dest, 'r');
+    const b = typeof dest === 'string' ? fs.openSync(dest, 'r') : dest;
     try {
       const left = Buffer.allocUnsafe(Math.min(size, 65536));
-      const right = Buffer.allocUnsafe(left.length);
+      const right = typeof b === 'number' ? Buffer.allocUnsafe(left.length) : b;
       for (let pos = 0; pos < size; pos += left.length) {
         const n = Math.min(left.length, size - pos);
-        if (fs.readSync(a, left, 0, n, pos) !== n || fs.readSync(b, right, 0, n, pos) !== n ||
-            !left.subarray(0, n).equals(right.subarray(0, n))) return false;
+        if (fs.readSync(a, left, 0, n, pos) !== n) return false;
+        if (typeof b === 'number' && fs.readSync(b, right, 0, n, pos) !== n) return false;
+        const offset = typeof b === 'number' ? 0 : pos;
+        if (!left.subarray(0, n).equals(right.subarray(offset, offset + n))) return false;
       }
       return true;
-    } finally { fs.closeSync(b); }
+    } finally { if (typeof b === 'number') fs.closeSync(b); }
   } finally { fs.closeSync(a); }
 }
 
@@ -140,32 +142,49 @@ export function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (t
   if ((plain && !plain.isFile()) || (compressed && !compressed.isFile())) {
     throw new Error('Expected a regular archive file');
   }
-  if (compressed && (!plain || (compressed.mtimeMs > plain.mtimeMs && zstd.zstdDecompressSync))) {
-    if (compressed.mtimeMs >= source.mtimeMs) return false;
-  } else if (plain) {
+  const useCompressed = compressed && (!plain || (compressed.mtimeMs > plain.mtimeMs && zstd.zstdDecompressSync));
+  const previous = useCompressed ? compressed : plain;
+  if (previous) {
     // utimes can round a nanosecond timestamp to microseconds. Compare the bytes
     // for this narrow range, unless both files are exactly the pair checked before.
-    const sameTime = Math.abs(plain.mtimeMs - source.mtimeMs) <= 0.002;
-    if (!sameTime && plain.mtimeMs > source.mtimeMs) return false;
+    const sameTime = Math.abs(previous.mtimeMs - source.mtimeMs) <= 0.002;
+    if (!sameTime && previous.mtimeMs > source.mtimeMs) return false;
     if (sameTime) {
-      const key = cache && source.size === plain.size
-        ? createHash('sha256').update(JSON.stringify([source, plain].map(
+      const key = cache && (useCompressed || source.size === previous.size)
+        ? createHash('sha256').update(useCompressed ? 'zstd:' + maxDecompressedBytes() : 'plain')
+          .update(JSON.stringify([source, previous].map(
             st => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs]))).digest('hex') : undefined;
       if (key && cache?.previous.has(key)) {
         cache.verified.add(key);
         return false;
       }
-      if (source.size < plain.size || !hasPrefix(src, dest, plain.size)) {
+      let archived: string | Buffer = dest;
+      if (useCompressed) {
+        const file = dest + ZST_SUFFIX;
+        if (previous.size > DEFAULT_MAX_DECOMPRESSED_BYTES || zstdLayoutOfFile(file).trailingBytes) {
+          throw new Error('Cannot establish the complete compressed archive prefix');
+        }
+        archived = requireZstdSync()(fs.readFileSync(file), file);
+      }
+      const length = typeof archived === 'string' ? previous.size : archived.length;
+      if (source.size < length || !hasPrefix(src, archived, length)) {
         throw new Error('Archive conflict: different content at the same modification time');
       }
-      if (key) cache?.verified.add(key);
-      if (source.size === plain.size) return false;
+      if (source.size === length) {
+        if (key) cache?.verified.add(key);
+        return false;
+      }
     }
   }
   publishFile(dest, tmp => {
     fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
     if (process.platform !== 'win32') fs.chmodSync(tmp, OWNER_ONLY_FILE_MODE);
     fs.utimesSync(tmp, source.atimeMs / 1000, source.mtimeMs / 1000);
+    // Preserve the logical ordering if utimes rounded the new plain copy below its compressed prefix.
+    if (compressed && fs.statSync(tmp).mtimeMs < compressed.mtimeMs) {
+      fs.utimesSync(tmp, source.atimeMs / 1000, (compressed.mtimeMs + 0.001) / 1000);
+      if (fs.statSync(tmp).mtimeMs < compressed.mtimeMs) throw new Error('Archive timestamp precision conflict');
+    }
     beforePublish?.(tmp);
     if (fs.statSync(tmp).size !== source.size || !sameFile(source, fs.statSync(src)) ||
         !sameFile(plain, fs.lstatSync(dest, { throwIfNoEntry: false })) ||
