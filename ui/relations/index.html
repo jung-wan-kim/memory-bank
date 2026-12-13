@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
 <title>Memory Bank — Knowledge Galaxy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2335e0c2' fill-rule='evenodd' d='M16 1 31 16 16 31 1 16ZM16 8 8 16 16 24 24 16Z'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
@@ -248,6 +249,9 @@ body.menu-open #menuPanel{transform:translateX(0)}
 #boot .bl{font-family:var(--disp);font-weight:700;font-size:17px;letter-spacing:.05em}
 #boot .bl span{color:var(--teal)}
 #boot .bs{font-size:9.5px;letter-spacing:.24em;color:var(--dim2);font-family:var(--mono);text-transform:uppercase}
+#footl{right:var(--hud-right);bottom:30px}
+#footl .fchip{flex-wrap:wrap;row-gap:4px}
+#controls .ctrl-group{max-width:100%;flex-wrap:wrap}
 @media (max-width:1100px){
   #tabs{display:none}
   #stats .stat span{display:none}
@@ -260,7 +264,10 @@ body.menu-open #menuPanel{transform:translateX(0)}
   #hudTop{left:46px !important;right:8px !important;top:48px}
   #controls{flex-wrap:wrap;gap:4px}
   #kindGroup .ctrl-lbl,#relToggles .ctrl-lbl{display:none}
-  .kpill,.reltog,.toggle{font-size:9px;padding:3px 6px}
+  .kpill,.reltog,.toggle{font-size:9px;padding:3px 6px;min-height:28px}
+  #relToggles{gap:3px}
+  .reltog{padding-inline:3px}
+  #rail button,#rail a,#topnav .navicon,#rpanel .close{width:36px;height:36px}
   #footl{display:none}
 }
 </style>
