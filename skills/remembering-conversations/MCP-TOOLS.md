@@ -43,16 +43,38 @@ Search past conversations by meaning, by keyword, or both.
 - `vector` — semantic similarity over embeddings (`Xenova/multilingual-e5-small`).
 - `text` — keyword search (SQLite FTS5): every word of the query must occur, word by word (not an exact
   phrase). Use it for identifiers, error codes, commit SHAs.
-- `both` — the two merged by reciprocal rank; a conversation both passes found ranks first.
+- `both` — every turn is indexed in short passages. The passages that hold words of the query and the nearest
+  turns by meaning are ranked together, by one score: how well one passage has the words, whether they stand
+  close to each other, whether the query names the project, and the similarity. Rare words count more than
+  common ones, English function words (`the`, `which`, …) not at all, and a Korean word is found with any
+  particle and with or without a space inside a compound. Not every word has to occur.
 
-**What a result line means**
+**What a result shows**
 
+```
+1. [my-app, 2026-10-01] - 90% match (semantic + keyword)
+   "please look into the outage of last night…"
+   L301: The outage came from a cable that was cut during the move; the backup line was never switched on.
+   Lines 301-301 in /…/session.jsonl (whole turn: 296-318)
+```
+
+- The quoted line — the beginning of the user's message, when no passage shown is that beginning.
+- `L301: …` — a passage of the turn that matches, word for word, and the line of the transcript its message is
+  on. All results share about 2,500 characters of passages, given to the best matches: a result that matched
+  far less than the first one shows none. A turn that was found by its meaning alone shows how its answer
+  begins.
+- `Lines A-B in <path>` — pass these to `read` as `path`, `startLine`, `endLine`. It is the one message that
+  answers best; `(whole turn: A-B)` is the range from the question to the end of the answer, tool calls
+  included. Turns indexed by an older version have their passages and lines filled in by a background worker
+  (seconds, at the next session start); until then such a result names the whole turn.
 - `N% match` — cosine similarity of a semantic hit. `N% match (semantic + keyword)` — both passes found it.
   The number is the similarity of the two embeddings, not a confidence: with this model even unrelated text
   scores about 85-89% and a strong hit about 90%. Use it to compare the hits of one answer with each other;
   "88%" alone does not mean the result is relevant.
-- `keyword match` — only the keyword pass found it (no similarity exists for it).
-- `Lines A-B in <path>` — pass these to `read` as `path`, `startLine`, `endLine`.
+- `keyword match` — only the keyword pass found it.
+
+In `both`, these say which pass had the turn among its own best; the order is the one of the common score, so
+the percentages need not fall from one result to the next.
 
 Date and agent filters are applied to the semantic candidates themselves (the search keeps widening until
 `limit` rows pass). When even the widest search allowed cannot fill `limit`, the answer ends with a
@@ -63,7 +85,8 @@ index (and why).
 **What is left out by default** — machine-generated turns: sub-agent warm-up turns (a sidechain turn whose
 user message is exactly `Warmup`) and other memory plugins' observer prompts (user message starting with
 `<observed_from_primary_session>`). `include_noise: true` brings them back. Snapshot copies of one turn
-(the same turn indexed again as the session grew) are folded into one result, the most complete copy.
+(the same turn indexed again as the session grew) are folded into one result, the most complete copy. In
+`both`, turns of several conversations with the very same question and answer are one result, the newest.
 A conversation summary that is really a stored error message is not shown.
 
 **Markdown** answers end with a *Related Knowledge* section: up to 3 facts close to the query, each clipped
@@ -71,22 +94,29 @@ to 300 characters with at most 5 related facts.
 
 **JSON** answers are compact: `{ results, count, mode, notes, hint }`. Each result has `exchange` (`id`,
 `project`, `timestamp`, `codingAgent`, `archivePath`, `lineStart`, `lineEnd`, and `userMessage` /
-`assistantMessage` clipped to 500 characters), `clipped`, `similarity`, `matchedBy`, `snippet`. The full
-text of an exchange is read with `read`.
+`assistantMessage` clipped to 500 characters), `clipped`, `similarity`, `matchedBy`, `snippet`,
+`passages` (`role`, `line`, `text` of each passage shown) and `readLine` (the line of the message that answers
+best; absent when it is not known). The full text of an exchange is read with `read`.
 
 **Multi-concept search** — `query: ["authentication", "React Router", "error handling"]` returns at most
 `limit` conversations in ONE ranking made from two lists:
 
-- the exchanges that contain every word of every concept, one per conversation, in the keyword search's own
-  order (word statistics, BM25) — shown as `every word in one exchange (N% avg semantic)`. The percentage is
-  that exchange's similarity to the concepts: it is shown, it does not order this list;
+- the conversations that have every word of every concept, by how well their best exchange has them: first
+  those with all of them in one exchange — shown as `every word in one exchange (N% avg semantic)` — then
+  those where they are spread over the conversation or are in the name of its project — `every word in the
+  conversation (N% avg semantic)`. The percentage is the exchange's similarity to the concepts: it is shown,
+  it does not order this list;
 - the conversations in which every concept has a semantically near exchange, by average similarity — shown
   as `N% avg match`.
 
-The two lists are merged rank by rank (reciprocal rank, as in `both`): the best of each comes first, at the
+The two lists are merged rank by rank (reciprocal rank fusion): the best of each comes first, at the
 same rank the keyword match goes ahead, and a conversation on both lists ranks higher and is shown once, as
 its keyword match. So keyword matches no longer fill `limit` before any semantic match is shown. Each result
 lists its similarity to every concept (`n/a` when the exchange has no vector). `mode` is ignored.
+
+When fewer than `limit` conversations match every concept, the rest of the answer is the list
+`Closest other conversations (not every concept is in them)`: the best results of a single search for all the
+concepts together (`closest` in a JSON answer). They are no matches — read them as what to look at next.
 
 ## read
 
@@ -158,6 +188,10 @@ facts.
 
 Each result shows the fact, its id, scope, confirmation count, similarity and ontology position.
 
+- The order is made from the similarity and from the words of the query the fact has, in either of the two
+  languages it is stored in — so a query made of names (a tool, a file, a port) finds the fact that says them
+  before facts that are only about the same subject. The same order is used by `trace_fact`,
+  `cross_project_insights`, `explore_graph` (its starting facts), `ask_avatar` and *Related Knowledge*.
 - The category, agent and tag conditions are part of the search (it widens until `limit` facts pass), so a
   filter never turns facts that exist into an empty answer. If the widest search allowed still cannot fill
   `limit`, a closing `Note:` says how many facts were examined.

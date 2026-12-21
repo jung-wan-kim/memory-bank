@@ -8,6 +8,8 @@ import { autoHealScopeProjects } from './project-canon.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
 import { assertNotLiveDbUnderTest } from './test-guard.js';
 import { preparePrivateDbFile } from './file-perms.js';
+import { ensurePassageTables, writePassages, type PreparedPassage } from './passages.js';
+import { ensureArchiveProgressTable } from './archive-progress.js';
 
 // === vec0 dtype + int8 scale (float32 legacy / int8 quantized) ===
 // int8 quantization: q = clamp(round(x*scale), -127, 127). int8 L2 distances
@@ -565,6 +567,12 @@ export function initDatabase(): Database.Database {
   // table is never touched here.
   for (const table of FACT_VEC_TABLES) db.exec(factVecTableDdl(table, 'int8', { ifNotExists: true }));
 
+  // The passage index over the turns (passages.ts). Created empty: turns indexed before it existed are cut
+  // by the backfill worker, and the search uses the per-turn indexes for them until then.
+  ensurePassageTables(db);
+  // Where the next indexing run of a grown conversation begins (archive-progress.ts).
+  ensureArchiveProgressTable(db);
+
   // === Ontology Schema ===
   db.exec(`
     CREATE TABLE IF NOT EXISTS ontology_domains (
@@ -781,7 +789,9 @@ export function insertExchange(
   db: Database.Database,
   exchange: ConversationExchange,
   embedding: number[],
-  _toolNames?: string[]
+  _toolNames?: string[],
+  /** The turn cut into passages. Left out, the turn waits for the passage backfill (it stays searchable as a whole). */
+  passages?: readonly PreparedPassage[],
 ): boolean {
   const now = Date.now();
 
@@ -872,6 +882,7 @@ export function insertExchange(
     db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run(exchange.id);
     db.prepare(`INSERT INTO vec_exchanges (id, embedding) VALUES (?, ${vecParamSql(vecQuant)})`)
       .run(exchange.id, embeddingToVecBlob(embedding, vecQuant));
+    if (passages) writePassages(db, exchange.id, passages);
 
     if (exchange.toolCalls && exchange.toolCalls.length > 0) {
       const toolStmt = db.prepare(`

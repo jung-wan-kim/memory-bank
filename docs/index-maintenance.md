@@ -9,7 +9,7 @@ alike:
 
 | Side | Tables | Can it be re-created? |
 |------|--------|-----------------------|
-| Conversation index | `exchanges`, `tool_calls`, `vec_exchanges`, `exchanges_fts` | From the conversation archive — but only for files the indexer reads (see "What a re-index reads") |
+| Conversation index | `exchanges`, `tool_calls`, `vec_exchanges`, `exchanges_fts`, the passage index (`passage_owners`, `passages`, `passage_texts`, `passages_fts`), `archive_progress` | From the conversation archive — but only for files the indexer reads (see "What a re-index reads") |
 | Fact layer | `facts`, `fact_revisions`, `ontology_*`, `extraction_log`, fact vectors | **No.** Extracted by LLM calls over months; tags are typed by the user |
 
 ## `index-conversations --verify`
@@ -152,7 +152,8 @@ in one transaction (about 2 seconds on an index of 340,000 exchanges).
    rebuild stops with nothing cleared. Running `dedupe-exchange-snapshots.mjs
    --apply` before a rebuild is not needed for this; it does the same and also
    removes the older copies, which the rebuild is about to clear anyway.
-7. Clears `tool_calls` and `exchanges` in batches of 2,000, pausing for other
+7. Clears `passages`, `passage_owners` and `archive_progress` at once, then
+   `tool_calls` and `exchanges` in batches of 2,000, pausing for other
    writers at least once a second; swaps `vec_exchanges` for an empty table of
    the same definition and rebuilds the text index (two transactions); and
    checks that the fact layer counts did not move.
@@ -185,6 +186,15 @@ clear without `--allow-index-loss`.
 | `compaction` | Fact vector tables rebuilt without deleted slots |
 | `analyze` | `ANALYZE` of the fact and ontology tables (sample capped at 1,000 rows per index); never the conversation tables |
 | `probes`, `spawned` | Pending-work checks and the workers started for them |
+
+One of those workers is `passage-backfill-worker.js` (probe `pendingPassages`):
+it cuts the turns that have no passages of the current version, reads their
+transcripts for the line each passage is on, and drops the passage texts no
+turn holds any more. It uses no model, writes in transactions of at most 200 ms
+with a pause between them, and can be stopped at any time — what is done is on
+the rows. One run at a time (`passage-backfill.lock`), log in
+`conversation-index/passage-backfill.log`. 2,214 turns took 18 seconds. By hand:
+`node scripts/passage-backfill-worker.js`.
 
 ## One-time cleanup scripts
 

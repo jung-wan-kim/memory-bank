@@ -27,9 +27,31 @@ export interface ConversationExchange {
     thinkingTriggers?: string;
     codingAgent?: string;
     toolCalls?: ToolCall[];
+    /**
+     * Set by the parser only (not stored on the row): where each assistant message starts inside
+     * `assistantMessage`, and the physical line of the transcript it came from, in order.
+     */
+    assistantLines?: Array<{
+        start: number;
+        line: number;
+    }>;
+}
+/** The part of a turn that matched a search: what a result shows, and where to read around it. */
+export interface MatchedPassage {
+    role: 'user' | 'assistant';
+    /** Character range in the turn's stored message of that role. */
+    start: number;
+    end: number;
+    /** Physical line of the transcript message that holds it — null when it was never recorded. */
+    line: number | null;
+    text: string;
 }
 export interface SearchResult {
     exchange: ConversationExchange;
+    /** The passages of the turn an answer shows, in reading order - none for a hit far weaker than the first. */
+    passages?: MatchedPassage[];
+    /** Line of the message to read first (passage-search.ts lineToRead) - null when no line is known. */
+    readLine?: number | null;
     /** Cosine similarity to the query — absent for a hit only the keyword pass found. */
     similarity?: number;
     /** Which pass found the hit ('both' = the vector and the keyword pass agree). */
@@ -44,9 +66,13 @@ export interface MultiConceptResult {
     averageSimilarity: number;
     /**
      * 'keyword': one exchange contains every word of every concept (listed first).
+     * 'conversation': the conversation has every word, spread over its exchanges or in its project's name.
      * 'semantic': every concept has a semantically near exchange in the conversation.
      */
-    matchedBy?: 'keyword' | 'semantic';
+    matchedBy?: 'keyword' | 'conversation' | 'semantic';
+    /** As in SearchResult. */
+    passages?: MatchedPassage[];
+    readLine?: number | null;
 }
 export type FactCategory = 'decision' | 'preference' | 'pattern' | 'knowledge' | 'constraint';
 export type FactScopeType = 'global' | 'project';

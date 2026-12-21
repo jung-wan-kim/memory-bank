@@ -681,6 +681,7 @@ export const FACT_KNN_MAX = VEC0_KNN_K_MAX;
  */
 export function searchFactsFiltered(db, embedding, opts) {
     const limit = opts.limit ?? 5;
+    const keep = Math.max(limit, opts.pool ?? 0);
     const threshold = opts.threshold ?? 0.85;
     const canonProject = opts.project ? canonicalizeProject(db, opts.project) : opts.project;
     // If this path has no worktree family, filter in SQL before decoding facts.
@@ -747,7 +748,7 @@ export function searchFactsFiltered(db, embedding, opts) {
                     shown.duplicateIds.push(fact.id);
                     continue;
                 }
-                if (results.length >= limit)
+                if (results.length >= keep)
                     continue;
                 const hit = { fact, distance, duplicateIds: [] };
                 bySentence.set(key, hit);
@@ -755,13 +756,13 @@ export function searchFactsFiltered(db, embedding, opts) {
             }
             else {
                 results.push({ fact, distance, duplicateIds: [] });
-                if (results.length >= limit)
+                if (results.length >= keep)
                     break;
             }
         }
         // Each table's last distance bounds that table alone. Even a full list
         // may have a worse final hit than a candidate on the other table's next page.
-        const cutoff = results.length >= limit ? results.at(-1)?.distance : undefined;
+        const cutoff = results[limit - 1]?.distance;
         const complete = [a, b].every(({ rows, capped }) => {
             if (capped)
                 return false;

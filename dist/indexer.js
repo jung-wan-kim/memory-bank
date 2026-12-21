@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { initDatabase } from './db.js';
 import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
+import { recordProgress } from './archive-progress.js';
+import { cloneFile } from './file-clone.js';
 import { indexExchanges } from './index-exchanges.js';
 import { initEmbeddings } from './embeddings.js';
 import { summarizeConversation } from './summarizer.js';
@@ -65,7 +67,7 @@ export async function indexConversations(limitToProject, maxConversations, concu
                 const sourcePath = path.join(projectPath, file);
                 const archivePath = path.join(projectArchive, file);
                 // Copy to archive (skip when a current plain or compressed copy exists)
-                const work = prepareArchiveIndex(sourcePath, archivePath);
+                const work = prepareArchiveIndex(sourcePath, archivePath, undefined, cloneFile);
                 if (work.copied) {
                     console.log(`  Archived: ${file}`);
                 }
@@ -176,16 +178,18 @@ export async function indexSession(sessionId, concurrency = 1, noSummaries = fal
                     const projectArchive = path.join(ARCHIVE_DIR, project);
                     const archivePath = path.join(projectArchive, file);
                     // Archive
-                    const work = prepareArchiveIndex(sourcePath, archivePath);
-                    // Parse and summarize
-                    const { exchanges, excluded, sessionId: parsedId } = await parseForIndex(db, archivePath, project);
+                    const work = prepareArchiveIndex(sourcePath, archivePath, undefined, cloneFile);
+                    // Parse: a summary needs the whole conversation, the index only what is new since it was last indexed.
+                    const summaryPath = summaryPathFor(archivePath);
+                    const wantsSummary = !noSummaries && !archiveFileExists(summaryPath);
+                    const parsed = await parseForIndex(db, archivePath, project, { resume: !wantsSummary });
+                    const { exchanges, excluded, sessionId: parsedId } = parsed;
                     if (excluded) {
                         console.log(`Session ${sessionId} carries an exclusion marker — not indexed`);
                     }
                     else if (exchanges.length > 0) {
                         // Generate summary (unless --no-summaries)
-                        const summaryPath = summaryPathFor(archivePath);
-                        if (!noSummaries && !archiveFileExists(summaryPath) && !isSessionExcluded(db, parsedId)) {
+                        if (wantsSummary && !isSessionExcluded(db, parsedId)) {
                             // A failed summary must not cost the exchange index. No summary file
                             // is written, so the next sync summarizes this conversation again.
                             try {
@@ -202,6 +206,7 @@ export async function indexSession(sessionId, concurrency = 1, noSummaries = fal
                         // Index (guards + already-indexed check: indexExchanges)
                         if (!isSessionExcluded(db, parsedId)) {
                             await indexExchanges(db, exchanges, { codingAgent: agentSource.name });
+                            recordProgress(db, archivePath, parsed);
                             console.log(`✅ Indexed session ${sessionId} (${agentSource.name}): ${exchanges.length} exchanges`);
                         }
                     }
@@ -251,7 +256,7 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
                 if (alreadyIndexed.count > 0 && !archiveIndexPending(archivePath))
                     continue;
                 // Archive if needed (a current plain or compressed copy counts)
-                const work = prepareArchiveIndex(sourcePath, archivePath);
+                const work = prepareArchiveIndex(sourcePath, archivePath, undefined, cloneFile);
                 // Parse and check
                 const { exchanges, excluded, sessionId } = await parseForIndex(db, archivePath, project);
                 if (excluded || exchanges.length === 0) {

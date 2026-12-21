@@ -5,7 +5,7 @@ import { callHaiku, parseJsonResponse } from './llm.js';
 import { classifyLlmError, extractStatus, LlmCallError, LlmRefusalError } from './llm-error-class.js';
 import type { LlmErrorClass } from './llm-error-class.js';
 import { generateEmbedding, initEmbeddings } from './embeddings.js';
-import { searchSimilarFacts } from './fact-db.js';
+import { searchFactsForQuery } from './fact-ranking.js';
 import { getRelatedFacts, listDomains, listCategories } from './ontology-db.js';
 import { pickRelated, clipLine } from './related-format.js';
 
@@ -77,8 +77,10 @@ export async function askAvatar(
   const questionEmbedding = await generateEmbedding(question, 'query');
   const scopeProject = project ?? null;
 
-  // Step 1: Vector search for top-10 relevant facts
-  const vectorResults = searchSimilarFacts(db, questionEmbedding, scopeProject, 10, 0.6);
+  // Step 1: the 10 facts that answer the question best
+  const { results: vectorResults } = searchFactsForQuery(db, question, questionEmbedding, {
+    project: scopeProject, limit: 10, threshold: 0.6, maxCandidates: 50,
+  });
 
   if (vectorResults.length === 0) {
     return {

@@ -23,7 +23,8 @@ export interface IndexExchangesResult {
  *      embedded or written again;
  *   3. hasFullerSnapshot — a shorter copy of a turn that is indexed in full is
  *      not embedded (insertExchange refuses it again inside its transaction);
- *   4. insertExchange — which also removes older snapshots of the same turn;
+ *   4. insertExchange — which also removes older snapshots of the same turn and
+ *      stores the turn's passages (passages.ts) in the same transaction;
  *   5. repointQueuedExchangeSources — what named a removed snapshot as its
  *      source is pointed at the row that replaced it, after the writes and
  *      outside their transactions.

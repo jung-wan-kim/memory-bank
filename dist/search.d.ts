@@ -30,6 +30,8 @@ export interface SearchOptions {
      * only bring a more complete snapshot of a returned turn into view).
      */
     vector_first_k?: number;
+    /** One-pass modes: leave out what a result shows of its turn (passages, readLine) - the caller works it out itself. */
+    bare?: boolean;
 }
 /** First characters of the prompts another memory plugin's observer session sends — not a person asking. */
 export declare const NOISE_OBSERVER_PREFIX = "<observed_from_primary_session>";
@@ -98,7 +100,7 @@ export interface SearchMeta {
         reason?: string;
         truncated: boolean;
     };
-    /** Snapshot copies of a turn that were folded into the turn's one result. */
+    /** Rows folded into one result: snapshot copies of a turn, and (`both`) turns with the very same text. */
     folded?: number;
 }
 export type SearchHit = SearchResult & {
@@ -119,8 +121,8 @@ export declare const SEARCH_JSON_MESSAGE_CHARS = 500;
  * characters, limit 50 → 272K); a result now carries the location, the match and a clipped look.
  */
 export declare function searchResultsToJson(results: SearchHit[], meta: SearchMeta | undefined, mode: string): string;
-/** The json answer of a multi-concept search, clipped the same way. */
-export declare function multiConceptResultsToJson(results: MultiConceptResult[], concepts: string[]): string;
+/** The json answer of a multi-concept search, clipped the same way. `closest`: closestToConcepts(). */
+export declare function multiConceptResultsToJson(results: MultiConceptResult[], concepts: string[], closest?: SearchHit[]): string;
 export declare function formatResults(results: SearchHit[], meta?: SearchMeta): Promise<string>;
 /**
  * Conversations that match ALL concepts, at most `limit`, in one ranking (fuseConceptMatches) of
@@ -130,6 +132,12 @@ export declare function formatResults(results: SearchHit[], meta?: SearchMeta): 
  * index even when dozens of exchanges contained all the words (the lists rarely share a conversation).
  */
 export declare function searchMultipleConcepts(concepts: string[], options?: Omit<SearchOptions, 'mode'>): Promise<MultiConceptResult[]>;
+/**
+ * The best other conversations for the words of all concepts taken together, to fill `limit` when fewer
+ * conversations than that match every concept - what the caller would search for next. They are no matches:
+ * formatMultiConceptResults lists them apart from `found`.
+ */
+export declare function closestToConcepts(concepts: string[], options: Omit<SearchOptions, 'mode'>, found: MultiConceptResult[]): Promise<SearchHit[]>;
 export interface KnowledgeContext {
     facts: Array<{
         fact: string;
@@ -156,4 +164,5 @@ export declare function getKnowledgeContext(query: string, project?: string | nu
  * Format knowledge context as a readable section appended to search results.
  */
 export declare function formatKnowledgeContext(context: KnowledgeContext): string;
-export declare function formatMultiConceptResults(results: MultiConceptResult[], concepts: string[]): Promise<string>;
+/** The markdown answer of a multi-concept search. `closest`: closestToConcepts(), listed apart. */
+export declare function formatMultiConceptResults(results: MultiConceptResult[], concepts: string[], closest?: SearchHit[]): Promise<string>;

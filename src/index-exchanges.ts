@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { hasFullerSnapshot, insertExchange, isExchangeCurrent, repointQueuedExchangeSources } from './db.js';
 import { generateExchangeEmbedding } from './embeddings.js';
 import { shouldIndexExchange } from './noise.js';
+import { passagesOfTurn } from './passages.js';
 import { ConversationExchange } from './types.js';
 
 export interface IndexExchangesResult {
@@ -28,7 +29,8 @@ export interface IndexExchangesResult {
  *      embedded or written again;
  *   3. hasFullerSnapshot — a shorter copy of a turn that is indexed in full is
  *      not embedded (insertExchange refuses it again inside its transaction);
- *   4. insertExchange — which also removes older snapshots of the same turn;
+ *   4. insertExchange — which also removes older snapshots of the same turn and
+ *      stores the turn's passages (passages.ts) in the same transaction;
  *   5. repointQueuedExchangeSources — what named a removed snapshot as its
  *      source is pointed at the row that replaced it, after the writes and
  *      outside their transactions.
@@ -63,7 +65,8 @@ export async function indexExchanges(
         exchange.assistantMessage,
         toolNames
       );
-      if (insertExchange(db, exchange, embedding, toolNames)) result.indexed++;
+      const passages = passagesOfTurn({ ...exchange, userLine: exchange.lineStart });
+      if (insertExchange(db, exchange, embedding, toolNames, passages)) result.indexed++;
       else result.superseded++; // the fuller snapshot arrived while this one was being embedded
     }
     failed = false;

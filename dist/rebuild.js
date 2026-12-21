@@ -257,6 +257,13 @@ export function clearConversationIndex(db, opts = {}) {
     // in between leaves search slow but right — once the table is empty a new
     // row can take a deleted row's rowid, and the stale index would answer for it.
     db.prepare(`INSERT OR REPLACE INTO fts_meta(key, value) VALUES('exchanges_fts_built', '0')`).run();
+    // The passages of every turn and the resume points, at once: a DELETE without a condition frees whole pages,
+    // while the delete trigger below would take the index entries of some 30 passages apart for each row. The
+    // passage texts stay - the re-index finds them again - and the backfill worker drops what is left unused.
+    db.transaction(() => {
+        for (const table of ['passages', 'passage_owners', 'archive_progress'])
+            db.exec(`DELETE FROM ${table}`);
+    }).immediate();
     // 2. exchanges, trigger-free per batch. A tool call another process added
     //    for a row of this batch since step 1 goes with it (the FK has no CASCADE).
     const deleteExchangeBatch = db.transaction(() => {

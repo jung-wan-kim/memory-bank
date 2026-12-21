@@ -30,7 +30,7 @@ The build is two-step: `tsc` compiles `src/` → `dist/`, then `esbuild` bundles
 
 1. **Sync** (`src/sync.ts`): Copies JSONL conversation files from `~/.claude/projects/` to `~/.config/superpowers/conversation-archive/`, indexes new files into SQLite
 2. **Index** (`src/indexer.ts`): Parses JSONL → generates 384-dim embeddings via `Xenova/multilingual-e5-small` (`src/embedding-version.ts`) → stores in SQLite with `sqlite-vec`
-3. **Search** (`src/search.ts`): Vector search (cosine similarity), text search (FTS), or combined mode
+3. **Search** (`src/search.ts`, `src/passage-search.ts`): vector search (cosine similarity), text search (whole-turn FTS), or — the default, `both` — one score over the passage index and the turn vectors
 4. **Fact Extraction** (`src/fact-extractor.ts`): LLM (Haiku) extracts decisions/preferences/patterns from exchanges at session end
 5. **Consolidation** (`src/consolidator.ts`): Deduplicates, resolves contradictions, and tracks evolution of facts via LLM comparison
 
@@ -66,6 +66,13 @@ The build is two-step: `tsc` compiles `src/` → `dist/`, then `esbuild` bundles
 | `native/inject-client/` (Rust) | Optional thin client of the UserPromptSubmit hook — the warm path of `scripts/inject-context.js` field for field (envelope, prompt gate with UTF-16 lengths, daemon socket, ledger, skipped log); built by `scripts/build-native-client.sh` at SessionStart when cargo exists, run by the wrapper only when `<indexDir>/bin/…srchash` equals `native/inject-client/SRC_HASH` (`scripts/native-src-hash.mjs` is the one definition over `Cargo.toml`·`Cargo.lock`·`src/**` — rerun `--write` after touching the crate); hands the prompt to the node client with `MEMORY_BANK_INJECT_DAEMON_FAILED` + the same `MEMORY_BANK_INJECT_REQ_ID` when the daemon does not answer |
 | `cli-args.ts` | Strict argument parsing for scripts that write the live DB |
 | `paths.ts` | Config/data directory resolution (supports `MEMORY_BANK_CONFIG_DIR` override) |
+| `passages.ts` | The passage index: `splitPassages` (~200 characters, max 280), `passageTerms` (Latin words whole, Hangul/Han/kana as character pairs), `writePassages` (in the transaction that writes the exchange row), the tables and the delete trigger. `PASSAGE_VERSION` is the on-disk format: bump it when the splitter or the terms change and the backfill cuts every turn again. A distinct text is indexed once |
+| `passage-search.ts` | Ranking of the default search: `analyzeQuery` → `keywordTurns` (candidates from the passage index, filters applied before the cut) → `matchTurn` (the score, worked out from the text of the turn, so it does not depend on which lane proposed it) → `choosePassages` / `lineToRead` (what a result shows). The weights in `WEIGHT` were fitted; numbers in `docs/bench/2026-12-22-passages.md` |
+| `passage-backfill.ts` | Cuts turns indexed by older code, looks up their transcript lines, drops unused texts — `scripts/passage-backfill-worker.js`, spawned by session-start maintenance when `passageBackfillPending()` |
+| `fact-ranking.ts` | `searchFactsForQuery`: facts for a query someone wrote (all fact tools, `ask_avatar`, Related Knowledge) — nearest vectors propose, the words of the query take part in the order. Not used by consolidation, relation detection or the prompt hook |
+| `archive-lines.ts` | Transcript lines read as bytes: a line ends at LF only, but is numbered as Node's readline numbered it (U+2028/2029 and a lone CR count), because turn ids are made from those numbers |
+| `archive-progress.ts` | Where the next indexing run of a grown conversation begins (`archive_progress`); used only while the bytes before the place and the number of indexed turns are unchanged. Bump `PROGRESS_VERSION` when the parser returns other exchanges for the same bytes |
+| `file-clone.ts` | Copy into the archive by sharing blocks (`cp -c` on macOS). Starts a process, so nothing a server loads may import it |
 | `sync.ts` | File sync + incremental indexing + summary generation |
 | `index-exchanges.ts` | The one place a parsed exchange enters the index (`indexExchanges`): guards → skip if already indexed → skip a shorter snapshot of a turn indexed in full (`hasFullerSnapshot`) → `insertExchange`, then — after the writes, outside their transactions — `repointQueuedExchangeSources` for the snapshots that were replaced (a busy lock leaves the queue for the next run). sync, the three indexer entry points and repair all call it — the call sites are pinned in `test/noise.test.ts` |
 | `noise.ts` | `isNoiseExchange` (agent warm-up turns, another plugin's observer prompts) and `shouldIndexExchange`; its SQL twin for the purge is in `pollution-predicate.ts` |
@@ -107,6 +114,8 @@ Single SQLite database at `~/.config/superpowers/conversation-index/db.sqlite` w
 - `facts` — Extracted long-term facts with scope (project/global) and category
 - `fact_revisions` — Change history for evolved/contradicted facts
 - `vec_facts` — 384-dim vector index for fact search
+- `passage_owners`, `passages`, `passage_texts`, `passages_fts` — the passage index (`docs/SCHEMA.md`); derived from `exchanges`, filled by `insertExchange(…, passages)` and the backfill, emptied by a trigger on `exchanges`
+- `archive_progress` — per conversation file, the last turn seen by the previous indexing run
 - `exchange_repoints` — queue of replaced turn snapshots (`from_id` → `to_id`) whose fact sources still have to be moved; created when the database is opened (`CREATE TABLE IF NOT EXISTS`, and again by `insertExchange` for a database opened by older code), filled by `insertExchange`, emptied by `repointQueuedExchangeSources`
 
 Schema migrations are handled inline in `db.ts` via `migrateSchema()` — idempotent column additions.

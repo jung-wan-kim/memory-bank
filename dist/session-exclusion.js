@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseGuarded } from './conversation-guard.js';
+import { resumePoint } from './archive-progress.js';
 import { EXTRACTION_STATE } from './pending-extraction.js';
 import { getDbPath } from './paths.js';
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -87,12 +88,18 @@ function persistExclusion(db, sessionId) {
     WHERE extraction_log.extracted IS NOT excluded.extracted`)
         .run(sessionId, new Date().toISOString(), EXTRACTION_STATE.EXCLUDED);
 }
-/** Exclusion survives re-indexing an older copy from which the marker is absent. */
+/**
+ * Exclusion survives re-indexing an older copy from which the marker is absent.
+ * `resume`: only the turns that may have changed since the file was last indexed are wanted
+ * (archive-progress.ts) - for a caller that indexes them and records how far it got (recordProgress).
+ */
 export async function parseForIndex(db, file, project, options = {}) {
-    const parsed = await parseGuarded(file, project, file);
     // Subagent transcripts may carry their parent's session id. A marker in a
     // separate agent file must not opt its parent out of future extraction.
     const name = path.basename(file, '.jsonl');
+    // Only where the file's name is the session: elsewhere the session id is looked for in all of its exchanges.
+    const from = options.resume && SESSION_ID.test(name) ? resumePoint(db, file) : undefined;
+    const parsed = { ...await parseGuarded(file, project, file, from), from };
     const sid = SESSION_ID.test(name) ? name : parsed.exchanges.find(e => !e.isSidechain && e.sessionId)?.sessionId;
     if (!sid)
         return parsed;

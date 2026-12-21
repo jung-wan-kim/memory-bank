@@ -27,15 +27,19 @@ mcp__plugin_memory-bank_memory-bank__search
 
 This returns:
 - Project name and date
-- Conversation summary (AI-generated)
-- Matched exchange with its match label (`N% match` for a semantic hit, `keyword match` for a keyword-only hit)
-- File path and line numbers (`Lines A-B in <path>`)
+- Its match label (`N% match` for a semantic hit, `keyword match` for a keyword-only hit)
+- Conversation summary (AI-generated), when there is a short one
+- The passages of the exchange that match, word for word, each with its line (`L301: …`) - often this already is
+  the answer
+- File path and line numbers: `Lines A-B in <path>` is the message that answers best, `(whole turn: A-B)` the
+  range from the question to the end of the answer
 
 The percentage is the cosine similarity of the embeddings, not a confidence: with this model even unrelated
 text scores about 85-89% and a strong hit about 90%. Use it to compare the hits of one answer with each
 other, and judge relevance from the text you read, not from the number.
 
-Read the top 2-5 results using `read` to get complete context — pass the result's path and its line range:
+Read the top 2-5 results using `read` when the passages shown do not settle the question — pass the result's
+path and its line range, and the range of the whole turn when you need what led to the answer:
 ```
 mcp__plugin_memory-bank_memory-bank__read
   path: "<path from the result>"

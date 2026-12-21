@@ -1,6 +1,7 @@
 import { hasFullerSnapshot, insertExchange, isExchangeCurrent, repointQueuedExchangeSources } from './db.js';
 import { generateExchangeEmbedding } from './embeddings.js';
 import { shouldIndexExchange } from './noise.js';
+import { passagesOfTurn } from './passages.js';
 /**
  * The one place a parsed exchange goes into the index. sync, the three indexer
  * entry points and repair all come through here, so the guards cannot drift
@@ -10,7 +11,8 @@ import { shouldIndexExchange } from './noise.js';
  *      embedded or written again;
  *   3. hasFullerSnapshot — a shorter copy of a turn that is indexed in full is
  *      not embedded (insertExchange refuses it again inside its transaction);
- *   4. insertExchange — which also removes older snapshots of the same turn;
+ *   4. insertExchange — which also removes older snapshots of the same turn and
+ *      stores the turn's passages (passages.ts) in the same transaction;
  *   5. repointQueuedExchangeSources — what named a removed snapshot as its
  *      source is pointed at the row that replaced it, after the writes and
  *      outside their transactions.
@@ -37,7 +39,8 @@ export async function indexExchanges(db, exchanges, opts = {}) {
                 exchange.codingAgent = opts.codingAgent;
             const toolNames = exchange.toolCalls?.map(tc => tc.toolName);
             const embedding = await generateExchangeEmbedding(exchange.userMessage, exchange.assistantMessage, toolNames);
-            if (insertExchange(db, exchange, embedding, toolNames))
+            const passages = passagesOfTurn({ ...exchange, userLine: exchange.lineStart });
+            if (insertExchange(db, exchange, embedding, toolNames, passages))
                 result.indexed++;
             else
                 result.superseded++; // the fuller snapshot arrived while this one was being embedded

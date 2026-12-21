@@ -7,6 +7,8 @@ import { autoHealScopeProjects } from './project-canon.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
 import { assertNotLiveDbUnderTest } from './test-guard.js';
 import { preparePrivateDbFile } from './file-perms.js';
+import { ensurePassageTables, writePassages } from './passages.js';
+import { ensureArchiveProgressTable } from './archive-progress.js';
 /** Legacy scale: vec_exchanges, and any int8 table with no recorded scale. */
 export const VEC_INT8_SCALE = 127; // Legacy vector encoding. // configurable-ok
 /** Scale scripts/migrate-vec-facts-int8.mjs records for the fact-side tables it converts. */
@@ -509,6 +511,11 @@ export function initDatabase() {
     // table is never touched here.
     for (const table of FACT_VEC_TABLES)
         db.exec(factVecTableDdl(table, 'int8', { ifNotExists: true }));
+    // The passage index over the turns (passages.ts). Created empty: turns indexed before it existed are cut
+    // by the backfill worker, and the search uses the per-turn indexes for them until then.
+    ensurePassageTables(db);
+    // Where the next indexing run of a grown conversation begins (archive-progress.ts).
+    ensureArchiveProgressTable(db);
     // === Ontology Schema ===
     db.exec(`
     CREATE TABLE IF NOT EXISTS ontology_domains (
@@ -713,7 +720,9 @@ function capToolInput(json) {
  * nothing written, when a fuller snapshot of the same turn is already indexed
  * (see below) — true otherwise.
  */
-export function insertExchange(db, exchange, embedding, _toolNames) {
+export function insertExchange(db, exchange, embedding, _toolNames, 
+/** The turn cut into passages. Left out, the turn waits for the passage backfill (it stays searchable as a whole). */
+passages) {
     const now = Date.now();
     // ONE transaction for exchanges + vec + tool_calls, with the dtype read
     // INSIDE it. Two invariants depend on this:
@@ -776,6 +785,8 @@ export function insertExchange(db, exchange, embedding, _toolNames) {
         db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run(exchange.id);
         db.prepare(`INSERT INTO vec_exchanges (id, embedding) VALUES (?, ${vecParamSql(vecQuant)})`)
             .run(exchange.id, embeddingToVecBlob(embedding, vecQuant));
+        if (passages)
+            writePassages(db, exchange.id, passages);
         if (exchange.toolCalls && exchange.toolCalls.length > 0) {
             const toolStmt = db.prepare(`
         INSERT OR REPLACE INTO tool_calls

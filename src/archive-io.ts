@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import path from 'path';
 import { Readable, Transform, pipeline } from 'stream';
 import * as zlib from 'node:zlib';
-import readline from 'readline';
 import { ensurePrivateDir, OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE_MODE } from './file-perms.js';
 import { acquirePidLock, releasePidLock } from './pid-lock.js';
+import { archiveLines, FILE_START, lineText, type ArchiveLine, type LinePosition } from './archive-lines.js';
 
 /**
  * Transparent access to archived conversation files.
@@ -17,6 +17,9 @@ import { acquirePidLock, releasePidLock } from './pid-lock.js';
  */
 
 const ZST_SUFFIX = '.zst';
+
+/** Bytes per read of a plain file. Lines are cut out of these blocks, so a small block costs time per block. */
+const READ_CHUNK_BYTES = 1024 * 1024; // configurable-ok: measured, 64KB blocks take 2.5 times as long
 
 /**
  * Cap for decompressed archive bytes — a hostile high-ratio `.zst` file
@@ -133,8 +136,14 @@ export function saveComparisons(file: string, { previous, verified }: CopyCompar
   } catch { /* A lost cache race costs only a comparison on the next run. */ }
 }
 
+/** Copies a file to a path that does not exist yet (file-clone.ts: without moving the bytes, where that is possible). */
+export type CopyFile = (from: string, to: string) => void;
+const copyBytes: CopyFile = (from, to) => fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+
 /** An interrupted copy leaves the last archive readable. */
-export function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons): boolean {
+export function copyArchiveIfNewer(
+  src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons, copyFile: CopyFile = copyBytes,
+): boolean {
   const source = fs.statSync(src);
   if (!source.isFile()) throw new Error('Expected a regular conversation file');
   const plain = fs.lstatSync(dest, { throwIfNoEntry: false });
@@ -177,7 +186,7 @@ export function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (t
     }
   }
   publishFile(dest, tmp => {
-    fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
+    copyFile(src, tmp);
     if (process.platform !== 'win32') fs.chmodSync(tmp, OWNER_ONLY_FILE_MODE);
     fs.utimesSync(tmp, source.atimeMs / 1000, source.mtimeMs / 1000);
     // Preserve the logical ordering if utimes rounded the new plain copy below its compressed prefix.
@@ -207,7 +216,7 @@ export function archiveIndexPending(file: string): boolean {
 
 // Each publication owns a different empty marker, created before the archive
 // rename. An older indexer can only unlink the generations it saw at the start.
-export function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons): ArchiveIndexWork {
+export function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons, copyFile?: CopyFile): ArchiveIndexWork {
   const legacy = file + '.index-pending';
   const dir = legacy + '.d';
   const previous = fs.lstatSync(dir, { throwIfNoEntry: false });
@@ -235,7 +244,7 @@ export function prepareArchiveIndex(src: string, file: string, cache?: CopyCompa
     const token = path.basename(path.dirname(temporary));
     fs.writeFileSync(path.join(dir, token), '', { flag: 'wx', mode: OWNER_ONLY_FILE_MODE });
     generations.push(token);
-  }, cache);
+  }, cache, copyFile);
   return { file, copied, generations };
 }
 
@@ -590,14 +599,17 @@ export function readArchiveFile(filePath: string): string {
  * inside a frame (or holds no frame) ends in an 'error', after the bytes it
  * does hold; bytes after its last complete frame that begin no frame are not
  * read and are no error (archiveTrailingBytes counts them).
+ * `start`: skip that many bytes - of a plain file only (a compressed one has to
+ * be decompressed from its beginning).
  */
-export function createArchiveReadStream(filePath: string): Readable {
+export function createArchiveReadStream(filePath: string, start = 0): Readable {
   const resolved = resolveArchiveFile(filePath);
   if (!resolved) {
     // Match fs.createReadStream semantics: surface ENOENT to stream consumers.
     return fs.createReadStream(filePath);
   }
   if (resolved.endsWith(ZST_SUFFIX)) {
+    if (start > 0) throw new Error(`A compressed archive can only be read from its start: ${resolved}`);
     if (zstd.createZstdDecompress) {
       // pipeline() propagates errors to the returned stream — bare .pipe()
       // would leave them unhandled and crash. The byte limiter enforces the
@@ -612,7 +624,42 @@ export function createArchiveReadStream(filePath: string): Readable {
     const content = requireZstdSync()(fs.readFileSync(resolved), resolved);
     return Readable.from([content]);
   }
-  return fs.createReadStream(resolved);
+  return fs.createReadStream(resolved, { start, highWaterMark: READ_CHUNK_BYTES });
+}
+
+/**
+ * Line beginnings passed in plain files read before, one per block read, by file identity: the next page of a
+ * long conversation, or another range of it, begins near itself instead of at the first line of the file.
+ */
+const passedLines = new Map<string, LinePosition[]>();
+const PASSED_FILES_MAX = 32; // configurable-ok
+
+function passedLinesOf(file: string, { dev, ino, size, mtimeMs }: fs.Stats): LinePosition[] {
+  const key = `${file}:${dev}:${ino}:${size}:${mtimeMs}`;
+  const passed = passedLines.get(key) ?? [FILE_START];
+  passedLines.delete(key);
+  passedLines.set(key, passed);
+  if (passedLines.size > PASSED_FILES_MAX) passedLines.delete(passedLines.keys().next().value!);
+  return passed;
+}
+
+/** The lines of an archive file from `startLine` on; a group before it may come first. */
+function linesFrom(filePath: string, startLine: number): AsyncGenerator<ArchiveLine[]> {
+  const resolved = resolveArchiveFile(filePath);
+  if (!resolved || resolved.endsWith(ZST_SUFFIX)) return archiveLines(createArchiveReadStream(filePath));
+  // One descriptor for the identity and the bytes: the file may be replaced by a longer copy at any time.
+  const fd = fs.openSync(resolved, 'r');
+  const passed = passedLinesOf(resolved, fs.fstatSync(fd));
+  let nearest = passed.length - 1;
+  while (nearest > 0 && passed[nearest].line > startLine) nearest--;
+  const from = passed[nearest];
+  const lines = archiveLines(fs.createReadStream(resolved, { fd, start: from.offset, highWaterMark: READ_CHUNK_BYTES }), from);
+  return (async function* () {
+    for await (const group of lines) {
+      if (group[0].offset > passed[passed.length - 1].offset) passed.push({ line: group[0].line, offset: group[0].offset });
+      yield group;
+    }
+  })();
 }
 
 export interface ArchiveLineRange {
@@ -633,7 +680,7 @@ export interface ArchiveLineRange {
  * A stream error — missing file, decompression cap, bad or incomplete zstd frame — rejects; it never yields a
  * short result. (A range that ends before the damaged part of a `.zst` is still read: the stream is closed there.)
  */
-export function readArchiveLineRange(
+export async function readArchiveLineRange(
   filePath: string,
   opts: { startLine?: number; endLine?: number; lookahead?: number; maxChars?: number } = {},
 ): Promise<ArchiveLineRange> {
@@ -641,39 +688,27 @@ export function readArchiveLineRange(
   const lastWanted = opts.endLine === undefined ? Infinity : opts.endLine + (opts.lookahead ?? 0);
   const maxChars = opts.maxChars ?? Infinity;
 
-  return new Promise((resolve, reject) => {
-    const stream = createArchiveReadStream(filePath);
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    const lines: ArchiveLineRange['lines'] = [];
-    let lineNumber = 0;
-    let chars = 0;
-    let settled = false;
-
-    const settle = (error: Error | null, result?: ArchiveLineRange): void => {
-      if (settled) return;
-      settled = true;
-      rl.close();
-      stream.destroy();
-      if (error) reject(error);
-      else resolve(result!);
-    };
-
-    // The listener stays attached after settling: the decompressor may still fail on bytes it had already
-    // buffered when the range ended, and an 'error' event with no listener would take the process down.
-    stream.on('error', (error) => settle(error));
-    // readline re-emits an input error on the interface; with no listener there it is thrown as uncaught.
-    rl.on('error', (error) => settle(error as Error));
-    rl.on('line', (text) => {
-      if (settled) return; // readline can emit already-buffered lines after close()
-      lineNumber++;
-      if (lineNumber < startLine) return;
-      lines.push({ line: lineNumber, text });
+  const lines: ArchiveLineRange['lines'] = [];
+  let last = 0;
+  let chars = 0;
+  // Leaving the loop closes the stream; what it had already buffered behind the range is dropped unread.
+  for await (const group of linesFrom(filePath, startLine)) {
+    // The lines before the range are only counted: their bytes are not even turned into text.
+    if (group[group.length - 1].lastLine < startLine) {
+      last = group[group.length - 1].lastLine;
+      continue;
+    }
+    for (const at of group) {
+      last = at.lastLine;
+      if (last < startLine) continue;
+      const text = lineText(at);
+      lines.push({ line: at.line, text });
       chars += text.length;
-      if (lineNumber >= lastWanted) settle(null, { lines, totalLines: null, stoppedEarly: false });
-      else if (chars >= maxChars) settle(null, { lines, totalLines: null, stoppedEarly: true });
-    });
-    rl.on('close', () => settle(null, { lines, totalLines: lineNumber, stoppedEarly: false }));
-  });
+      if (last >= lastWanted) return { lines, totalLines: null, stoppedEarly: false };
+      if (chars >= maxChars) return { lines, totalLines: null, stoppedEarly: true };
+    }
+  }
+  return { lines, totalLines: last, stoppedEarly: false };
 }
 
 /** stat() the resolved archive file (plain or compressed), null if missing. */

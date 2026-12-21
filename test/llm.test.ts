@@ -17,6 +17,18 @@ describe('LLM Module', () => {
       expect(result).toEqual([{ fact: 'test' }]);
     });
 
+    // 2026-12-22: 2 of 140 extraction replies quoted a fence in a fact ("... as a ```json block"). The block was
+    // read up to that fence, the JSON was cut in the middle of the string and the facts of the batch were lost.
+    it('a fence quoted inside a string does not end the block', () => {
+      const facts = [{ fact: 'Results go into a ```json block' }, { fact: 'A reply without ``` is refused' }];
+      const block = '```json\n' + JSON.stringify(facts, null, 2) + '\n```';
+      expect(parseJsonResponse<any[]>(block)).toEqual(facts);
+      expect(parseJsonResponse<any[]>(`Here they are:\n${block}\nThat is all.`, 'array')).toEqual(facts);
+      // Two blocks: the first one is the answer, as before.
+      expect(parseJsonResponse<any>('```json\n{"a": 1}\n```\nor\n```json\n{"a": 2}\n```')).toEqual({ a: 1 });
+      expect(parseJsonResponse<any>('```json\n{"a": "cut off')).toBeNull();
+    });
+
     it('should return null for invalid JSON', () => {
       expect(parseJsonResponse<any>('not json at all')).toBeNull();
     });

@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { l2DistanceToSimilarity } from './db.js';
-import { searchFactsFiltered, getRevisions, FACT_KNN_MAX } from './fact-db.js';
+import { getRevisions, FACT_KNN_MAX } from './fact-db.js';
+import { searchFactsForQuery } from './fact-ranking.js';
 import { listDomains, listCategories, getRelatedFacts } from './ontology-db.js';
 import { clipLine, summarizeRelated } from './related-format.js';
 import type { Fact } from './types.js';
@@ -49,7 +50,7 @@ export function formatFactSearch(db: Database.Database, queryEmbedding: number[]
     }
     return true;
   };
-  const { results, truncated, examined } = searchFactsFiltered(db, queryEmbedding, {
+  const { results, truncated, examined } = searchFactsForQuery(db, params.query, queryEmbedding, {
     project: params.project,
     limit: params.limit,
     filter,
@@ -118,7 +119,7 @@ export function formatFactTrace(
 ): string {
   // Scope decided inside the search (see formatFactSearch): a project's fact behind other projects' nearer
   // facts was "no matching facts".
-  const { results } = searchFactsFiltered(db, queryEmbedding, { project: params.project, limit: params.limit, threshold: 0.5 });
+  const { results } = searchFactsForQuery(db, params.query, queryEmbedding, { project: params.project, limit: params.limit, threshold: 0.5 });
 
   if (results.length === 0) {
     return 'No matching facts found to trace.';
@@ -199,7 +200,7 @@ export function formatCrossProjectInsights(
 ): string {
   // Facts of OTHER projects only, decided inside the search: taking limit×3 neighbours and dropping the
   // global and own-project ones afterwards left one result when 14 of the 15 nearest were global.
-  const { results } = searchFactsFiltered(db, queryEmbedding, {
+  const { results } = searchFactsForQuery(db, params.query, queryEmbedding, {
     project: params.currentProject,
     scope: 'other-projects',
     limit: params.limit,
@@ -237,7 +238,7 @@ export function formatGraphExploration(
   queryEmbedding: number[],
   params: { query: string; hops: number; project?: string },
 ): string {
-  const { results: seedFacts } = searchFactsFiltered(db, queryEmbedding, { project: params.project ?? null, limit: 3, threshold: 0.5 });
+  const { results: seedFacts } = searchFactsForQuery(db, params.query, queryEmbedding, { project: params.project ?? null, limit: 3, threshold: 0.5 });
 
   if (seedFacts.length === 0) {
     return `No facts found related to "${params.query}" to start graph exploration.`;

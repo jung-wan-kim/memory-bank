@@ -839,6 +839,11 @@ export interface FilteredFactSearch extends FactSearchOptions {
    */
   scope?: 'in-scope' | 'other-projects';
   limit?: number;
+  /**
+   * Return up to this many hits when the rows read to fill `limit` hold them. The search is not widened for
+   * them. For a caller that orders the hits itself (fact-ranking.ts).
+   */
+  pool?: number;
   threshold?: number;
   /** A further condition on the fact (category, agent, tags …). */
   filter?: (fact: Fact) => boolean;
@@ -866,6 +871,7 @@ export function searchFactsFiltered(
   opts: FilteredFactSearch,
 ): { results: FilteredFactHit[]; examined: number; truncated: boolean } {
   const limit = opts.limit ?? 5;
+  const keep = Math.max(limit, opts.pool ?? 0);
   const threshold = opts.threshold ?? 0.85;
   const canonProject = opts.project ? canonicalizeProject(db, opts.project) : opts.project;
   // If this path has no worktree family, filter in SQL before decoding facts.
@@ -926,19 +932,19 @@ export function searchFactsFiltered(
           shown.duplicateIds.push(fact.id);
           continue;
         }
-        if (results.length >= limit) continue;
+        if (results.length >= keep) continue;
         const hit: FilteredFactHit = { fact, distance, duplicateIds: [] };
         bySentence.set(key, hit);
         results.push(hit);
       } else {
         results.push({ fact, distance, duplicateIds: [] });
-        if (results.length >= limit) break;
+        if (results.length >= keep) break;
       }
     }
 
     // Each table's last distance bounds that table alone. Even a full list
     // may have a worse final hit than a candidate on the other table's next page.
-    const cutoff = results.length >= limit ? results.at(-1)?.distance : undefined;
+    const cutoff = results[limit - 1]?.distance;
     const complete = [a, b].every(({ rows, capped }) => {
       if (capped) return false;
       if (rows.length < fetchCount) return true;

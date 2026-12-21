@@ -9,7 +9,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { pluginVersion } from './inject-log.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { searchConversationsDetailed, searchResultsToJson, multiConceptResultsToJson, searchMultipleConcepts, formatResults, formatMultiConceptResults, getKnowledgeContext, formatKnowledgeContext, } from './search.js';
+import { searchConversationsDetailed, searchResultsToJson, multiConceptResultsToJson, searchMultipleConcepts, closestToConcepts, formatResults, formatMultiConceptResults, getKnowledgeContext, formatKnowledgeContext, } from './search.js';
 import { readConversationRange, READ_MAX_OUTPUT_CHARS, READ_MAX_BLOCK_CHARS } from './show.js';
 import { initDatabase } from './db.js';
 import { addFactTags, removeFactTags, setFactTags, listTags, findFactsByTags, } from './fact-db.js';
@@ -205,7 +205,7 @@ async function handleListTools() {
         tools: [
             {
                 name: 'search',
-                description: `Gives you memory across sessions. You don't automatically remember past conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for semantic + keyword search or array of 2-5 concepts for AND matching. Returns at most \`limit\` ranked results with project, date, snippet and "Lines A-B in <path>" — pass those to the read tool for the full exchange. "N% match" is a semantic hit, "keyword match" a keyword-only hit. The percentage is the cosine similarity of the embeddings: with this model even unrelated text scores 85-89% and a strong hit about 90% — use it to compare the hits of one answer, not as a confidence. Machine-generated turns (sub-agent warm-ups, other plugins' observer prompts) are left out unless include_noise is true. A closing "Note:" line means the search was cut short, not that nothing exists.`,
+                description: `Gives you memory across sessions. You don't automatically remember past conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for semantic + keyword search or array of 2-5 concepts for AND matching. Returns at most \`limit\` ranked results with project, date, the passages that match, word for word and each with its line ("L301: …" — often this already is the answer), and "Lines A-B in <path>" — pass those to the read tool for the whole message, or the "whole turn" lines for the exchange from question to answer. "N% match" is a semantic hit, "keyword match" a keyword-only hit. The percentage is the cosine similarity of the embeddings: with this model even unrelated text scores 85-89% and a strong hit about 90% — use it to compare the hits of one answer, not as a confidence. Machine-generated turns (sub-agent warm-ups, other plugins' observer prompts) are left out unless include_noise is true. A closing "Note:" line means the search was cut short, not that nothing exists.`,
                 inputSchema: {
                     type: 'object',
                     properties: {
@@ -482,11 +482,12 @@ async function handleCallTool(ctx, request) {
                     include_noise: params.include_noise,
                 };
                 const results = await searchMultipleConcepts(params.query, options);
+                const closest = await closestToConcepts(params.query, options, results);
                 if (params.response_format === 'json') {
-                    resultText = multiConceptResultsToJson(results, params.query);
+                    resultText = multiConceptResultsToJson(results, params.query, closest);
                 }
                 else {
-                    resultText = await formatMultiConceptResults(results, params.query);
+                    resultText = await formatMultiConceptResults(results, params.query, closest);
                 }
             }
             else {

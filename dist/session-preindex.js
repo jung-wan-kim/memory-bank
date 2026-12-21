@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { parseGuarded } from './conversation-guard.js';
+import { mayCarryExclusionMarker, parseGuarded } from './conversation-guard.js';
 import { SESSION_ID } from './session-exclusion.js';
 import { getAgentSources, getExcludedProjects, getProjectsDir, isExcludedProject } from './paths.js';
 /**
@@ -84,11 +84,13 @@ export async function preindexSession(sessionId) {
         if (!transcript)
             return { status: 'no_transcript' };
         // A transcript that cannot be read is not indexed here: "could not check"
-        // must not become "no marker".
-        const project = path.basename(path.dirname(transcript));
-        const { excluded } = await parseGuarded(transcript, project, transcript);
-        if (excluded) {
-            return { status: 'excluded_marker' };
+        // must not become "no marker". indexSession parses the file (what is new in it) and judges the marker
+        // again; here it is only parsed when the marker's words are in it at all.
+        if (await mayCarryExclusionMarker(transcript)) {
+            const project = path.basename(path.dirname(transcript));
+            const { excluded } = await parseGuarded(transcript, project, transcript);
+            if (excluded)
+                return { status: 'excluded_marker' };
         }
         const { indexSession } = await import('./indexer.js');
         await indexSession(sessionId, 1, true);

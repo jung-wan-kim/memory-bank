@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { ConversationExchange } from './types.js';
+import { type PreparedPassage } from './passages.js';
 export type VecDtype = 'float32' | 'int8';
 /** dtype + int8 scale of one vec0 table. float32 tables carry scale 1. */
 export interface VecQuant {
@@ -125,7 +126,9 @@ export declare const TOOL_INPUT_MAX_CHARS = 1000;
  * nothing written, when a fuller snapshot of the same turn is already indexed
  * (see below) — true otherwise.
  */
-export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, embedding: number[], _toolNames?: string[]): boolean;
+export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, embedding: number[], _toolNames?: string[], 
+/** The turn cut into passages. Left out, the turn waits for the passage backfill (it stays searchable as a whole). */
+passages?: readonly PreparedPassage[]): boolean;
 /**
  * True when a fuller snapshot of this exchange's turn is already indexed — the
  * same file and start line, ending later. insertExchange refuses such a write;

@@ -11,15 +11,17 @@ export interface CopyComparisons {
 }
 export declare function loadComparisons(file: string): CopyComparisons;
 export declare function saveComparisons(file: string, { previous, verified }: CopyComparisons): void;
+/** Copies a file to a path that does not exist yet (file-clone.ts: without moving the bytes, where that is possible). */
+export type CopyFile = (from: string, to: string) => void;
 /** An interrupted copy leaves the last archive readable. */
-export declare function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons): boolean;
+export declare function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons, copyFile?: CopyFile): boolean;
 export interface ArchiveIndexWork {
     file: string;
     copied: boolean;
     generations: string[];
 }
 export declare function archiveIndexPending(file: string): boolean;
-export declare function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons): ArchiveIndexWork;
+export declare function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons, copyFile?: CopyFile): ArchiveIndexWork;
 export declare function finishArchiveIndex(work: ArchiveIndexWork): void;
 /**
  * Resolve the on-disk file for an archive path, trying both the plain and
@@ -56,8 +58,10 @@ export declare function readArchiveFile(filePath: string): string;
  * inside a frame (or holds no frame) ends in an 'error', after the bytes it
  * does hold; bytes after its last complete frame that begin no frame are not
  * read and are no error (archiveTrailingBytes counts them).
+ * `start`: skip that many bytes - of a plain file only (a compressed one has to
+ * be decompressed from its beginning).
  */
-export declare function createArchiveReadStream(filePath: string): Readable;
+export declare function createArchiveReadStream(filePath: string, start?: number): Readable;
 export interface ArchiveLineRange {
     /** The requested lines, each with its 1-indexed physical line number (the numbering parser.ts records). */
     lines: Array<{

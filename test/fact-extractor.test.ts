@@ -23,12 +23,24 @@ describe('Fact Extractor', () => {
       expect(prompt).toContain('Exchange 2');
     });
 
-    it('should truncate long messages to 1000 chars', () => {
-      const longMsg = 'x'.repeat(2000);
-      const exchanges = [{ user_message: longMsg, assistant_message: 'short' }];
-      const prompt = buildExtractionPrompt(exchanges);
-      // Each message truncated to 1000, so total should be much less than 2000
-      expect(prompt).not.toContain('x'.repeat(1001));
+    it('a long message is given by its beginning and its end, 2,000 characters at most', () => {
+      const answer = `I will look into it. ${'m'.repeat(9000)} Decided: the port stays 3100.`;
+      const prompt = buildExtractionPrompt([{ user_message: `Move the port. ${'q'.repeat(9000)} Report in Korean.`, assistant_message: answer }]);
+      for (const kept of ['Move the port.', 'Report in Korean.', 'I will look into it.', 'Decided: the port stays 3100.']) expect(prompt).toContain(kept);
+      expect(prompt.length).toBeLessThan(2 * 2000 + 100);
+      expect(prompt.match(/\[…\]/g)).toHaveLength(2);
+    });
+
+    it('a message of 2,000 characters is given whole', () => {
+      const whole = `${'a'.repeat(999)} ${'b'.repeat(1000)}`;
+      expect(buildExtractionPrompt([{ user_message: whole, assistant_message: 'ok' }])).toContain(whole);
+    });
+
+    it('a cut does not leave half of a character', () => {
+      for (const shift of ['', 'x']) {
+        const prompt = buildExtractionPrompt([{ user_message: shift + '😀'.repeat(3000), assistant_message: 'ok' }]);
+        expect(prompt.isWellFormed()).toBe(true);
+      }
     });
 
     it('should handle empty exchanges array', () => {

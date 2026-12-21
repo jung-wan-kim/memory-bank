@@ -1,4 +1,4 @@
-import { searchConversationsDetailed, formatResults, searchMultipleConcepts, formatMultiConceptResults } from './search.js';
+import { searchConversationsDetailed, formatResults, searchMultipleConcepts, closestToConcepts, formatMultiConceptResults, } from './search.js';
 import { parseSearchArgs, SEARCH_USAGE } from './search-cli-args.js';
 let parsed;
 try {
@@ -20,7 +20,7 @@ if (queries.length > 1) {
     const options = { limit, after, before, include_noise: includeNoise };
     searchMultipleConcepts(queries, options)
         .then(async (results) => {
-        console.log(await formatMultiConceptResults(results, queries));
+        console.log(await formatMultiConceptResults(results, queries, await closestToConcepts(queries, options, results)));
     })
         .catch(error => {
         console.error('Error searching:', error);

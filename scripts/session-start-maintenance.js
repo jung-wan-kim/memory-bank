@@ -3,7 +3,7 @@
 /**
  * SessionStart maintenance — compacts sparse fact vector tables and decides
  * which resumable background workers to spawn (re-embed, ontology backfill,
- * extraction backfill).
+ * extraction backfill, passage index backfill).
  *
  * Split out of fact-consolidate-hook.js (2026-10-03): the three "is there
  * pending work?" probes took ~3.9s on the real DB (pendingEx 2.5s,
@@ -43,6 +43,7 @@ import { buildReembedPending } from '../dist/reembed-selector.js';
 import { getExtractionConfig, pendingExtractionCoreQuery } from '../dist/pending-extraction.js';
 import { compactSparseVecTables } from '../dist/vec-compact.js';
 import { analyzeFactTables, reconcileFactVectors } from '../dist/db-maintenance.js';
+import { passageBackfillPending } from '../dist/passage-backfill.js';
 import { ensureNativeAbi } from '../dist/node-abi.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -316,6 +317,10 @@ async function main() {
       const { sql: exSql, params: exParams } = pendingExtractionCoreQuery(getExtractionConfig());
       const pendingExtract = probe('pendingExtract', () => db.prepare(`SELECT 1 FROM (${exSql}) LIMIT 1`).get(...exParams));
       if (pendingExtract) spawnDetached('backfill-extract-worker.js');
+
+      // 2d. Passage index of the conversation search: turns indexed before it existed or by an older version,
+      // and texts whose turns are gone. Local work only (no model): 18 s for 2,214 turns.
+      if (probe('pendingPassages', () => passageBackfillPending(db))) spawnDetached('passage-backfill-worker.js');
     } finally {
       db.close();
     }

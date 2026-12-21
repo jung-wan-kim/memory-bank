@@ -3,14 +3,17 @@ import { OBSERVER_PROMPT_PREFIX, WARMUP_MESSAGE } from './noise.js';
 import type { VecQuant } from './db.js';
 import { getDbPath } from './paths.js';
 import { initEmbeddings, generateEmbedding, EMBEDDING_VERSION } from './embeddings.js';
-import { searchSimilarFacts } from './fact-db.js';
+import { searchFactsForQuery } from './fact-ranking.js';
 import { getRelatedFacts } from './ontology-db.js';
 import { clipLine, summarizeRelated } from './related-format.js';
-import { SearchResult, ConversationExchange, MultiConceptResult } from './types.js';
+import {
+  analyzeQuery, choosePassages, keywordTurns, lineToRead, matchTurn, openingPassage, passagePlaces, passagesPending,
+  wordsHeld, KEYWORD_POOL, SEMANTIC_POOL, type PassageMatch, type RowFilter, type SearchQuery,
+} from './passage-search.js';
+import { SearchResult, ConversationExchange, MatchedPassage, MultiConceptResult } from './types.js';
 import type DatabaseType from 'better-sqlite3';
 import fs from 'fs';
-import readline from 'readline';
-import { readArchiveFile, createArchiveReadStream, statArchiveFile, summaryPathFor } from './archive-io.js';
+import { readArchiveFile, summaryPathFor } from './archive-io.js';
 
 // Module-level cached connection for the search read path. searchConversations
 // runs inside long-lived MCP server processes where re-running initDatabase()'s
@@ -93,6 +96,8 @@ export interface SearchOptions {
    * only bring a more complete snapshot of a returned turn into view).
    */
   vector_first_k?: number;
+  /** One-pass modes: leave out what a result shows of its turn (passages, readLine) - the caller works it out itself. */
+  bare?: boolean;
 }
 
 /** First characters of the prompts another memory plugin's observer session sends — not a person asking. */
@@ -131,8 +136,16 @@ function knnK(k: number): number {
   return k >= VEC_KNN_FLAT_K ? VEC_KNN_K_MAX : Math.max(1, Math.ceil(k));
 }
 
-/** Reciprocal-rank-fusion constant for merging the vector and keyword passes in `both` mode. */
+/** Reciprocal-rank-fusion constant for merging the two lists of a multi-concept search. */
 const RRF_K = 60;
+
+/**
+ * Characters of matched passages one answer shows, over all its results. Measured on 284 questions: 1,500 put
+ * the answer on the screen for 76% of them, 2,000 for 78%, 2,500 for 80%, 3,000 for 81%.
+ */
+const PASSAGE_BUDGET = 2500; // configurable-ok
+/** From this many results on the budget grows with them. */
+const PASSAGE_BUDGET_PER_RESULT = 160; // configurable-ok
 
 /** Most keyword matches one look-ahead reads to find `limit` rows that are not machine noise. */
 const TEXT_LOOKAHEAD_MAX = 4096;
@@ -169,6 +182,36 @@ function countAgentRows(db: DatabaseType.Database, agent: string): number {
  */
 function ftsTerm(token: string): string {
   return /^[\uAC00-\uD7A3]{2,}$/.test(token) ? `"${token}"*` : `"${token}"`;
+}
+
+/**
+ * Run a query against vec_exchanges with the element type the table has. The int8 migration may swap the table
+ * between the read of the type and the query (the read path is not serialized by the swap lock): then once more
+ * with the new type. Anything else is rethrown.
+ */
+function withVecQuant<T>(db: DatabaseType.Database, run: (quant: VecQuant) => T): T {
+  const quant = getVecQuant(db, 'vec_exchanges');
+  try {
+    return run(quant);
+  } catch (e) {
+    const fresh = getVecQuant(db, 'vec_exchanges');
+    if (fresh.dtype === quant.dtype && fresh.scale === quant.scale) throw e;
+    return run(fresh);
+  }
+}
+
+/** Cosine similarity of `embedding` and the stored vector of each turn that has one. */
+function similaritiesTo(db: DatabaseType.Database, embedding: number[], ids: readonly string[]): Map<string, number> {
+  return withVecQuant(db, (quant) => {
+    const blob = embeddingToVecBlob(embedding, quant);
+    const stmt = db.prepare(`SELECT vec_distance_l2(embedding, ${vecParamSql(quant)}) AS d FROM vec_exchanges WHERE id = ?`);
+    const out = new Map<string, number>();
+    for (const id of ids) {
+      const row = stmt.get(blob, id) as { d: number } | undefined;
+      if (row) out.set(id, l2DistanceToSimilarity(normalizeVecDistance(row.d, quant)));
+    }
+    return out;
+  });
 }
 
 /** The turn a row belongs to. A growing session is re-indexed with the same turn under a new id each time. */
@@ -208,6 +251,16 @@ export function isErrorSummary(text: string): boolean {
   return false;
 }
 
+/**
+ * Which pass found a turn: the one that had it among its `limit` best, or both. A turn further down in both
+ * lists is there because the two together put it up; then it counts who proposed it.
+ */
+function foundBy(vectorRank: number, textRank: number, limit: number): 'vector' | 'text' | 'both' {
+  const depth = Math.min(vectorRank, textRank) < limit ? limit : Infinity;
+  if (vectorRank < depth && textRank < depth) return 'both';
+  return vectorRank < depth ? 'vector' : 'text';
+}
+
 /** How a search ran — what a caller needs to tell "nothing matched" from "the search was cut short". */
 export interface SearchMeta {
   /**
@@ -221,7 +274,7 @@ export interface SearchMeta {
    * whether its look-ahead past machine-noise matches ended before `limit` rows were found.
    */
   text?: { path: 'fts' | 'like-scan'; reason?: string; truncated: boolean };
-  /** Snapshot copies of a turn that were folded into the turn's one result. */
+  /** Rows folded into one result: snapshot copies of a turn, and (`both`) turns with the very same text. */
   folded?: number;
 }
 
@@ -238,6 +291,59 @@ interface ExchangeRow {
   line_end: number;
   distance: number;
   coding_agent: string | null;
+  embedding_version: number | null;
+}
+
+const EXCHANGE_COLUMNS = `
+          e.id,
+          e.project,
+          e.timestamp,
+          e.user_message,
+          e.assistant_message,
+          e.archive_path,
+          e.line_start,
+          e.line_end,
+          e.coding_agent,
+          e.embedding_version`;
+
+/** The rows of the given ids, by id (the full message text is read only here). */
+function exchangeRows(db: DatabaseType.Database, ids: readonly string[]): Map<string, ExchangeRow> {
+  const byId = new Map<string, ExchangeRow>();
+  for (let at = 0; at < ids.length; at += 500) {
+    const chunk = ids.slice(at, at + 500);
+    const rows = db.prepare(
+      `SELECT ${EXCHANGE_COLUMNS}, 0 as distance FROM exchanges AS e WHERE e.id IN (${chunk.map(() => '?').join(',')})`
+    ).all(...chunk) as ExchangeRow[];
+    for (const row of rows) byId.set(row.id, row);
+  }
+  return byId;
+}
+
+const exchangeOf = (row: ExchangeRow): ConversationExchange => ({
+  id: row.id,
+  project: row.project,
+  timestamp: row.timestamp,
+  userMessage: row.user_message,
+  assistantMessage: row.assistant_message,
+  archivePath: row.archive_path,
+  lineStart: row.line_start,
+  lineEnd: row.line_end,
+  codingAgent: row.coding_agent || 'claude-code',
+});
+
+/** The caller's conditions on a row. Machine-noise rows are left out unless asked for (that part has no parameter). */
+function rowFilterOf({ after, before, coding_agent, include_noise }: SearchOptions): RowFilter {
+  const parts: string[] = [];
+  const params: string[] = [];
+  const add = (condition: string, value: string | undefined): void => {
+    if (!value) return;
+    parts.push(` AND ${condition}`);
+    params.push(value);
+  };
+  add('e.timestamp >= ?', after);
+  add('e.timestamp <= ?', before);
+  add('e.coding_agent = ?', coding_agent);
+  return { clause: parts.join(''), params, exclude: include_noise ? '' : `AND NOT ${NOISE_EXCHANGE_SQL}` };
 }
 
 function validateISODate(dateStr: string, paramName: string): void {
@@ -287,7 +393,7 @@ export async function searchConversationsDetailed(
   query: string,
   options: SearchOptions = {}
 ): Promise<{ results: SearchHit[]; meta: SearchMeta }> {
-  const { limit = 10, mode = 'both', after, before, coding_agent, include_noise = false, require_all_tokens = false, vector_first_k } = options;
+  const { limit = 10, mode = 'both', after, before, coding_agent, include_noise = false, require_all_tokens = false, vector_first_k, bare = false } = options;
 
   // Validate date parameters
   validateDateRange(after, before);
@@ -297,74 +403,34 @@ export async function searchConversationsDetailed(
   let folded = 0;
   let vectorRows: ExchangeRow[] = [];
   let textRows: ExchangeRow[] = [];
+  // `both` ranks what the two passes propose (passage-search.ts), so each proposes more than it is asked for.
+  const semanticPool = mode === 'both' ? Math.max(limit, SEMANTIC_POOL) : limit;
+  const queryWords = analyzeQuery(db, query);
+  let queryEmbedding: number[] | undefined;
   // null = no agent filter. 0 = no exchange carries the agent: nothing can pass, so neither pass runs
   // (the vector pass would otherwise scan to the sqlite-vec ceiling and report "cut short").
   const agentRows = coding_agent ? countAgentRows(db, coding_agent) : null;
 
-  const cols = `
-          e.id,
-          e.project,
-          e.timestamp,
-          e.user_message,
-          e.assistant_message,
-          e.archive_path,
-          e.line_start,
-          e.line_end,
-          e.coding_agent`;
+  const cols = EXCHANGE_COLUMNS;
+  const filter = rowFilterOf(options);
 
   {
-    // Build filter clauses with parameterized queries
-    const filterParts: string[] = [];
-    // The same filters as the keyword query writes them (same parameters, same order) — only the agent
-    // condition differs, see RARE_AGENT_ROWS.
-    const ftsFilterParts: string[] = [];
-    const filterParams: string[] = [];
-    if (after) {
-      filterParts.push(`e.timestamp >= ?`);
-      ftsFilterParts.push(`e.timestamp >= ?`);
-      filterParams.push(after);
-    }
-    if (before) {
-      filterParts.push(`e.timestamp <= ?`);
-      ftsFilterParts.push(`e.timestamp <= ?`);
-      filterParams.push(before);
-    }
-    if (coding_agent) {
-      filterParts.push(`e.coding_agent = ?`);
-      // Unary plus: the condition must stay a test on each keyword match. Without it SQLite may turn the
-      // list into the outer loop and probe the keyword index once per listed row.
-      ftsFilterParts.push((agentRows ?? 0) <= RARE_AGENT_ROWS
-        ? `+fts.rowid IN (SELECT a.rowid FROM exchanges AS a WHERE a.coding_agent = ?)`
-        : `e.coding_agent = ?`);
-      filterParams.push(coding_agent);
-    }
-    const timeClause = filterParts.length > 0 ? `AND ${filterParts.join(' AND ')}` : '';
-    const timeParams = filterParams;
-    // Machine-noise rows are left out unless asked for (NOISE_EXCHANGE_SQL carries no parameter).
-    const noiseClause = include_noise ? '' : `AND NOT ${NOISE_EXCHANGE_SQL}`;
+    const { clause: timeClause, params: timeParams, exclude: noiseClause } = filter;
     // Every condition on the exchange row: the caller's filters plus the noise exclusion.
     const rowClause = [timeClause, noiseClause].filter(Boolean).join(' ');
-    const ftsRowClause = [ftsFilterParts.length > 0 ? `AND ${ftsFilterParts.join(' AND ')}` : '', noiseClause].filter(Boolean).join(' ');
-
-    /** Display rows of the given ids (the full message text is read only here). */
-    const fetchRows = (ids: string[]): Map<string, ExchangeRow> => {
-      const byId = new Map<string, ExchangeRow>();
-      for (let at = 0; at < ids.length; at += 500) {
-        const chunk = ids.slice(at, at + 500);
-        const rows = db.prepare(
-          `SELECT ${cols}, 0 as distance FROM exchanges AS e WHERE e.id IN (${chunk.map(() => '?').join(',')})`
-        ).all(...chunk) as ExchangeRow[];
-        for (const row of rows) byId.set(row.id, row);
-      }
-      return byId;
-    };
+    // The same conditions as the keyword query writes them: an agent few rows carry is tested against the list
+    // of its rows (RARE_AGENT_ROWS). Unary plus: the condition must stay a test on each keyword match. Without
+    // it SQLite may turn the list into the outer loop and probe the keyword index once per listed row.
+    const ftsRowClause = agentRows !== null && agentRows <= RARE_AGENT_ROWS
+      ? rowClause.replace('e.coding_agent = ?', '+fts.rowid IN (SELECT a.rowid FROM exchanges AS a WHERE a.coding_agent = ?)')
+      : rowClause;
 
     if (agentRows === 0) {
       if (mode !== 'text') meta.vector = { k: 0, candidates: 0, matched: 0, truncated: false };
     } else if (mode === 'vector' || mode === 'both') {
       // Vector similarity search
       await initEmbeddings();
-      const queryEmbedding = await generateEmbedding(query, 'query');
+      const embedding = queryEmbedding = await generateEmbedding(query, 'query');
 
       // dtype/scale-aware: int8 tables need vec_int8()-wrapped quantized query
       // blobs, and their distances come back ×scale (normalized below).
@@ -399,11 +465,13 @@ export async function searchConversationsDetailed(
         // embedding_version condition: old-model vectors are incomparable with
         // the current-model query embedding — exclude rows the re-embed worker
         // has not upgraded yet (newest sessions are upgraded first).
-        const blob = embeddingToVecBlob(queryEmbedding, vecQuant);
+        const blob = embeddingToVecBlob(embedding, vecQuant);
         const want = Math.min(limit, VEC_KNN_K_MAX);
+        // Only `want` widens the search; the pool takes what the rounds needed for that bring in anyway.
+        const take = Math.min(semanticPool, VEC_KNN_K_MAX);
         let k = vector_first_k !== undefined
           ? knnK(Math.max(want, vector_first_k))
-          : rowClause ? knnK(Math.max(want * 8, 64)) : want;
+          : rowClause ? knnK(Math.max(want * 8, 64)) : take;
         type Candidate = { id: string; distance: number; archive_path: string; line_start: number; line_end: number; pass: number };
         for (;;) {
           const candidates = stmt.all(EMBEDDING_VERSION, ...timeParams, blob, k) as Candidate[];
@@ -411,8 +479,8 @@ export async function searchConversationsDetailed(
           const turns = foldTurns(passing);
           const exhausted = candidates.length < k;
           if (turns.length >= want || exhausted || k >= VEC_KNN_K_MAX) {
-            const winners = turns.slice(0, want);
-            const full = fetchRows(winners.map((w) => w.rep.id));
+            const winners = turns.slice(0, take);
+            const full = exchangeRows(db, winners.map((w) => w.rep.id));
             const rows: ExchangeRow[] = [];
             let foldedHere = 0;
             for (const w of winners) {
@@ -439,29 +507,26 @@ export async function searchConversationsDetailed(
         }
       };
 
-      let vecQuant = getVecQuant(db, 'vec_exchanges');
-      let vec: ReturnType<typeof vecQuery>;
-      try {
-        vec = vecQuery(vecQuant);
-      } catch (e) {
-        // The int8 migration may have swapped the table dtype between our
-        // dtype read and the query (read path is not serialized by the swap
-        // lock). Retry once with a fresh dtype; rethrow anything else.
-        const fresh = getVecQuant(db, 'vec_exchanges');
-        if (fresh.dtype === vecQuant.dtype && fresh.scale === vecQuant.scale) throw e;
-        vecQuant = fresh;
-        vec = vecQuery(vecQuant);
-      }
+      const vec = withVecQuant(db, vecQuery);
       vectorRows = vec.rows;
       folded += vec.folded;
       meta.vector = vec.stats;
     }
 
-    // In 'both' mode always run the text pass and merge: vector (semantic) and
-    // text (literal/keyword) are complementary, so skipping text when vector is
-    // full would drop exact matches that vector ranks lower. The text pass is now
-    // cheap (FTS5), so there is no reason to skip it.
-    if (mode === 'text' || mode === 'both') {
+    // `both`: the passage index proposes the turns whose words answer the query. The per-turn keyword index
+    // below is asked as well for what the passage index cannot find: turns it does not hold yet (indexed by an
+    // older version, waiting for the backfill), machine noise when it is asked for (never cut into passages),
+    // and a query without a single letter or digit.
+    if (mode === 'both' && queryWords.terms.length > 0 && agentRows !== 0) {
+      const found = keywordTurns(db, queryWords, Math.max(limit, KEYWORD_POOL), filter);
+      const rows = exchangeRows(db, found.ids);
+      textRows = found.ids.flatMap((id) => rows.get(id) ?? []);
+      meta.text = { path: 'fts', truncated: found.truncated && found.ids.length < limit };
+    }
+    const wholeTurns = mode === 'text'
+      || (mode === 'both' && (include_noise || queryWords.terms.length === 0 || agentRows === 0 || passagesPending(db)));
+    if (wholeTurns) {
+      const textLimit = mode === 'both' ? Math.max(limit, SEMANTIC_POOL) : limit;
       let textResults: ExchangeRow[] = [];
 
       // FTS5 (BM25-ranked) — replaces the O(rows) LIKE full scan. Build a safe
@@ -648,7 +713,7 @@ export async function searchConversationsDetailed(
                 const passing = candidates.filter((c) => c.pass).slice(0, lim);
                 if (passing.length >= lim || inner >= n || inner >= TEXT_LOOKAHEAD_MAX) {
                   if (passing.length < lim && inner < n) textTruncated = true;
-                  const full = fetchRows(passing.map((c) => c.id));
+                  const full = exchangeRows(db, passing.map((c) => c.id));
                   const rows: ExchangeRow[] = [];
                   for (const c of passing) {
                     const row = full.get(c.id);
@@ -720,13 +785,13 @@ export async function searchConversationsDetailed(
             if (agentRows === 0) {
               textResults = []; // no exchange carries the agent — nothing to look up
             } else if (require_all_tokens) {
-              textResults = ftsRows(ftsExpr, limit);
+              textResults = ftsRows(ftsExpr, textLimit);
             } else if (ftsTokens.length <= MAX_FTS_TOKENS) {
               // Short query: AND first (precision — identical to original
               // behavior), ladder fallback only when AND matches nothing.
-              textResults = ftsRows(ftsExpr, limit);
+              textResults = ftsRows(ftsExpr, textLimit);
               if (textResults.length === 0 && ftsTokens.length > 1) {
-                textResults = orFallbackRows(limit);
+                textResults = orFallbackRows(textLimit);
               }
             } else {
               // Long query: AND pass first (full limit — exact matches are
@@ -735,12 +800,12 @@ export async function searchConversationsDetailed(
               // FIRST: an exact all-token match can never be hidden by
               // partial-token hits. The ladder rescues the ~84% of long
               // queries the full AND cannot match.
-              textResults = ftsRows(ftsExpr, limit);
-              if (textResults.length < limit) {
-                const orResults = orFallbackRows(limit);
+              textResults = ftsRows(ftsExpr, textLimit);
+              if (textResults.length < textLimit) {
+                const orResults = orFallbackRows(textLimit);
                 const seenText = new Set(textResults.map((r) => r.id));
                 for (const r of orResults) {
-                  if (!seenText.has(r.id) && textResults.length < limit) {
+                  if (!seenText.has(r.id) && textResults.length < textLimit) {
                     textResults.push(r);
                   }
                 }
@@ -769,7 +834,7 @@ export async function searchConversationsDetailed(
           ORDER BY e.timestamp DESC
           LIMIT ?
         `);
-        textResults = textStmt.all(likePattern, likePattern, ...timeParams, limit) as ExchangeRow[];
+        textResults = textStmt.all(likePattern, likePattern, ...timeParams, textLimit) as ExchangeRow[];
       }
 
       meta.text = usedFts
@@ -778,78 +843,119 @@ export async function searchConversationsDetailed(
 
       // One row per turn here too (the longest snapshot among the hits).
       const textTurns = foldTurns(textResults);
-      textRows = textTurns.map((turn) => turn.rep);
+      const known = new Set(textRows.map((row) => row.id));
+      textRows = [...textRows, ...textTurns.map((turn) => turn.rep).filter((row) => !known.has(row.id))];
       folded += textResults.length - textTurns.length;
     }
   }
   // NOTE: no db.close() — the cached connection is reused across calls (see
   // getSearchDb). CLI processes release it at exit; the MCP server keeps it.
 
-  // Merge the two passes by reciprocal rank fusion and cut to `limit`. They used
-  // to be concatenated (vector rows, then every keyword row not already there):
-  // `limit` 10 returned up to 20 rows, and a row both passes agreed on was not
-  // ranked any higher for it. A keyword hit has no distance — it carries no
-  // similarity (it was printed as "100% match" when it borrowed distance 0).
-  // The key is the turn, not the row id: the two passes can reach one turn through different snapshots.
-  type Merged = { row: ExchangeRow; matchedBy: 'vector' | 'text' | 'both'; distance?: number; score: number };
-  const merged = new Map<string, Merged>();
-  vectorRows.forEach((row, rank) => {
-    merged.set(turnKey(row), { row, matchedBy: 'vector', distance: row.distance, score: 1 / (RRF_K + rank + 1) });
+  // One entry per turn: the two passes can reach a turn through different snapshots, so the key is the turn,
+  // not the row id. The rank a pass gave it says which pass found it (below).
+  type Candidate = { row: ExchangeRow; distance?: number; vectorRank: number; textRank: number };
+  const candidates = new Map<string, Candidate>();
+  vectorRows.forEach((row, vectorRank) => {
+    candidates.set(turnKey(row), { row, distance: row.distance, vectorRank, textRank: Infinity });
   });
-  textRows.forEach((row, rank) => {
-    const score = 1 / (RRF_K + rank + 1);
-    const hit = merged.get(turnKey(row));
-    if (hit) {
-      hit.matchedBy = 'both';
-      hit.score += score;
-      if (row.id !== hit.row.id) {
-        folded++;
-        if (row.line_end > hit.row.line_end) hit.row = row;
-      }
-    } else {
-      merged.set(turnKey(row), { row, matchedBy: 'text', score });
+  textRows.forEach((row, textRank) => {
+    const known = candidates.get(turnKey(row));
+    if (!known) {
+      candidates.set(turnKey(row), { row, vectorRank: Infinity, textRank });
+      return;
+    }
+    known.textRank = Math.min(known.textRank, textRank);
+    if (row.id !== known.row.id) {
+      folded++;
+      if (row.line_end > known.row.line_end) known.row = row;
     }
   });
-  meta.folded = folded;
-  // Stable sort: at equal score the vector row (inserted first) stays ahead.
-  const ranked = [...merged.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 
-  const results = ranked.map(({ row, matchedBy, distance }) => {
-    const exchange: ConversationExchange = {
-      id: row.id,
-      project: row.project,
-      timestamp: row.timestamp,
-      userMessage: row.user_message,
-      assistantMessage: row.assistant_message,
-      archivePath: row.archive_path,
-      lineStart: row.line_start,
-      lineEnd: row.line_end,
-      codingAgent: row.coding_agent || 'claude-code',
-    };
+  // What only the keyword pass proposed has a vector too: its similarity takes part in the ranking (it is not
+  // shown - the semantic pass did not find the turn).
+  const unmeasured = mode === 'both' && queryEmbedding
+    ? [...candidates.values()].filter((c) => c.distance === undefined && c.row.embedding_version === EMBEDDING_VERSION)
+    : [];
+  const similarities = unmeasured.length > 0 ? similaritiesTo(db, queryEmbedding!, unmeasured.map((c) => c.row.id)) : new Map<string, number>();
+  const matched = [...candidates.values()].map(({ row, distance, vectorRank, textRank }) => {
+    const exchange = exchangeOf(row);
+    const similarity = distance === undefined ? similarities.get(row.id) : l2DistanceToSimilarity(distance);
+    const match = bare && mode !== 'both' ? { score: 0, passages: [] } : matchTurn(queryWords, exchange, similarity);
+    return { exchange, similarity, vectorRank, textRank, ...match };
+  });
+  // `vector` and `text` keep the order of their one pass; `both` is ordered by the score.
+  if (mode === 'both') {
+    matched.sort((a, b) => b.score - a.score || (a.exchange.timestamp < b.exchange.timestamp ? 1 : -1));
+  }
+  const distinct = mode === 'both' ? withoutCopies(matched) : matched;
+  meta.folded = folded + matched.length - distinct.length;
+  const ranked = distinct.slice(0, limit);
+  const views = bare && mode !== 'both' ? [] : viewsOf(db, ranked, limit);
 
+  const results = ranked.map(({ exchange, vectorRank, textRank, similarity }, i) => {
     // An unsupported archive path has no summary. Never read it as one.
     let summary: string | undefined;
-    try { summary = readArchiveFile(summaryPathFor(row.archive_path)).trim(); } catch { /* absent or unsupported */ }
+    try { summary = readArchiveFile(summaryPathFor(exchange.archivePath)).trim(); } catch { /* absent or unsupported */ }
     // A failed summary call that was written out as the summary is not shown as one.
     if (summary !== undefined && isErrorSummary(summary)) summary = undefined;
 
-    // Create snippet (first 200 chars, collapse newlines)
-    const snippetText = exchange.userMessage.substring(0, 200).replace(/\s+/g, ' ').trim();
-    const snippet = snippetText + (exchange.userMessage.length > 200 ? '...' : '');
-
+    const matchedBy = foundBy(vectorRank, textRank, limit);
     const hit: SearchHit = {
       exchange,
       // Cosine similarity of the (unit) embeddings — the same conversion every
       // other relevance figure uses. Absent for a keyword-only hit.
-      similarity: distance === undefined ? undefined : l2DistanceToSimilarity(distance),
+      similarity: matchedBy === 'text' ? undefined : similarity,
       matchedBy,
-      snippet,
+      snippet: snippetOf(exchange),
       summary,
+      ...views[i],
     };
     return hit;
   });
 
   return { results, meta };
+}
+
+/** One turn per text, the first of each: a prompt sent again and answered with the same words is one result. */
+function withoutCopies<T extends { exchange: ConversationExchange }>(turns: readonly T[]): T[] {
+  const first = new Map<string, T>();
+  for (const turn of turns) {
+    const text = `${turn.exchange.userMessage}\u0000${turn.exchange.assistantMessage}`;
+    if (!first.has(text)) first.set(text, turn);
+  }
+  return [...first.values()];
+}
+
+/** The first 200 characters of the user's message, line breaks collapsed. */
+function snippetOf({ userMessage }: ConversationExchange): string {
+  return userMessage.substring(0, 200).replace(/\s+/g, ' ').trim() + (userMessage.length > 200 ? '...' : '');
+}
+
+/** What each result shows of its turn: its share of the passages the whole answer shows, and the line to read first. */
+function viewsOf(
+  db: DatabaseType.Database,
+  turns: ReadonlyArray<{ exchange: ConversationExchange; score: number; passages: readonly PassageMatch[] }>,
+  limit: number,
+): Array<{ passages: MatchedPassage[]; readLine: number | null }> {
+  const found = turns.map(({ exchange, passages }) => {
+    const opening = passages.length > 0 ? undefined : openingPassage(exchange);
+    return opening ? [opening] : passages;
+  });
+  const shown = choosePassages(
+    turns.map(({ score }, i) => ({ score, passages: found[i] })),
+    Math.max(PASSAGE_BUDGET, limit * PASSAGE_BUDGET_PER_RESULT),
+  );
+  return turns.map(({ exchange }, i) => {
+    const places = passagePlaces(db, exchange.id);
+    return {
+      passages: shown[i].map(({ role, start, end }) => ({
+        role, start, end,
+        line: places.find((p) => p.role === role && p.start === start)?.line ?? null,
+        text: (role === 'user' ? exchange.userMessage : exchange.assistantMessage).slice(start, end),
+      })),
+      readLine: lineToRead(places, found[i]),
+    };
+  });
 }
 
 /** Lines a caller should show with the results: what the search could not look at. */
@@ -863,8 +969,8 @@ export function searchNotes(meta: SearchMeta | undefined): string[] {
   }
   if (meta?.text?.truncated) {
     notes.push(
-      `Keyword results are incomplete: the first ${TEXT_LOOKAHEAD_MAX} keyword matches were mostly machine-generated turns ` +
-      `and were skipped; older matches were not examined — add a date filter or more specific words.`
+      `Keyword results are incomplete: only the first ${TEXT_LOOKAHEAD_MAX} keyword matches could be examined, and most of them ` +
+      `are machine-generated turns or parts of the same few turns — use more specific words or a narrower date range.`
     );
   }
   if (meta?.text?.path === 'like-scan') {
@@ -878,7 +984,8 @@ export const SEARCH_JSON_MESSAGE_CHARS = 500;
 
 const JSON_READ_HINT =
   `Messages are clipped to ${SEARCH_JSON_MESSAGE_CHARS} characters. Read a full exchange with the read tool: ` +
-  'path = exchange.archivePath, startLine = exchange.lineStart, endLine = exchange.lineEnd.';
+  'path = exchange.archivePath, startLine = exchange.lineStart, endLine = exchange.lineEnd '
+  + '(startLine = endLine = readLine for the message that matched best).';
 
 function clipMessage(text: string): string {
   if (text.length <= SEARCH_JSON_MESSAGE_CHARS) return text;
@@ -913,12 +1020,7 @@ function exchangeForJson(exchange: ConversationExchange): { exchange: Record<str
  */
 export function searchResultsToJson(results: SearchHit[], meta: SearchMeta | undefined, mode: string): string {
   return JSON.stringify({
-    results: results.map((r) => ({
-      ...exchangeForJson(r.exchange),
-      similarity: r.similarity,
-      matchedBy: r.matchedBy,
-      snippet: r.snippet,
-    })),
+    results: results.map(hitForJson),
     count: results.length,
     mode,
     notes: searchNotes(meta),
@@ -926,8 +1028,22 @@ export function searchResultsToJson(results: SearchHit[], meta: SearchMeta | und
   });
 }
 
-/** The json answer of a multi-concept search, clipped the same way. */
-export function multiConceptResultsToJson(results: MultiConceptResult[], concepts: string[]): string {
+/** What a result shows of its turn: each passage with the line of the transcript it is on, and the line to read first. */
+const viewForJson = ({ passages, readLine }: Pick<SearchResult, 'passages' | 'readLine'>): Record<string, unknown> => ({
+  passages: passages?.map(({ role, line, text }) => ({ role, line, text })),
+  readLine: readLine ?? undefined,
+});
+
+const hitForJson = (hit: SearchHit): Record<string, unknown> => ({
+  ...exchangeForJson(hit.exchange),
+  similarity: hit.similarity,
+  matchedBy: hit.matchedBy,
+  snippet: hit.snippet,
+  ...viewForJson(hit),
+});
+
+/** The json answer of a multi-concept search, clipped the same way. `closest`: closestToConcepts(). */
+export function multiConceptResultsToJson(results: MultiConceptResult[], concepts: string[], closest: SearchHit[] = []): string {
   return JSON.stringify({
     results: results.map((r) => ({
       ...exchangeForJson(r.exchange),
@@ -935,68 +1051,45 @@ export function multiConceptResultsToJson(results: MultiConceptResult[], concept
       matchedBy: r.matchedBy,
       conceptSimilarities: r.conceptSimilarities,
       averageSimilarity: r.averageSimilarity,
+      ...viewForJson(r),
     })),
     count: results.length,
     concepts,
+    ...(closest.length > 0 ? { closest: closest.map(hitForJson) } : {}),
     hint: JSON_READ_HINT,
   });
 }
 
-// Helper function to count lines in a file efficiently
-// The "(N lines)" hint used to SCAN the whole archive file per result —
-// measured 199ms/10 results on plain files and ~1.6s when the archives are
-// zst-compressed (each count = a full decompression). The indexer already
-// recorded every exchange's line range, so ask the DB instead:
-// MAX(line_end) over the file's exchanges (idx_archive_path — instant).
-// The full scan survives only as a fallback for files the DB doesn't know,
-// memoized by (path, mtime, size) with in-flight dedup so duplicate result
-// rows can't trigger concurrent decompressions of the same file.
-const lineCountCache = new Map<string, Promise<number>>();
-const LINE_COUNT_CACHE_MAX = 2000;
+/** Characters of the user's message a result shows: enough to tell what the turn was about. */
+const ASKED_CHARS = 80; // configurable-ok
 
-async function countLines(filePath: string): Promise<number> {
-  // DB-first: instant, no file I/O, no decompression.
-  try {
-    const row = getSearchDb().prepare(
-      'SELECT MAX(line_end) AS n FROM exchanges WHERE archive_path = ?'
-    ).get(filePath) as { n: number | null } | undefined;
-    if (row?.n) return row.n;
-  } catch { /* DB unavailable — fall through to the scan */ }
-
-  let key = filePath;
-  try {
-    const st = statArchiveFile(filePath);
-    if (st) key = `${filePath}:${st.mtimeMs}:${st.size}`;
-  } catch { /* stat failed — fall through to an uncached scan attempt */ }
-  const hit = lineCountCache.get(key);
-  if (hit !== undefined) return hit;
-  const scan = (async () => {
-    try {
-      const fileStream = createArchiveReadStream(filePath);
-      const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-      });
-      let count = 0;
-      for await (const line of rl) {
-        if (line.trim()) count++;
-      }
-      return count;
-    } catch {
-      lineCountCache.delete(key); // not cached — may become readable later
-      return 0;
+/** The passages on one line each, the ones that follow each other in one message joined: `L131: text`. */
+function passageTexts(exchange: ConversationExchange, passages: readonly MatchedPassage[]): string[] {
+  const out: string[] = [];
+  passages.forEach((p, i) => {
+    const text = p.text.replace(/\s+/g, ' ').trim();
+    const before = passages[i - 1];
+    const message = p.role === 'user' ? exchange.userMessage : exchange.assistantMessage;
+    if (before?.role === p.role && before.line === p.line && message.slice(before.end, p.start).trim() === '') {
+      out[out.length - 1] += ` ${text}`;
+    } else {
+      out.push(`${p.line === null ? p.role : `L${p.line}`}: ${text}`);
     }
-  })();
-  if (lineCountCache.size >= LINE_COUNT_CACHE_MAX) lineCountCache.clear();
-  lineCountCache.set(key, scan);
-  return scan;
+  });
+  return out;
 }
 
-// Helper function to get file size in KB (resolves compressed variants)
-function getFileSizeInKB(filePath: string): number {
-  const stats = statArchiveFile(filePath);
-  if (!stats) return 0;
-  return Math.round(stats.size / 1024 * 10) / 10; // Round to 1 decimal place
+/** What a result shows of its turn - the question, the passages that matched - and where to read on. */
+function formatMatch(result: Pick<SearchResult, 'exchange' | 'snippet' | 'passages' | 'readLine'>): string {
+  const { exchange, passages = [], readLine } = result;
+  const opensWithQuestion = passages[0]?.role === 'user' && passages[0].start === 0;
+  let output = opensWithQuestion ? '' : `   "${clipLine(exchange.userMessage, ASKED_CHARS)}"\n`;
+  for (const line of passageTexts(exchange, passages)) output += `   ${line}\n`;
+  const { lineStart, lineEnd, archivePath } = exchange;
+  output += readLine === null || readLine === undefined
+    ? `   Lines ${lineStart}-${lineEnd} in ${archivePath}\n\n`
+    : `   Lines ${readLine}-${readLine} in ${archivePath} (whole turn: ${lineStart}-${lineEnd})\n\n`;
+  return output;
 }
 
 export async function formatResults(results: SearchHit[], meta?: SearchMeta): Promise<string> {
@@ -1005,76 +1098,44 @@ export async function formatResults(results: SearchHit[], meta?: SearchMeta): Pr
     return notes ? `No results found.\n\n${notes}` : 'No results found.';
   }
 
-  let output = `Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
-
-  // Pre-compute per-result file metadata in PARALLEL — the line counts are
-  // independent file scans (memoized above), so first-call latency is the
-  // slowest single file instead of the sum of all of them.
-  const lineCounts = await Promise.all(results.map((r) => countLines(r.exchange.archivePath)));
-
-  for (let index = 0; index < results.length; index++) {
-    const result = results[index];
-    const date = new Date(result.exchange.timestamp).toISOString().split('T')[0];
-    const simPct = result.similarity !== undefined ? Math.round(result.similarity * 100) : null;
-
-    // Header with match percentage and coding agent
-    const agent = result.exchange.codingAgent || 'claude-code';
-    const agentTag = agent !== 'claude-code' ? ` @${agent}` : '';
-    output += `${index + 1}. [${result.exchange.project}, ${date}${agentTag}]`;
-    // A percentage only where a vector distance exists; a keyword hit says what it is.
-    if (simPct !== null) {
-      output += ` - ${simPct}% match${result.matchedBy === 'both' ? ' (semantic + keyword)' : ''}`;
-    } else if (result.matchedBy === 'text') {
-      output += ' - keyword match';
-    }
-    output += '\n';
-
-    // Show summary only if it's concise (< 300 chars)
-    if (result.summary && result.summary.length < 300) {
-      output += `   ${result.summary}\n`;
-    }
-
-    // Show snippet
-    output += `   "${result.snippet}"\n`;
-
-    // Show tool usage if available
-    if (result.exchange.toolCalls && result.exchange.toolCalls.length > 0) {
-      const toolCounts = new Map<string, number>();
-      result.exchange.toolCalls.forEach(tc => {
-        toolCounts.set(tc.toolName, (toolCounts.get(tc.toolName) || 0) + 1);
-      });
-      const toolSummary = Array.from(toolCounts.entries())
-        .map(([name, count]) => `${name}(${count})`)
-        .join(', ');
-      output += `   Tools: ${toolSummary}\n`;
-    }
-
-    // Get file metadata (line count pre-computed in parallel above)
-    const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-    const totalLines = lineCounts[index];
-    const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
-
-    // File information with metadata (clean format for smart tool selection)
-    output += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)\n\n`;
-  }
-
-  return output + notes;
+  const found = `Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
+  return found + results.map((result, i) => formatHit(result, i + 1)).join('') + notes;
 }
 
+/** `[project, date]`, with the agent when it is not Claude Code. */
+function origin({ project, timestamp, codingAgent }: ConversationExchange): string {
+  const agent = codingAgent && codingAgent !== 'claude-code' ? ` @${codingAgent}` : '';
+  return `[${project}, ${new Date(timestamp).toISOString().split('T')[0]}${agent}]`;
+}
+
+/** One result of a single-query search. */
+function formatHit(result: SearchHit, number: number): string {
+  // A percentage only where a vector distance exists; a keyword hit says what it is.
+  const match = result.similarity !== undefined
+    ? ` - ${Math.round(result.similarity * 100)}% match${result.matchedBy === 'both' ? ' (semantic + keyword)' : ''}`
+    : result.matchedBy === 'text' ? ' - keyword match' : '';
+  // Show summary only if it's concise (< 300 chars)
+  const summary = result.summary && result.summary.length < 300 ? `   ${result.summary}\n` : '';
+  return `${number}. ${origin(result.exchange)}${match}\n${summary}${formatMatch(result)}`;
+}
+
+/** Turns the passage index proposes for the words of all concepts together (keywordConceptMatches). */
+const CONCEPT_POOL = 200; // configurable-ok
+
 /**
- * Keyword side of the multi-concept search: exchanges that contain every word of every concept, one per
- * conversation — up to 5×limit of them, in the keyword pass's own order (BM25; by recency over its ranking
- * budget). Each carries its real similarity to every concept, computed from its stored vector (NaN when the
- * exchange has no vector row — unknown, not zero): the similarity is shown with the result, it does not
- * rank it.
+ * Keyword side of the multi-concept search, one result per conversation:
+ *  - exchanges that contain every word of every concept (up to 5×limit of the keyword pass), then
+ *  - conversations that have every word, spread over their exchanges or in their project's name
+ *    (["privacy policy", "memory-bank-cloud"] is a policy discussed in that project, and used to find nothing).
+ * Both are ordered by how well the words match (passage-search.ts), not by similarity.
+ * Each carries its real similarity to every concept, computed from its stored vector (NaN when the exchange has
+ * no vector row — unknown, not zero): the similarity is shown with the result, it does not rank it.
  * They used to be re-sorted by that similarity. A short concept and a long turn score in a narrow band
- * whatever the turn is about, so the sort moved the turn the keyword pass ranked first out of the answer
- * (live index, 70 two-word queries made from known facts, limit 10: the fact's source conversation was in
- * the answer for 10 with the sort and for 14 with the keyword order; 16 before the two lists were fused —
- * the remaining 2 are the places the fused ranking gives to semantic matches).
+ * whatever the turn is about, so the sort moved the turn the keyword pass ranked first out of the answer.
  */
 async function keywordConceptMatches(
   concepts: string[],
+  words: SearchQuery,
   options: Omit<SearchOptions, 'mode'>,
   limit: number,
 ): Promise<MultiConceptResult[]> {
@@ -1083,42 +1144,62 @@ async function keywordConceptMatches(
     mode: 'text',
     limit: limit * 5,
     require_all_tokens: true,
+    bare: true,
   });
+  const inOne = meta.text?.path === 'fts' ? results.map((hit) => hit.exchange) : [];
   if (meta.text?.path !== 'fts') {
-    // Without the keyword index the pass is a LIKE scan for the joined text — not "every word". This side
-    // contributes nothing then, and says so; the semantic side still answers.
+    // Without the keyword index the pass is a LIKE scan for the joined text — not "every word". It
+    // contributes nothing then, and says so; the other lists still answer.
     console.error(`memory-bank search: multi-concept keyword matching skipped (${meta.text?.reason ?? 'keyword index unavailable'})`);
-    return [];
   }
-
-  const perConversation = new Map<string, SearchHit>();
-  for (const hit of results) {
-    if (!perConversation.has(hit.exchange.archivePath)) perConversation.set(hit.exchange.archivePath, hit);
-  }
-  const hits = [...perConversation.values()];
-  if (hits.length === 0) return [];
-
-  await initEmbeddings();
-  const embeddings: number[][] = [];
-  for (const concept of concepts) embeddings.push(await generateEmbedding(concept, 'query'));
 
   const db = getSearchDb();
-  const quant = getVecQuant(db, 'vec_exchanges');
-  const distance = db.prepare(`SELECT vec_distance_l2(embedding, ${vecParamSql(quant)}) AS d FROM vec_exchanges WHERE id = ?`);
-  const blobs = embeddings.map((embedding) => embeddingToVecBlob(embedding, quant));
+  type Ranked = { exchange: ConversationExchange; score: number };
+  const best = new Map<string, Ranked>();
+  const offer = (exchange: ConversationExchange): void => {
+    const score = matchTurn(words, exchange).words;
+    if (score > (best.get(exchange.archivePath)?.score ?? -1)) best.set(exchange.archivePath, { exchange, score });
+  };
+  inOne.forEach(offer);
+  const byScore = (list: Ranked[]): ConversationExchange[] => list.sort((a, b) => b.score - a.score).map((r) => r.exchange);
+  const inExchange = byScore([...best.values()]);
 
-  // `hits` is in the keyword pass's order, and that order is kept.
-  return hits.map((hit) => {
-    const conceptSimilarities = blobs.map((blob) => {
-      const row = distance.get(blob, hit.exchange.id) as { d: number } | undefined;
-      return row ? l2DistanceToSimilarity(normalizeVecDistance(row.d, quant)) : Number.NaN;
-    });
+  const known = new Set(best.keys());
+  best.clear();
+  const others = new Map<string, { exchanges: ConversationExchange[]; held: Set<string> }>();
+  const proposed = keywordTurns(db, words, CONCEPT_POOL, rowFilterOf(options)).ids;
+  for (const row of exchangeRows(db, proposed).values()) {
+    if (known.has(row.archive_path)) continue;
+    const conversation = others.get(row.archive_path) ?? { exchanges: [], held: new Set<string>() };
+    others.set(row.archive_path, conversation);
+    const exchange = exchangeOf(row);
+    conversation.exchanges.push(exchange);
+    for (const word of wordsHeld(words, exchange)) conversation.held.add(word);
+  }
+  // Only what has every word is judged: that is a few of the conversations, and judging is most of the work.
+  for (const { exchanges, held } of others.values()) {
+    if (held.size === words.words.length) exchanges.forEach(offer);
+  }
+  const inConversation = byScore([...best.values()]);
+
+  const hits = [
+    ...inExchange.map((exchange) => ({ exchange, matchedBy: 'keyword' as const })),
+    ...inConversation.map((exchange) => ({ exchange, matchedBy: 'conversation' as const })),
+  ];
+  if (hits.length === 0) return [];
+  await initEmbeddings();
+  const similarities: Array<Map<string, number>> = [];
+  for (const concept of concepts) {
+    similarities.push(similaritiesTo(db, await generateEmbedding(concept, 'query'), hits.map((hit) => hit.exchange.id)));
+  }
+  return hits.map(({ exchange, matchedBy }) => {
+    const conceptSimilarities = similarities.map((of) => of.get(exchange.id) ?? Number.NaN);
     return {
-      exchange: hit.exchange,
-      snippet: hit.snippet,
+      exchange,
+      snippet: snippetOf(exchange),
       conceptSimilarities,
       averageSimilarity: conceptSimilarities.reduce((sum, sim) => sum + sim, 0) / conceptSimilarities.length,
-      matchedBy: 'keyword' as const,
+      matchedBy,
     };
   });
 }
@@ -1176,7 +1257,7 @@ export async function searchMultipleConcepts(
   let firstK: number | undefined;
   for (const concept of concepts) {
     const { results, meta } = await searchConversationsDetailed(concept, {
-      ...options, limit: limit * 5, mode: 'vector', vector_first_k: firstK,
+      ...options, limit: limit * 5, mode: 'vector', vector_first_k: firstK, bare: true,
     });
     conceptResults.push(results);
     if (meta.vector && meta.vector.k > (firstK ?? 0)) firstK = meta.vector.k;
@@ -1227,8 +1308,36 @@ export async function searchMultipleConcepts(
   multiConceptResults.sort((a, b) => b.averageSimilarity - a.averageSimilarity);
 
   // Both sides in one ranking, cut to the limit.
-  const keywordResults = await keywordConceptMatches(concepts, options, limit);
-  return fuseConceptMatches(keywordResults, multiConceptResults, limit);
+  const db = getSearchDb();
+  const words = analyzeQuery(db, concepts.join(' '));
+  const found = fuseConceptMatches(await keywordConceptMatches(concepts, words, options, limit), multiConceptResults, limit);
+  const views = viewsOf(db, found.map(({ exchange }) => ({ exchange, ...matchTurn(words, exchange) })), limit);
+  return found.map((result, i) => ({ ...result, ...views[i] }));
+}
+
+/**
+ * The best other conversations for the words of all concepts taken together, to fill `limit` when fewer
+ * conversations than that match every concept - what the caller would search for next. They are no matches:
+ * formatMultiConceptResults lists them apart from `found`.
+ */
+export async function closestToConcepts(
+  concepts: string[],
+  options: Omit<SearchOptions, 'mode'>,
+  found: MultiConceptResult[],
+): Promise<SearchHit[]> {
+  const { limit = 10 } = options;
+  const missing = limit - found.length;
+  if (missing <= 0 || concepts.length === 0) return [];
+  const { results } = await searchConversationsDetailed(concepts.join(' '), { ...options, limit: limit + found.length });
+  const listed = new Set(found.map((result) => result.exchange.archivePath));
+  const closest: SearchHit[] = [];
+  for (const hit of results) {
+    if (closest.length === missing) break;
+    if (listed.has(hit.exchange.archivePath)) continue;
+    listed.add(hit.exchange.archivePath);
+    closest.push(hit);
+  }
+  return closest;
 }
 
 // === Knowledge Graph Enhanced Search ===
@@ -1269,7 +1378,9 @@ export async function getKnowledgeContext(
   const db = getSearchDb();
 
   const queryEmbedding = await generateEmbedding(query, 'query');
-  const factResults = searchSimilarFacts(db, queryEmbedding, project ?? null, limit, 0.6);
+  const { results: factResults } = searchFactsForQuery(db, query, queryEmbedding, {
+    project: project ?? null, limit, threshold: 0.6, maxCandidates: 50, foldSameText: true,
+  });
 
   if (factResults.length === 0) {
     return { facts: [] };
@@ -1334,59 +1445,30 @@ export function formatKnowledgeContext(context: KnowledgeContext): string {
   return output;
 }
 
-export async function formatMultiConceptResults(
-  results: MultiConceptResult[],
-  concepts: string[]
-): Promise<string> {
-  if (results.length === 0) {
-    return `No conversations found matching all concepts: ${concepts.join(', ')}`;
-  }
-
-  let output = `Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`;
-
-  // Process results sequentially to get file metadata
-  for (let index = 0; index < results.length; index++) {
-    const result = results[index];
-    const date = new Date(result.exchange.timestamp).toISOString().split('T')[0];
-    // A keyword match whose exchange has no vector row has no similarity (NaN): shown as n/a, never as 0%.
-    const pct = (value: number) => (Number.isFinite(value) ? `${Math.round(value * 100)}%` : 'n/a');
-    const avgPct = pct(result.averageSimilarity);
-
-    // Header: how it matched, with the average semantic similarity
-    output += result.matchedBy === 'keyword'
-      ? `${index + 1}. [${result.exchange.project}, ${date}] - every word in one exchange (${avgPct} avg semantic)\n`
-      : `${index + 1}. [${result.exchange.project}, ${date}] - ${avgPct} avg match\n`;
-
-    // Show individual concept scores
-    const scores = result.conceptSimilarities
-      .map((sim, i) => `${concepts[i]}: ${pct(sim)}`)
-      .join(', ');
-    output += `   Concepts: ${scores}\n`;
-
-    // Show snippet
-    output += `   "${result.snippet}"\n`;
-
-    // Show tool usage if available
-    if (result.exchange.toolCalls && result.exchange.toolCalls.length > 0) {
-      const toolCounts = new Map<string, number>();
-      result.exchange.toolCalls.forEach(tc => {
-        toolCounts.set(tc.toolName, (toolCounts.get(tc.toolName) || 0) + 1);
-      });
-      const toolSummary = Array.from(toolCounts.entries())
-        .map(([name, count]) => `${name}(${count})`)
-        .join(', ');
-      output += `   Tools: ${toolSummary}\n`;
-    }
-
-    // Get file metadata
-    const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-    const totalLines = await countLines(result.exchange.archivePath);
-    const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
-
-    // File information with metadata (clean format for smart tool selection)
-    output += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)\n\n`;
-  }
-
-  return output;
+/** How a conversation matched every concept (MultiConceptResult.matchedBy), with its average similarity to them. */
+function conceptMatch(matchedBy: MultiConceptResult['matchedBy'], average: string): string {
+  if (matchedBy === 'keyword') return `every word in one exchange (${average} avg semantic)`;
+  if (matchedBy === 'conversation') return `every word in the conversation (${average} avg semantic)`;
+  return `${average} avg match`;
 }
 
+/** The markdown answer of a multi-concept search. `closest`: closestToConcepts(), listed apart. */
+export async function formatMultiConceptResults(
+  results: MultiConceptResult[],
+  concepts: string[],
+  closest: SearchHit[] = [],
+): Promise<string> {
+  // A keyword match whose exchange has no vector row has no similarity (NaN): shown as n/a, never as 0%.
+  const pct = (value: number) => (Number.isFinite(value) ? `${Math.round(value * 100)}%` : 'n/a');
+  const matching = results.length === 0
+    ? `No conversations found matching all concepts: ${concepts.join(', ')}`
+    : `Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`
+      + results.map((result, i) => {
+        const scores = result.conceptSimilarities.map((sim, c) => `${concepts[c]}: ${pct(sim)}`).join(', ');
+        return `${i + 1}. ${origin(result.exchange)} - ${conceptMatch(result.matchedBy, pct(result.averageSimilarity))}\n`
+          + `   Concepts: ${scores}\n${formatMatch(result)}`;
+      }).join('');
+  if (closest.length === 0) return matching;
+  return `${matching}${results.length === 0 ? '\n\n' : ''}Closest other conversations (not every concept is in them):\n\n`
+    + closest.map((hit, i) => formatHit(hit, results.length + i + 1)).join('');
+}

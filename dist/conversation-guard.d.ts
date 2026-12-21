@@ -1,3 +1,4 @@
+import type { LinePosition } from './archive-lines.js';
 import { ConversationExchange } from './types.js';
 /**
  * Text that opts a conversation out of the index: a session whose USER message
@@ -6,10 +7,18 @@ import { ConversationExchange } from './types.js';
  */
 export declare const EXCLUSION_MARKERS: readonly string[];
 export declare function hasExclusionMarker(text: string): boolean;
+/**
+ * Whether a conversation file has to be parsed to know that no user message carries an exclusion marker. False
+ * is certain (the words are nowhere in the file) and costs a look at the bytes; true still has to be judged by
+ * parseGuarded(): the words may be in a tool's output. Rejects when the file cannot be read to its end.
+ */
+export declare function mayCarryExclusionMarker(filePath: string): Promise<boolean>;
 export interface GuardedConversation {
     exchanges: ConversationExchange[];
     /** A user message carries an exclusion marker — do not index, do not summarize. */
     excluded: boolean;
+    /** Where the last turn begins, answered or not (absent: no turn at all). */
+    lastTurn?: LinePosition;
 }
 /**
  * Parse a conversation and judge the exclusion markers in the same pass.
@@ -24,5 +33,8 @@ export interface GuardedConversation {
  * A file that cannot be read to the end REJECTS: "could not judge" is never
  * "not excluded". Callers must leave such a file unindexed for this run and
  * report the error.
+ *
+ * `from`: begin at that line - only when what is before it was parsed and
+ * judged already (archive-progress.ts).
  */
-export declare function parseGuarded(filePath: string, project: string, archivePath: string): Promise<GuardedConversation>;
+export declare function parseGuarded(filePath: string, project: string, archivePath: string, from?: LinePosition): Promise<GuardedConversation>;

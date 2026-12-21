@@ -236,6 +236,11 @@ export interface FilteredFactSearch extends FactSearchOptions {
      */
     scope?: 'in-scope' | 'other-projects';
     limit?: number;
+    /**
+     * Return up to this many hits when the rows read to fill `limit` hold them. The search is not widened for
+     * them. For a caller that orders the hits itself (fact-ranking.ts).
+     */
+    pool?: number;
     threshold?: number;
     /** A further condition on the fact (category, agent, tags …). */
     filter?: (fact: Fact) => boolean;

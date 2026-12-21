@@ -4,6 +4,8 @@ import { getExcludedProjects, isExcludedProject, detectCodingAgent } from './pat
 import { archiveFileExists, prepareArchiveIndex, finishArchiveIndex, summaryPathFor, writeSummary, loadComparisons, saveComparisons, type ArchiveIndexWork } from './archive-io.js';
 import { createHash } from 'node:crypto';
 import { isSessionExcluded, parseForIndex, SESSION_ID } from './session-exclusion.js';
+import { recordProgress } from './archive-progress.js';
+import { cloneFile } from './file-clone.js';
 
 export interface SyncResult {
   copied: number;
@@ -84,7 +86,7 @@ export async function syncConversations(
       const destFile = path.join(destDir, project, file);
 
       try {
-        const work = prepareArchiveIndex(srcFile, destFile, comparisons);
+        const work = prepareArchiveIndex(srcFile, destFile, comparisons, cloneFile);
         if (work.copied) {
           result.copied++;
         } else {
@@ -128,13 +130,17 @@ export async function syncConversations(
           // One pass: parse + exclusion markers. A file that cannot be read to
           // the end throws here — it is reported below and NOT indexed this
           // run (an unreadable file was once indexed as "no marker found").
-          const { exchanges, excluded } = await parseForIndex(db, file, project);
+          // A file that has grown is read from its last indexed turn on.
+          const parsed = await parseForIndex(db, file, project, { resume: true });
           // Guards, the already-indexed check and the write all live in
           // indexExchanges; the coding agent is tagged on what it writes.
-          if (!excluded) await indexExchanges(db, exchanges, { codingAgent });
+          if (!parsed.excluded) {
+            await indexExchanges(db, parsed.exchanges, { codingAgent });
+            recordProgress(db, file, parsed);
+          }
 
           finishArchiveIndex(work);
-          if (!excluded) result.indexed++;
+          if (!parsed.excluded) result.indexed++;
         } catch (error) {
           result.errors.push({
             file,
@@ -145,7 +151,11 @@ export async function syncConversations(
     }
 
     // Generate summaries for files that need them
-    if (!summaryCandidates.length) return result;
+    // Only what the index holds is summarized, so a file it holds no turn of has nothing to summarize: it is
+    // not opened (a third of the conversations stay without a summary for good, and each run parsed them all).
+    const hasTurns = db.prepare('SELECT 1 FROM exchanges WHERE archive_path = ? LIMIT 1');
+    const toSummarizeFrom = options.skipIndex ? summaryCandidates : summaryCandidates.filter((file) => hasTurns.get(file));
+    if (!toSummarizeFrom.length) return result;
     const { shouldIndexExchange } = await import('./noise.js');
     const { summarizeConversation } = await import('./summarizer.js');
 
@@ -158,7 +168,7 @@ export async function syncConversations(
     let calls = 0;
     let waiting = 0;
 
-    for (const filePath of summaryCandidates) {
+    for (const filePath of toSummarizeFrom) {
       if (calls >= summaryLimit) {
         waiting++;
         continue;

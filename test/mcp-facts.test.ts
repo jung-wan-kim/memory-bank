@@ -19,7 +19,7 @@ describe('MCP Facts Tool', () => {
     expect(server).toContain("from './facts-tool.js'");
     expect(server).toContain('formatFactSearch(');
     const content = fs.readFileSync('src/facts-tool.ts', 'utf-8');
-    expect(content).toContain('searchFactsFiltered');
+    expect(content).toContain('searchFactsForQuery');
     expect(content).toContain('getRevisions');
   });
 

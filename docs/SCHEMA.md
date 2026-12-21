@@ -91,6 +91,57 @@ CREATE VIRTUAL TABLE vec_exchanges USING vec0(
 );
 ```
 
+### Passage index
+
+The keyword side of the default search. Every turn is cut into passages of about 200 characters, at most 280 (`src/passages.ts`). No message text is copied: a passage is a character range of the stored messages.
+
+```sql
+CREATE TABLE passage_owners (      -- one row per indexed turn
+  n INTEGER PRIMARY KEY,
+  exchange_id TEXT NOT NULL UNIQUE,
+  version INTEGER NOT NULL,        -- of the splitter; an older one means the turn is cut again
+  lines INTEGER NOT NULL           -- transcript lines: 0 not looked up yet, 1 recorded, 2 not to be had
+);
+CREATE TABLE passages (
+  owner INTEGER NOT NULL,          -- passage_owners.n
+  seq INTEGER NOT NULL,
+  role INTEGER NOT NULL,           -- 0 user message, 1 answer
+  char_start INTEGER NOT NULL,
+  char_end INTEGER NOT NULL,
+  line INTEGER,                    -- line of the transcript the message is on
+  text_id INTEGER NOT NULL,        -- passage_texts.id
+  PRIMARY KEY (owner, seq)
+) WITHOUT ROWID;
+CREATE TABLE passage_texts (       -- one row per distinct text, however many turns hold it
+  id INTEGER PRIMARY KEY,
+  hash BLOB NOT NULL UNIQUE
+);
+CREATE VIRTUAL TABLE passages_fts USING fts5(  -- rowid = passage_texts.id
+  terms, content='', contentless_delete=1, tokenize='unicode61'
+);
+```
+
+`terms` holds what `passageTerms()` makes of the text: Latin words and numbers whole, Hangul, Han and kana as overlapping pairs of characters. The trigger `exchanges_passages_ad` removes the passages of a deleted or replaced turn, also when a version without these tables deletes it. A turn such a version adds has no row in `passage_owners`; the search then asks the whole-turn keyword index as well, and `scripts/passage-backfill-worker.js` cuts the turn at the next session start. The worker also drops the texts no turn holds any more.
+
+The tables can be dropped or emptied at any time: they are filled again from `exchanges`.
+
+### `archive_progress`
+
+Where the next indexing run of a grown conversation begins (`src/archive-progress.ts`).
+
+```sql
+CREATE TABLE archive_progress (
+  archive_path TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  line INTEGER NOT NULL,           -- the last turn the previous run saw begins here
+  offset INTEGER NOT NULL,         -- bytes before that line
+  anchor BLOB NOT NULL,            -- digest of the first 4 KB and of the 64 KB before the place
+  turns INTEGER NOT NULL           -- turns indexed before the place
+) WITHOUT ROWID;
+```
+
+The place is used only while the anchor and the number of indexed turns still hold; otherwise the file is read from its first line. A missing row means the same.
+
 ## Indexes
 
 ```sql

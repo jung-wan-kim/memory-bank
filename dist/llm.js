@@ -368,9 +368,11 @@ function parseJsonValue(text) {
     }
     // A fenced block wins. In prose, try object / array in the order they start —
     // not always the array — and move on to the other if the first doesn't parse.
+    // A fence inside one of the JSON's own strings ("answer in a ```json block") is not its end: the block then
+    // runs to the last fence. Read up to the first one, such a reply was invalid and its whole batch of facts lost.
     const fenced = text.match(/```json\s*([\s\S]*?)\s*```/);
     const candidates = fenced
-        ? [fenced]
+        ? [fenced, text.match(/```json\s*([\s\S]*)```/) ?? fenced]
         : [text.match(/(\[[\s\S]*\])/), text.match(/(\{[\s\S]*\})/)]
             .filter((m) => m !== null)
             .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));

@@ -277,14 +277,30 @@ function describeReasonCounts(counts: Record<string, number>): string {
   return Object.entries(counts).map(([reason, n]) => `${reason}×${n}`).join(', ');
 }
 
+/**
+ * What the extractor sees of a long message: its beginning, where a request is stated, and more of its end, where
+ * an answer says what was decided and what came of it. It used to be the first 1,000 characters - 30% of what the
+ * answers of the measured index say, and mostly how the work began. Judged blind on 39 batches, both orders: the
+ * facts from this input were the better list in 82% of the comparisons, with fewer unsupported ones
+ * (docs/bench/2026-12-22-passages.md).
+ */
+const SNIPPET_HEAD_CHARS = 500; // configurable-ok: measured
+const SNIPPET_TAIL_CHARS = 1500; // configurable-ok: measured
+
+function snippetOf(message: string): string {
+  if (message.length <= SNIPPET_HEAD_CHARS + SNIPPET_TAIL_CHARS) return message;
+  // Neither cut leaves half a surrogate pair: it is not valid text for the request.
+  const head = message.slice(0, SNIPPET_HEAD_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  const tail = message.slice(-SNIPPET_TAIL_CHARS).replace(/^[\uDC00-\uDFFF]/, '');
+  return `${head}\n[…]\n${tail}`;
+}
+
 export function buildExtractionPrompt(
   exchanges: Array<{ user_message: string; assistant_message: string }>,
 ): string {
-  return exchanges.map((ex, i) => {
-    const userSnippet = ex.user_message.slice(0, 1000);
-    const assistantSnippet = ex.assistant_message.slice(0, 1000);
-    return `### Exchange ${i + 1}\nUser: ${userSnippet}\nAssistant: ${assistantSnippet}`;
-  }).join('\n\n');
+  return exchanges.map((ex, i) =>
+    `### Exchange ${i + 1}\nUser: ${snippetOf(ex.user_message)}\nAssistant: ${snippetOf(ex.assistant_message)}`,
+  ).join('\n\n');
 }
 
 /**

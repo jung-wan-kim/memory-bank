@@ -1,7 +1,7 @@
-import readline from 'readline';
 import { ConversationExchange, ToolCall } from './types.js';
 import crypto from 'crypto';
 import { createArchiveReadStream } from './archive-io.js';
+import { archiveLines, FILE_START, lineText, type LinePosition } from './archive-lines.js';
 
 interface JSONLMessage {
   type: string;
@@ -32,26 +32,42 @@ export interface ParseObserver {
    * because no assistant message follows them.
    */
   userText?: (text: string) => void;
+  /** Called for every message that begins a turn, answered or not, with the place of its line. */
+  turnStart?: (position: LinePosition) => void;
 }
 
+/** What joins the assistant messages of one turn into `assistantMessage`. */
+const ASSISTANT_MESSAGE_JOINT = '\n\n';
+
+/** Where each of the joined messages starts in the joined text, with the line it came from. */
+function assistantLineStarts(messages: string[], lines: number[]): Array<{ start: number; line: number }> {
+  let start = 0;
+  return messages.map((message, i) => {
+    const at = { start, line: lines[i] };
+    start += message.length + ASSISTANT_MESSAGE_JOINT.length;
+    return at;
+  });
+}
+
+/**
+ * The exchanges of a transcript. `from`: begin at that line instead of the first - the line of a message that
+ * begins a turn (ParseObserver.turnStart). Nothing carries over from one turn to the next, so the exchanges
+ * from there on are the ones a parse of the whole file returns.
+ */
 export async function parseConversation(
   filePath: string,
   projectName: string,
   archivePath: string,
-  observer?: ParseObserver
+  observer?: ParseObserver,
+  from: LinePosition = FILE_START,
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = createArchiveReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
-
-  let lineNumber = 0;
   let currentExchange: {
     userMessage: string;
     userLine: number;
     assistantMessages: string[];
+    /** Physical line of each entry of assistantMessages. */
+    assistantMessageLines: number[];
     lastAssistantLine: number;
     timestamp: string;
     parentUuid?: string;
@@ -88,7 +104,7 @@ export async function parseConversation(
         project: projectName,
         timestamp: currentExchange.timestamp,
         userMessage: currentExchange.userMessage,
-        assistantMessage: currentExchange.assistantMessages.join('\n\n'),
+        assistantMessage: currentExchange.assistantMessages.join(ASSISTANT_MESSAGE_JOINT),
         archivePath,
         lineStart: currentExchange.userLine,
         lineEnd: currentExchange.lastAssistantLine,
@@ -101,17 +117,18 @@ export async function parseConversation(
         thinkingLevel: currentExchange.thinkingLevel,
         thinkingDisabled: currentExchange.thinkingDisabled,
         thinkingTriggers: currentExchange.thinkingTriggers,
-        toolCalls: toolCalls.length > 0 ? toolCalls : undefined
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        assistantLines: assistantLineStarts(currentExchange.assistantMessages, currentExchange.assistantMessageLines)
       };
       exchanges.push(exchange);
     }
   };
 
-  for await (const line of rl) {
-    lineNumber++;
+  for await (const lines of archiveLines(createArchiveReadStream(filePath, from.offset), from)) for (const at of lines) {
+    const lineNumber = at.line;
 
     try {
-      const parsed: JSONLMessage = JSON.parse(line);
+      const parsed: JSONLMessage = JSON.parse(lineText(at));
 
       // Skip non-message types
       if (parsed.type !== 'user' && parsed.type !== 'assistant') {
@@ -174,12 +191,14 @@ export async function parseConversation(
       if (parsed.message.role === 'user') {
         // Finalize previous exchange before starting new one
         finalizeExchange();
+        observer?.turnStart?.({ line: at.line, offset: at.offset });
 
         // Start new exchange
         currentExchange = {
           userMessage: text || '(tool results only)',
           userLine: lineNumber,
           assistantMessages: [],
+          assistantMessageLines: [],
           lastAssistantLine: lineNumber,
           timestamp: parsed.timestamp || new Date().toISOString(),
           parentUuid: parsed.parentUuid,
@@ -197,6 +216,7 @@ export async function parseConversation(
         // Accumulate assistant messages
         if (text.trim()) {
           currentExchange.assistantMessages.push(text);
+          currentExchange.assistantMessageLines.push(lineNumber);
         }
         currentExchange.lastAssistantLine = lineNumber;
 
