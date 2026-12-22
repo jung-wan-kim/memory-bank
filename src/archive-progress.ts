@@ -15,7 +15,7 @@ import type { ConversationExchange } from './types.js';
  *
  * A record is true or it is not there. It is written after the turns, in one transaction that looks whether they are
  * all there and whether the place that was gone on from still counts; and a turn that is deleted, by whomever, takes
- * back what the record says (the trigger below). A conversation without a true record is read again.
+ * back what the record says (FORGET_PROGRESS). A conversation without a true record is read again.
  */
 
 /**
@@ -34,11 +34,11 @@ const TABLE = `
     offset INTEGER NOT NULL DEFAULT 0,
     summary_failures INTEGER NOT NULL DEFAULT 0,
     summary_retry_at INTEGER NOT NULL DEFAULT 0
-  ) WITHOUT ROWID;
-  CREATE TRIGGER IF NOT EXISTS archive_progress_ad AFTER DELETE ON exchanges BEGIN
-    UPDATE archive_progress SET source = NULL, version = CASE WHEN old.line_start < line THEN 0 ELSE version END
-    WHERE archive_path = old.archive_path;
-  END;`;
+  ) WITHOUT ROWID;`;
+/** What a trigger of `exchanges` does when a turn is deleted (schema.ts). */
+export const FORGET_PROGRESS = `
+  UPDATE archive_progress SET source = NULL, version = CASE WHEN old.line_start < line THEN 0 ELSE version END
+  WHERE archive_path = old.archive_path;`;
 
 export function ensureArchiveProgressTable(db: Database.Database): void {
   const isThere = (): boolean => columnsOf(db, 'archive_progress').includes('source');

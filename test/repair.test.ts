@@ -111,6 +111,7 @@ function addShorterRow(db: Database.Database, id: string): void {
 /** A machine whose archive holds these conversations and whose index holds of them what they say. */
 async function used(conversations: Conversation[], codingAgent?: string): Promise<{ m: Machine; db: Database.Database }> {
   await breathe();
+  delete process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS; // of the run before
   const { m, db } = onDisk();
   for (const conversation of conversations) store(m.archive, { ...conversation, marked: false });
   for (const { project, path: file } of listConversations(m.archive).files) {

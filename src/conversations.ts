@@ -60,10 +60,10 @@ export function listConversations(root: string, excludedProjects: readonly strin
   for (const entry of fs.existsSync(root) ? entriesOf(root) : []) {
     const { name } = entry;
     const dir = path.join(root, name);
-    // It may be a link to another disk. When that is not there, the link is still a project that cannot be read.
-    if (!entry.isDirectory() && !(entry.isSymbolicLink() && isFolder(dir, false))) continue;
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    // A link may lead to another disk. When that is not there, the link is still a project that cannot be read.
     if (isExcludedProject(name, [...excludedProjects])) listing.excluded.push(name);
-    else list(name, dir, false);
+    else if (entry.isDirectory() || isFolder(dir, false)) list(name, dir, false);
   }
   return listing;
 }

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { ensureArchiveProgressTable } from './archive-progress.js';
+import { ensureArchiveProgressTable, FORGET_PROGRESS } from './archive-progress.js';
 import { ensureColumns, hasTable } from './sql.js';
 import { factVecTableDdl, VEC_INT8_SCALE_TABLE, VEC_TABLES } from './vectors.js';
 
@@ -123,6 +123,7 @@ const TRIGGERS: Record<string, string> = {
   exchanges_passages_ad: trigger('exchanges_passages_ad', 'DELETE', `
     DELETE FROM passages WHERE owner IN (SELECT n FROM passage_owners WHERE exchange_id = old.id);
     DELETE FROM passage_owners WHERE exchange_id = old.id;`),
+  archive_progress_ad: trigger('archive_progress_ad', 'DELETE', FORGET_PROGRESS),
 };
 
 const ALL_NAMES = [TABLES, VIRTUAL_TABLES, PASSAGE_TABLES, INDEXES, TRIGGERS].flatMap(Object.keys).concat('archive_progress');
