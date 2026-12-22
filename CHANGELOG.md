@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 이미 색인된 대화에 나중에 단 제외 표식은 앞으로의 색인·요약·추출만 막는다. 있던 것은 사용자가 시키는 명령만 지운다. `index --rebuild` 는 그런 대화의 행을 되살릴 수 없는 것으로 세어 `--allow-index-loss` 없이는 지우지 않고, 지울 때는 백업한다. 전에는 말없이 지웠다.
 - 길이 상한이 없던 도구 인자에 다른 도구와 같은 상한을 둔다. `trace_fact`·`explore_graph`·`cross_project_insights` 의 질문은 10,000자, 프로젝트는 500자, `coding_agent`·`domain`·`category` 는 200자, `read` 의 경로는 4,096자다. JSON 이 아닌 답이 100,000자를 넘으면 거기서 자르고 잘랐다고 적는다. 태그로 찾거나 뗄 때는 64자보다 긴 태그도 받는다.
 - DB 에 구간 색인(`passage_owners`·`passages`·`passage_texts`·`passages_fts`), `archive_progress`, `owed_relations` 가 생긴다. 옛 판은 이 표들을 쓰지 않는다([docs/SCHEMA.md](docs/SCHEMA.md)).
-- 실수 벡터를 정수로 바꾸는 `scripts/migrate-vec-facts-int8.mjs` 의 척도를 600 에서 430 으로 낮췄다. 두 바이트의 차가 181 을 넘으면 sqlite-vec 의 거리가 틀린다. 이미 600 으로 바꾼 표는 그대로 읽는다. 재 본 벡터 74,843개에서는 600 이어도 차가 156 을 넘지 않는다.
+- 실수 벡터를 정수로 바꾸는 `scripts/migrate-vec-facts-int8.mjs` 의 척도를 600 에서 430 으로 낮췄다. 두 바이트의 차가 181 을 넘으면 sqlite-vec 의 거리가 틀리므로 이 척도의 표에는 ±90 까지만 저장한다. 이미 600 으로 바꾼 표는 그대로 읽는다. 재 본 벡터 74,843개에서는 600 이어도 차가 156 을 넘지 않는다.
 
 ### 없앤 것
 

@@ -39,18 +39,16 @@ const vectorsIn = (db: Db, table: string): Map<string, string> =>
 /** A table of floats, as databases from before had them. */
 const asFloats = (db: Db, table: string): void => { db.exec(`DROP TABLE ${table}; ${factVecTableDdl(table, 'FLOAT')}`); };
 
-proves('at the scale of the facts no component is cut off, and no difference is too large to be squared', ({ Real, Int, And, Implies }) => {
-  const [x, y, a, b] = [Real.const('x'), Real.const('y'), Int.const('a'), Int.const('b')];
+proves('at the scale of the facts no component up to 0.209 is cut off', ({ Real, Int, And, Implies }) => {
+  const [x, byte] = [Real.const('x'), Int.const('byte')];
   const isWithin = (value: typeof x, most: string) => And(value.le(most), value.ge(`-${most}`));
-  const isComponent = (value: typeof x) => isWithin(value, '0.21'); // none of a vector of this model has ever been larger than 0.2057
-  const rounds = (byte: typeof a, value: typeof x) => isWithin(value.mul(FACT_VEC_INT8_SCALE).sub(byte), '1/2');
-  return Implies(And(isComponent(x), isComponent(y), rounds(a, x), rounds(b, y)), And(a.le(127), a.ge(-127), a.sub(b).le(181), a.sub(b).ge(-181)));
+  return Implies(And(isWithin(x, '0.209'), isWithin(x.mul(FACT_VEC_INT8_SCALE).sub(byte), '1/2')), And(byte.le(90), byte.ge(-90)));
 });
-const anyBytes = fc.array(fc.integer({ min: -90, max: 91 }), { minLength: 384, maxLength: 384 });
-forAll('and sqlite-vec is right about the distance of bytes that differ by no more than that', [anyBytes], (near) => {
-  const far = near.map((x) => (x > 0 ? -90 : 91));
-  const measured = one(emptyDb(), 'SELECT vec_distance_l2(vec_int8(?), vec_int8(?))', ...[near, far].map((v) => Buffer.from(Int8Array.from(v))));
-  expect(measured).toBeCloseTo(Math.hypot(...near.map((x, i) => x - far[i])), 2);
+const anyVector = fc.array(fc.double({ min: -1, max: 1, noNaN: true }), { minLength: 384, maxLength: 384 });
+forAll('and sqlite-vec is right about the distance of the bytes of any two vectors, however far apart', [anyVector], (vector) => {
+  const [near, far] = [vector, vector.map((x) => (x > 0 ? -1 : 1))].map((v) => Int8Array.from(embeddingToVecBlob(v, BYTES)));
+  const measured = one(emptyDb(), 'SELECT vec_distance_l2(vec_int8(?), vec_int8(?))', ...[near, far].map((v) => Buffer.from(v)));
+  expect(measured).toBeCloseTo(Math.hypot(...Array.from(near, (x, i) => x - far[i])), 2);
 }, { runs: 60 });
 it('what the vectors are asked has an empty answer only when there is no such table: a failure is tried once more, and then told', () => {
   const failing = (db: Db, times: number): void => {

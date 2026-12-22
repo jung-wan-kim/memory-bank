@@ -3,7 +3,8 @@ import { messageOf } from './text.js';
 export const VEC_INT8_SCALE = 127; // configurable-ok: on-disk format
 /**
  * As fine as the distances allow: sqlite-vec squares the difference of two bytes in 16 bits, so it must not be over
- * 181, and no component of this model's vectors is beyond 0.21 on either side. Until 1.10 it was 600.
+ * 181. No byte of such a table is beyond 90 therefore, which is a component of 0.209. Hardly a text has a larger one
+ * (the largest found by looking for it was 0.239), and that is stored as if it were 0.209. Until 1.10 the scale was 600.
  */
 export const FACT_VEC_INT8_SCALE = 430; // configurable-ok: on-disk format
 /** The scales, written in the transaction that swaps a table. */
@@ -35,8 +36,9 @@ export function getVecQuant(db, table) {
 /** The numbers of a vector that is stored as floats. (The bytes are copied: they may begin at any address.) */
 export const floatsOf = (stored) => new Float32Array(new Uint8Array(stored).buffer);
 export function embeddingToVecBlob(embedding, { dtype, scale }) {
+    const most = scale === FACT_VEC_INT8_SCALE ? 90 : 127;
     const stored = dtype === 'int8'
-        ? Int8Array.from(embedding, (x) => Math.max(-127, Math.min(127, Math.round(x * scale))))
+        ? Int8Array.from(embedding, (x) => Math.max(-most, Math.min(most, Math.round(x * scale))))
         : Float32Array.from(embedding);
     return Buffer.from(stored.buffer);
 }

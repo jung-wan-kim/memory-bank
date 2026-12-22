@@ -45,7 +45,7 @@ The tools a turn used, in the order they were called. `tool_input` holds the fir
 
 `vec_exchanges`, `vec_facts` (the sentence of a fact), `vec_facts_kr` (its Korean sentence) and `vec_categories` are `sqlite-vec` tables of `(id TEXT PRIMARY KEY, embedding int8[384])`. A byte is `round(x * scale)`. The scale of a table is in `vec_int8_scale`; a table that is not in there has 127, which is what older versions take for granted.
 
-Databases that were made before 1.2 (turns) or 1.3.4 (facts) have `FLOAT[384]` tables. They work as they are. `scripts/migrate-vec-int8.mjs` and `scripts/migrate-vec-facts-int8.mjs` give them bytes; the tables of facts get the scale 430 (600 when 1.7.7 to 1.10.0 did it, which goes on being read). At 430 the bytes of two vectors never differ by more than `sqlite-vec` can square.
+Databases that were made before 1.2 (turns) or 1.3.4 (facts) have `FLOAT[384]` tables. They work as they are. `scripts/migrate-vec-int8.mjs` and `scripts/migrate-vec-facts-int8.mjs` give them bytes; the tables of facts get the scale 430 (600 when 1.7.7 to 1.10.0 did it, which goes on being read). A byte in a table with the scale 430 is 90 at most, so the bytes of two vectors never differ by more than `sqlite-vec` can square.
 
 A table keeps its vectors in chunks of 1,024 slots, and a search reads every slot. `scripts/compact-vec-tables.mjs` and the maintenance at a session start move the vectors of the emptiest chunks to the end, so that the chunks are given back.
 

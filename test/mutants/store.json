@@ -604,14 +604,27 @@
   {
     "id": "scale-of-1.10",
     "bugs": [
-      "I-text-14",
-      "I-store-059"
+      "I-store-059",
+      "I-text-65"
     ],
     "test": "test/vectors.test.ts",
-    "name": "no component is cut off",
+    "name": "no component up to 0.209",
     "source": "src/vectors.ts",
     "from": "FACT_VEC_INT8_SCALE = 430;",
     "to": "FACT_VEC_INT8_SCALE = 600;"
+  },
+  {
+    "id": "bytes-too-far-apart",
+    "bugs": [
+      "I-text-14",
+      "I-store-059",
+      "I-text-65"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "the bytes of any two vectors",
+    "source": "src/vectors.ts",
+    "from": "scale === FACT_VEC_INT8_SCALE ? 90 : 127",
+    "to": "127"
   },
   {
     "id": "scale-too-coarse",

@@ -4,14 +4,13 @@
 
 조건 388개의 결론:
 
-| 결론 | z3: 모든 값 | 모든 끼어들기 | 전수 | 무작위 입력 | 사례 | 코드 구조로 논증 | 실행해서 확인 | 합 |
-|---|---|---|---|---|---|---|---|---|
-| 깨져 있어서 고쳤다 | 3 | 35 | 75 | 175 | 16 | 7 |  | 311 |
-| 성립한다 | 2 | 9 | 27 |  |  | 14 |  | 52 |
-| 반례를 찾지 못했다 |  |  |  |  |  |  | 3 | 3 |
-| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 21 |  | 22 |
+| 결론 | z3: 모든 값 | 모든 끼어들기 | 전수 | 무작위 입력 | 사례 | 코드 구조로 논증 | 합 |
+|---|---|---|---|---|---|---|---|
+| 깨져 있어서 고쳤다 | 5 | 35 | 75 | 175 | 16 | 7 | 313 |
+| 성립한다 | 1 | 9 | 27 |  |  | 16 | 53 |
+| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 21 | 22 |
 
-"z3" 는 모든 값에 대한 증명이다. "모든 끼어들기" 와 "전수" 는 적힌 범위 안의 모든 경우를 실제 코드로 돌렸다는 뜻이다. "무작위 입력" 은 고친 뒤에 반례가 나오지 않았다는 뜻이고 증명이 아니다. "코드 구조로 논증" 은 사람이 읽고 따진 것이라 기계가 확인하지 않았다. "실행해서 확인" 은 실제 값을 재어 본 것이고 이것도 증명이 아니다.
+"z3" 는 모든 값에 대한 증명이다. "모든 끼어들기" 와 "전수" 는 적힌 범위 안의 모든 경우를 실제 코드로 돌렸다는 뜻이다. "무작위 입력" 은 고친 뒤에 반례가 나오지 않았다는 뜻이고 증명이 아니다. "코드 구조로 논증" 은 사람이 읽고 따진 것이라 기계가 확인하지 않았다.
 
 반례가 있던 조건은 실제 코드로 되살려 보고 고쳤다. 되살리는 변경이 `test/mutants/` 에 있다.
 
@@ -208,7 +207,7 @@
 | I-process-70 | 훅의 모든 기다림을 합쳐도 냉경로에 쓸 최소 3초가 남는다: stdin 2초 + 연결 0.3초 + 첫 warming 3초 + warming 20초 + 여유 3초 + 최소 3초 ≤ 30초. | 깨져 있어서 고쳤다 | 전수 | 예산 1~200,000ms | `inject-daemon.test.ts` after the longest wait there is time to hand over, to compute the block and to say how it went; of a short budget half is left |
 | I-process-71 | 한 원장에서 같은 사실 id 의 'r:순번:문장키:id' 키들은 파일에 나오는 순서가 순번 순서와 같다. 그래서 마지막에 나온 키가 가장 최근에 보낸 문장이다. | 성립한다 | 전수 | 바뀜 여섯의 모든 순서 | `inject-core.test.ts` a fact is shown whenever the session does not have it as it is now: every order of six changes, blocks and compactions |
 | I-process-72 | 자식의 'exit' 이벤트가 온 뒤에는 그 자식의 stdout 'data' 가 더 오지 않는다. | 성립한다 | 코드 구조로 논증 | 'exit' 대신 'close' 를 기다리므로 조건이 필요 없다 | `wrapper.test.ts` whatever children do, each request is answered once and given to one child at most, in order, and an update comes in |
-| I-process-73 | ps -o command= 가 주는 명령줄에는 서버 파일 이름과 --mb-shared 표식이 언제나 잘리지 않고 들어 있다. | 반례를 찾지 못했다 | 실행해서 확인 | macOS 의 `ps` 로만 확인했다. Linux 는 확인하지 못했다 |  |
+| I-process-73 | ps -o command= 가 주는 명령줄에는 서버 파일 이름과 --mb-shared 표식이 언제나 잘리지 않고 들어 있다. | 성립한다 | 코드 구조로 논증 | `ps` 를 언제나 `-ww` 로 부른다. macOS 와 리눅스(procps)의 설명서가 그때는 폭에 상관없이 전체를 낸다고 적고, 두 곳에서 돌린 서버 시험이 표식으로 서버를 알아본다. `ps` 가 답하지 못하면 모르는 것으로 다룬다 | `shared-server.test.ts` whatever servers do, each call is answered once and run once at most, and servers are asked, pinged, ended and started only when it is time |
 | I-store-001 | 원본 폴더의 모든 대화 파일(.jsonl)은 <프로젝트>/<파일> 이거나 <프로젝트>/<폴더>/subagents/<파일> 이다. 그보다 깊은 곳에는 대화가 없다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing |
 | I-store-002 | 원본 폴더와 보관 폴더 바로 아래의 모든 항목은 stat 과 readdir 이 성공한다. | 깨져 있어서 고쳤다 | 사례 |  | `sync.test.ts` a folder that nobody may read is an error, and all others are taken; the next run looks again |
 | I-store-003 | 더 새 mtime 의 원본으로 보관본을 바꿀 때마다 옛 보관본의 바이트는 새 원본의 앞부분이다(대화 파일은 덧붙이기만 한다). | 깨져 있어서 고쳤다 | 전수 | 보관본의 상태와 원본의 변화의 모든 짝 | `archive.test.ts` of a conversation of which it has an empty file: what is there stays, what goes on is taken over, another one gets another name |
@@ -267,7 +266,7 @@
 | I-store-056 | 서로 다른 두 임베딩 모델 이름은 서로 다른 EMBEDDING_VERSION 을 받는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `exchange-store.test.ts` every model has a number of its own, and no other one has that of a release |
 | I-store-057 | 같은 DB 를 쓰는 프로세스들의 PASSAGE_VERSION 과 EMBEDDING_VERSION 이 다를 때, 저장된 판은 더 새 판으로만 바뀐다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `exchange-store.test.ts` a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else |
 | I-store-058 | 활성이고 지금 판인 모든 사실에 대해 vec_facts 의 바이트는 quantize(facts.embedding, 그 표의 척도)다. | 성립한다 | 전수 | 사실의 상태 48가지 | `vectors.test.ts` only active facts and turns that are there have vectors, and a fact gets back the one it had |
-| I-store-059 | 척도 600 으로 저장하는 모든 벡터 성분은 \|x\| <= 127/600 = 0.21167 이다. | 반례를 찾지 못했다 | 실행해서 확인 | 척도를 430 으로 낮춰 한계가 0.295 가 됐다. \|x\| ≤ 0.21 인 모든 값이 잘리지 않는 것은 z3 로 증명했다. 모델이 그 안의 값만 내는지는 재 본 것이다: 저장된 벡터 66,656개의 성분이 모두 0.201 보다 작다. 한계를 넘는 성분이 나오면 잘린다. I-text-65 와 같은 조건 | `vectors.test.ts` at the scale of the facts no component is cut off, and no difference is too large to be squared |
+| I-store-059 | 척도 600 으로 저장하는 모든 벡터 성분은 \|x\| <= 127/600 = 0.21167 이다. | 깨져 있어서 고쳤다 | z3: 모든 값 | `phase isolation was implemented as of 2026-07-28` 의 벡터에 0.2173 인 성분이 있다. 저장된 글에서 출발해 낱말을 바꿔 가며 찾은 가장 큰 값은 0.239 다. 저장된 벡터 66,656개에는 0.201 보다 큰 것이 없다. 이제 이 조건에 기대지 않는다. 척도 430 인 표에는 ±90 까지만 저장하므로 0.209 까지는 잘리지 않고(z3), 그보다 큰 성분은 0.209 로 저장된다. I-text-65 와 같은 조건 | `vectors.test.ts` at the scale of the facts no component up to 0.209 is cut off |
 | I-store-060 | 저장·질의 벡터의 길이가 1 이고 잘림이 없으면 \|sim_int8 − sim_float\| <= d·δ + δ^2/2 (d 는 양자화 전 두 벡터의 유클리드 거리, δ = sqrt(384)/척도)이고, 이 오차는 쓰이는 모든 문턱의 간격보다 작다. | 깨져 있어서 고쳤다 | z3: 모든 값 | 척도 430 인 표에서 증명했다. 척도 127 인 표(새 DB 의 기본값이다. 옛 판도 읽어야 해서 그대로 둔다)는 이론 최댓값이 0.096 이라 관문 여유 0.045 를 넘는다. 거기서 잰 최댓값은 0.0133 이다 | `vectors.test.ts` rounding cannot move a similarity across the margin of the injection |
 | I-store-061 | 척도가 127 이 아닌 벡터 표가 있는 동안 그 DB 를 여는 모든 코드는 척도 기록을 읽는 판(1.7.7 이상)이다. | 깨져 있어서 고쳤다 | 사례 | 옮긴 뒤에 1.7.6 이하를 새로 설치하면 그 코드는 척도를 모른 채 읽는다. 그때는 `--restore` 로 되돌린다 | `vectors.test.ts` fact vectors become bytes behind a backup, not while old code is around, and floats again |
 | I-store-062 | 구버전 프로세스 판정에서 시작 시각 추정의 오차는 위험한 쪽으로 2,000ms 를 넘지 않는다. | 깨져 있어서 고쳤다 | 전수 | 버전 넷·시각 둘·파일 둘의 모든 조합 | `vectors.test.ts` of a process every state is judged: which code it runs, and whether it began after that was installed |
@@ -326,7 +325,7 @@
 | I-text-11 | keywordTurns 가 want 개를 채우지 못하고 truncated=false 로 끝나면, 조건을 통과하는 턴 가운데 낱말 점수(matchTurn.words)가 가장 높은 턴은 제안 목록에 들어 있다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `search.test.ts` each search answers what reading every turn finds, in that order |
 | I-text-12 | 모든 질의와 모든 a < b 에 대해 searchFactsForQuery(limit=a) 의 결과는 limit=b 결과의 앞 a 개와 같다. 곧 낱말로 다시 줄 세우는 후보(POOL 100)가 limit 과 무관하게 채워진다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `facts.test.ts` for a question ranks by its words and by distance: a fact that says more of the words in one sentence and is as near comes first; whoever asks for fewer gets the first of them |
 | I-text-13 | 날짜·에이전트 조건이 무엇이든 의미 검색은 min(30, 조건을 통과하는 턴 수)개 이상의 후보를 낸다. 그래서 limit ≤ 30 인 두 검색에서 작은 쪽 결과는 큰 쪽 결과의 앞부분이다. | 깨져 있어서 고쳤다 | 무작위 입력 | 후보를 넓혀서 더 찾은 턴은 먼저 고른 것 뒤에 온다. 그래서 점수 순서가 되는 것은 한 번에 찾은 것들끼리다 | `search.test.ts` in a large index no turn that passes the filter is missed, and the few that are read are the best ones |
-| I-text-14 | int8 벡터 표에서 비교되는 모든 두 벡터 q, v 와 모든 성분 i 에 대해 \|q_i − v_i\| ≤ 181 이다. | 성립한다 | z3: 모든 값 | 척도 430 과 127 인 표에서 그렇다. 1.8~1.10 의 변환 스크립트가 척도 600 으로 바꾼 표는 그대로 두고 이 증명이 덮지 않는다. 재 본 벡터 74,843개의 성분 폭은 0.26 이하라 그 척도에서도 차가 156 이하다 | `vectors.test.ts` at the scale of the facts no component is cut off, and no difference is too large to be squared |
+| I-text-14 | int8 벡터 표에서 비교되는 모든 두 벡터 q, v 와 모든 성분 i 에 대해 \|q_i − v_i\| ≤ 181 이다. | 성립한다 | 코드 구조로 논증 | 척도 430 인 표에는 ±90 까지만 저장하므로 어떤 두 벡터에서도 180 을 넘지 않는다. 저장하는 함수와 sqlite-vec 로 ±1 사이의 무작위 벡터를 견주어 보았다. 척도 127 인 표에서는 두 성분의 차가 1.42 를 넘어야 깨지는데 찾은 가장 큰 성분이 0.239 다. 1.8~1.10 의 변환 스크립트가 척도 600 으로 바꾼 표는 그대로 두고 이 논증이 덮지 않는다. 재 본 벡터 74,843개의 성분 폭은 0.26 이하라 그 척도에서도 차가 156 이하다 | `vectors.test.ts` and sqlite-vec is right about the distance of the bytes of any two vectors, however far apart |
 | I-text-15 | facts.fact 와 facts.fact_kr 에 쓰이는 모든 글 t 에 대해 secretRejectReason(t) = null 이다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `facts.test.ts` is changed as a whole or not at all, wherever that fails: its vectors, its Korean sentence and its review are those of the sentence it has, and no sentence is lost |
 | I-text-16 | 모든 슬러그 s 에 대해 s 로 접히는 작업 폴더는 하나뿐이다. 그래서 canonicalizeProject(s) 로 facts.scope_project 를 고쳐 써도 사실이 다른 프로젝트로 옮겨 가지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `project-family.test.ts` as Claude Code writes it leads to the folder that has it when the turns name one, and to none of two; facts bear the folder from then on |
 | I-text-17 | parseJsonResponse(r, 'array') 가 빈 배열이면 모델이 '사실 없음' 이라고 답한 것이다. 그리고 산문 안의 대괄호는 답으로 읽히지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `llm.test.ts` is found between any words; a list is taken out of an object unless that says something without it |
@@ -377,7 +376,7 @@
 | I-text-62 | searchFactsFiltered 가 truncated=false 로 끝나면 결과의 앞 limit 개는 두 벡터 표를 모두 본 전수 답과 거리가 같다(같은 거리끼리의 순서는 뺀다). 그 거리는 factVectorDistance 와도 같다. | 성립한다 | z3: 모든 값 | 모든 거리. 멈추는 규칙을 증명했다. 코드가 그 규칙대로 도는지는 전수 답과 견주는 무작위 시험이 본다 | `facts.test.ts` and none is behind the last row that was read of a list, when that row is no nearer than the worst hit |
 | I-text-63 | 질의를 부호화한 dtype·배율은 그 KNN 문장이 읽은 벡터 표의 것과 같다. | 깨져 있어서 고쳤다 | 모든 끼어들기 |  | `vectors.test.ts` a table that gets another format holds every vector as it is by then, whatever others do and whoever dies |
 | I-text-64 | int8 로 낸 유사도와 실수 코사인의 차는 주입 관문의 여유(0.045)에 견주어 판정을 뒤집지 않을 만큼 작다. | 깨져 있어서 고쳤다 | z3: 모든 값 | 척도 430 인 표에서 증명했다. 척도 127 인 표(새 DB 의 기본값이다. 옛 판도 읽어야 해서 그대로 둔다)는 이론 최댓값이 0.096 이라 관문 여유 0.045 를 넘는다. 거기서 잰 최댓값은 0.0133 이다 | `vectors.test.ts` rounding cannot move a similarity across the margin of the injection |
-| I-text-65 | 저장하거나 질의하는 모든 임베딩의 모든 성분은 \|x\| ≤ 127/600 = 0.2117 이다(배율 600 에서 잘리지 않는다). | 반례를 찾지 못했다 | 실행해서 확인 | 척도를 430 으로 낮춰 한계가 0.295 가 됐다. \|x\| ≤ 0.21 인 모든 값이 잘리지 않는 것은 z3 로 증명했다. 모델이 그 안의 값만 내는지는 재 본 것이다: 저장된 벡터 66,656개의 성분이 모두 0.201 보다 작다. 한계를 넘는 성분이 나오면 잘린다 | `vectors.test.ts` at the scale of the facts no component is cut off, and no difference is too large to be squared |
+| I-text-65 | 저장하거나 질의하는 모든 임베딩의 모든 성분은 \|x\| ≤ 127/600 = 0.2117 이다(배율 600 에서 잘리지 않는다). | 깨져 있어서 고쳤다 | z3: 모든 값 | `phase isolation was implemented as of 2026-07-28` 의 벡터에 0.2173 인 성분이 있다. 저장된 글에서 출발해 낱말을 바꿔 가며 찾은 가장 큰 값은 0.239 다. 저장된 벡터 66,656개에는 0.201 보다 큰 것이 없다. 이제 이 조건에 기대지 않는다. 척도 430 인 표에는 ±90 까지만 저장하므로 0.209 까지는 잘리지 않고(z3), 그보다 큰 성분은 0.209 로 저장된다 | `vectors.test.ts` at the scale of the facts no component up to 0.209 is cut off |
 | I-text-66 | 서로 다른 모든 임베딩 모델 이름은 서로 다른 EMBEDDING_VERSION 을 갖는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `exchange-store.test.ts` every model has a number of its own, and no other one has that of a release |
 | I-text-67 | 벡터가 없거나 옛 판인 턴에 주는 유사도 0.8 은 이 모델이 무관한 두 글에 주는 값과 같다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 벡터가 없는 턴에 주는 유사도 0.8 은 정한 값이다. 이 모델이 무관한 두 글에 주는 값은 0.7~0.85 사이에 퍼져 있다 |  |
 | I-text-68 | 낱말 점수가 유사도 순서를 뒤집을 수 있는 것은 유사도 차가 6.4/30 = 0.2134 이하일 때뿐이고, 모든 도구에서 limit ≤ POOL(100) 이다. | 성립한다 | 코드 구조로 논증 | 낱말 몫의 합은 6.4 이하, 유사도의 무게는 30 이라 6.4/30 = 0.2133 이다. 후보 수 50 은 모든 도구의 limit 상한 50 이상이다 |  |
