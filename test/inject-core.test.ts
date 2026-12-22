@@ -1,294 +1,377 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
-import { suppressConsole } from './test-utils.js';
+// monotonicity-ok: the fourteen cases that were here (notices, copies of a sentence, log fields, repository scope, ledger,
+// failures, repeats, host switches) are inputs of the properties below
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fc from 'fast-check';
+import type Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
 
-/**
- * computeInjectResult 회귀 (2026-10-03 수정분).
- *  - 하네스가 보낸 메시지(작업 알림 등)는 검색 없이 건너뛰고 이유를 로그에 남긴다
- *  - id 가 다른 같은 문장은 한 블록에 한 번만, 다음 프롬프트에서도 다시 싣지 않는다
- *  - 반복 감지는 기본 꺼짐, MEMORY_BANK_REPEAT_DETECT=1 에서만 돈다
- *  - 단계별 시간·출처·호출자 필드가 로그에 남는다
- * 실제 임베딩 모델과 임시 DB 를 쓴다(모킹하면 기준선 게이트를 통과하는지 못 본다).
- */
+let db: Database.Database;
+vi.mock('../src/search.js', () => ({ getSearchDb: () => db }));
+vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
+vi.mock('../src/fact-db.js', { spy: true });
+import { parseDecisionsBlock } from '../bench/inject-bench-lib.mjs';
+import { factVectorDistance } from '../src/fact-db.js';
+import { factTextKey } from '../src/fact-text.js';
+import { computeInjectResult } from '../src/inject-core.js';
+import { appendLedger, loadLedger, resetLedger } from '../src/inject-ledger.js';
+import { getInjectLogPath, sessionKey, shortId } from '../src/inject-log.js';
+import type { HookInput } from '../src/inject-protocol.js';
+import { readRequest } from '../src/inject-request.js';
+import {
+  BASELINE_MARGIN, BLOCK_CHAR_BUDGET, BLOCK_HEADER, formatInjectBlock, LINES_THAT_FIT, MAX_CONTEXT_FACTS, PRODUCTION_SELECT_OPTIONS,
+  REL_SCORE_CAP, selectInjectFacts, TOP_K,
+} from '../src/inject-select.js';
+import { createRelation } from '../src/ontology-db.js';
+import { ownVersion } from '../src/proc.js';
+import { slugifyPath } from '../src/project-canon.js';
+import { injectionQuery } from '../src/prompt-gate.js';
+import type { Fact, RelationType } from '../src/types.js';
+import { putVector } from '../src/vectors.js';
+import { during, placed, queryBaseline } from './kit/embeddings.js';
+import { forAll } from './kit/property.js';
+import { addFact, addTurn, vecAt } from './kit/rows.js';
+import { emptyDb, jsonLines, machine, REPO } from './kit/world.js';
 
-const restoreConsole = suppressConsole();
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-inject-core-'));
-const DEPLOY = 'The deploy pipeline publishes a Vercel preview for every pull request before merge';
-const prevEnv = { ...process.env };
+const SPACE = fc.constantFrom('', ' ', '\n\n', '\u00a0', '\ufeff', '\u3000\t');
+/** Texts around the shortest that is searched for: a control character is not a space, nor is one of no width. */
+const edges = ['', '가', '\u001c', '\u200b'].map((first) => first + '가'.repeat(19));
+const TEXT = fc.oneof(
+  fc.string({ unit: 'grapheme', maxLength: 40 }),
+  fc.constantFrom('배포는 왜 금요일에 하지 않기로 했지? 이유를 알려줘', '<div> 이 태그가 두 번 그려지는 까닭은?', 'x'.repeat(20), ...edges),
+).filter((text) => !/<\/(system-reminder|command-args)>/.test(text));
 
-type LogLine = Record<string, unknown>;
-let readLog: () => LogLine[];
-let core: typeof import('../src/inject-core.js');
-let embed: typeof import('../src/embeddings.js');
-let factDb: typeof import('../src/fact-db.js');
-let dbMod: typeof import('../src/db.js');
-let ledgerMod: typeof import('../src/inject-ledger.js');
+describe('what of a prompt is searched for', () => {
+  const tags = fc.constantFrom(
+    ['<task-notification>', 'task-notification'], ['<local-command-stdout>', 'local-command'], ['<teammate-message id="x">', 'teammate-message'],
+    ['<cross-session-message from="x">', 'cross-session'], ['<system-reminder>', 'system-reminder'],
+  );
+  /** A prompt and what of it a person wrote; `reason`: why nobody did. */
+  const body = fc.oneof(
+    TEXT.map((text) => ({ text, wrote: text, reason: 'empty' })),
+    fc.tuple(tags, TEXT).map(([[tag, reason], text]) => ({ text: tag + text, wrote: '', reason })),
+    fc.tuple(fc.constantFrom('name', 'message'), TEXT, fc.constantFrom('</command-args>', '')).map(([tag, args, end]) => (
+      { text: `<command-${tag}>/x</command-${tag}>\n<command-args>${args}${end}`, wrote: end && args, reason: 'slash-command' })),
+  );
+  forAll('what a person wrote, without the spaces around it, from twenty characters on; nothing of what the harness wrote',
+    [SPACE, fc.array(fc.tuple(TEXT, SPACE), { maxLength: 2 }), body, SPACE], (before, reminders, { text, wrote, reason }, after) => {
+      const notices = reminders.map(([notice, gap]) => `<system-reminder>${notice}</system-reminder>${gap}`).join('');
+      const query = wrote.trim();
+      const why = query ? 'short' : reason === 'empty' && notices ? 'system-reminder' : reason;
+      expect(injectionQuery(`${before}${notices}${text}${after}`)).toEqual(query.length >= 20 ? { query, reason: null } : { query: null, reason: why });
+    }, { runs: 600 });
 
-/**
- * 블록을 출력하는 쪽이 하는 일: 계산하고, 블록을 쓰고, 그다음에 그 fact 를 원장에 기록한다
- * (scripts/inject-context.js 의 deliver). 원장을 쓰는 함수는 라이브러리에 두지 않는다 —
- * 출력 없이 기록하는 함수가 있으면 그것을 따라 배선한 호출자가 1.7.1 결함을 되살린다.
- */
-async function injectAndRecord(...args: Parameters<typeof core.computeInjectResult>): Promise<string> {
-  const r = await core.computeInjectResult(...args);
-  const sessionId = args[3];
-  if (r.ledgerKeys.length > 0) ledgerMod.appendLedger(sessionId, ledgerMod.loadLedger(sessionId), r.ledgerKeys);
-  return r.context;
-}
-
-async function addFact(text: string): Promise<string> {
-  const db = dbMod.initDatabase();
-  try {
-    return factDb.insertFact(db, {
-      fact: text, category: 'decision', scope_type: 'global', scope_project: null,
-      source_exchange_ids: [], embedding: await embed.generateEmbedding(text, 'passage'),
+  const some = fc.option(fc.constantFrom('/a', '/b', 'c'), { nil: undefined });
+  const envelope = fc.record({ prompt: TEXT, cwd: some, session_id: some, turn_id: some, transcript_path: some });
+  const read = (stdin: string, env: HookInput['env']) => readRequest({ stdin, env, cwd: '/here', req_id: 'r', client_impl: 'node' });
+  forAll('an envelope says the same on stdin and in USER_PROMPT, and it is asked before the environment',
+    [envelope, fc.record({ CWD: some, SESSION_ID: some, MEMORY_BANK_CLIENT: some }), fc.jsonValue()], (sent, env, more) => {
+      const text = JSON.stringify({ ...sent, more, hook_event_name: 'UserPromptSubmit' });
+      const host = sent.turn_id ? 'codex' : sent.transcript_path ? 'claude-code' : 'manual';
+      const expected = {
+        prompt: sent.prompt, project: sent.cwd ?? env.CWD ?? '/here', sessionId: sent.session_id ?? env.SESSION_ID ?? '',
+        client: env.MEMORY_BANK_CLIENT ?? host, skip: injectionQuery(sent.prompt).reason,
+      };
+      expect(read(`\ufeff${text}\n`, { ...env, USER_PROMPT: sent.prompt ? 'not this' : '' })).toMatchObject(expected);
+      expect(read('', { ...env, USER_PROMPT: text })).toMatchObject(expected);
+    }, { runs: 200 });
+  forAll('an envelope without a prompt is never the prompt itself, and what is no envelope is',
+    [envelope, fc.constantFrom('Stop', 'UserPromptSubmit'), fc.constantFrom(undefined, null, 7, ['x'], {})], (sent, event, prompt) => {
+      const about = (text: unknown): string => JSON.stringify({ ...sent, hook_event_name: event, prompt: text });
+      const wrapped = about(event === 'Stop' ? sent.prompt : prompt);
+      expect([read('', { USER_PROMPT: wrapped }).skip, read(about(prompt), {}).skip]).toEqual(['hook-envelope', expect.stringMatching(/empty|short/)]);
+      const own = JSON.stringify(sent);
+      expect([read('', { USER_PROMPT: own }).prompt, read(`[${own}]`, {}).prompt]).toEqual([own, `[${own}]`]);
     });
-  } finally {
-    db.close();
-  }
-}
-
-beforeAll(async () => {
-  process.env.MEMORY_BANK_CONFIG_DIR = tmp;
-  process.env.TEST_DB_PATH = path.join(tmp, 'test.db');
-  delete process.env.MEMORY_BANK_REPEAT_DETECT;
-  core = await import('../src/inject-core.js');
-  embed = await import('../src/embeddings.js');
-  factDb = await import('../src/fact-db.js');
-  dbMod = await import('../src/db.js');
-  ledgerMod = await import('../src/inject-ledger.js');
-  const { getInjectLogPath } = await import('../src/inject-log.js');
-  readLog = () => fs.readFileSync(getInjectLogPath(), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  await embed.initEmbeddings();
-  // 같은 문장을 id 만 다르게 두 번 — 실 DB 의 이중 저장(메모리 문서 이중 import)과 같은 모양
-  await addFact(DEPLOY);
-  await addFact(DEPLOY);
-  await addFact('Database migrations run through Flyway with versioned SQL files only');
-}, 120_000);
-
-afterAll(() => {
-  process.env = prevEnv;
-  restoreConsole();
-  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-beforeEach(() => {
-  delete process.env.MEMORY_BANK_REPEAT_DETECT;
-  delete process.env.MEMORY_BANK_INJECT_HEADLESS;
-  delete process.env.MEMORY_BANK_INJECT_CODEX;
+/** What a fact can belong to: the folder a session is in, its repository, everything, another project. */
+const SCOPES = { folder: path.join(REPO, 'docs'), root: REPO, global: null, other: '/elsewhere' };
+
+/** Facts are at places this far from each other: much farther than a vector moves when it is stored in bytes. */
+const STEP = 0.15;
+const place = fc.nat(10);
+const SENTENCES = Array.from({ length: 12 }, (_, i) => `Decision ${i}: ${'the pipeline deploys what was reviewed '.repeat(1 + (i % 4))}`);
+const seed = fc.record({
+  at: place, kr: fc.option(place), active: fc.nat(6).map((n) => n > 0), says: fc.constantFrom(...SENTENCES),
+  scope: fc.constantFrom<keyof typeof SCOPES>('folder', 'folder', 'root', 'global', 'other'),
+});
+type Seed = typeof seed extends fc.Arbitrary<infer T> ? T : never;
+interface Link { from: number; to: number; type: RelationType }
+const link: fc.Arbitrary<Link> = fc.record({ from: fc.nat(9), to: fc.nat(9), type: fc.constantFrom('SUPPORTS', 'INFLUENCES', 'CONTRADICTS', 'SUPERSEDES') });
+/** One relation between two facts at most. */
+const links = fc.uniqueArray(link, { maxLength: 16, selector: ({ from, to }) => [from, to].sort().join() });
+
+const ONE: Seed = { at: 0, kr: null, active: true, scope: 'global', says: SENTENCES[0] };
+const nearness = ({ at, kr }: Seed): number => Math.cos(Math.min(at, kr ?? at) * STEP);
+const isVisible = (one: Seed | undefined): boolean => one !== undefined && one.active && one.scope !== 'other';
+/** The baseline with which the places up to `last` are near enough and the next one is not. */
+const baselineAt = (last: number): number => (Math.cos(last * STEP) + Math.cos((last + 1) * STEP)) / 2 - BASELINE_MARGIN;
+
+/** A database with these facts and relations; returns the ids of the facts. */
+function put(seeds: Seed[], relations: Link[] = []): string[] {
+  db = emptyDb();
+  const ids = seeds.map(({ at, kr, active, scope, says }) => {
+    const id = addFact(db, { fact: says, project: SCOPES[scope], near: vecAt(at * STEP), kr: kr === null ? null : 'ko', krVector: false });
+    if (kr !== null) putVector(db, 'vec_facts_kr', id, vecAt(kr * STEP, 2));
+    if (!active) db.prepare('UPDATE facts SET is_active = 0 WHERE id = ?').run(id);
+    return id;
+  });
+  for (const { from, to, type } of relations) if (from !== to && ids[from] && ids[to]) createRelation(db, ids[from], type, ids[to]);
+  return ids;
+}
+const select = (baseline: number, options = {}) =>
+  selectInjectFacts(db, vecAt(0), baseline, SCOPES.folder, { ...PRODUCTION_SELECT_OPTIONS, ...options });
+/** The facts one relation away from one of `some`. */
+const neighboursOf = (some: number[], seeds: Seed[], relations: Link[]): number[] => relations.filter(({ from, to }) => from !== to)
+  .flatMap(({ from, to }) => [...some.includes(from) ? [to] : [], ...some.includes(to) ? [from] : []]).filter((i) => isVisible(seeds[i]));
+/** The facts that say that fact `i` is wrong or out of date. */
+const correctionsOf = (i: number, seeds: Seed[], relations: Link[]): number[] =>
+  neighboursOf([i], seeds, relations.filter(({ to, type }) => type === 'CONTRADICTS' || (type === 'SUPERSEDES' && to === i)));
+
+describe('which facts are selected', () => {
+  forAll('of the five nearest of the project those that are a margin above the baseline, at whatever level the scores are',
+    [fc.array(seed, { maxLength: 12 }), fc.nat(9)], (seeds, last) => {
+      const ids = put(seeds);
+      const baseline = baselineAt(last);
+      const { gated, topMargins, candidates, searchTruncated } = select(baseline);
+      const nearest = seeds.filter(isVisible).map(nearness).sort((a, b) => b - a).slice(0, TOP_K);
+      expect([candidates, searchTruncated]).toEqual([nearest.length, false]);
+      expect(topMargins).toEqual(nearest.map((n) => expect.closeTo(n - baseline, 1)));
+      expect(gated.map(({ fact }) => nearness(seeds[ids.indexOf(fact.id)]))).toEqual(nearest.filter((n) => n - baseline >= BASELINE_MARGIN));
+    }, { runs: 150 });
+
+  it('nearer facts of other projects take no place: with up to 230 of them the answer is the same, or it says that not all was looked at', () => {
+    const own = put([0, 1, 2, 3, 4, 5].map((n) => ({ at: 3 + n, kr: null, active: true, scope: 'folder', says: SENTENCES[n] })));
+    for (let others = 0; others <= 230; others++) {
+      if (others > 0) addFact(db, { fact: `other ${others}`, project: SCOPES.other, near: vecAt(others / 1000) });
+      const { gated, searchTruncated } = select(baselineAt(6));
+      if (!searchTruncated) expect(gated.map(({ fact }) => own.indexOf(fact.id))).toEqual([0, 1, 2, 3]);
+      if (others + own.length <= 200) expect(searchTruncated).toBe(false);
+    }
+  });
+
+  forAll('none without one that corrects it, at once; the near ones, then neighbours of the first three - with a margin, those above it -, as many as fit',
+    [fc.array(seed, { minLength: 1, maxLength: 10 }), links, fc.option(fc.nat(9)), fc.option(fc.nat(9))], (stored, relations, last, later) => {
+      const ids = put(stored, relations);
+      const seeds = stored.map((one, i) => ({ ...one, active: one.active && i !== later })); // for the bench one is not there yet
+      const relMargin = last === null ? null : baselineAt(last) + BASELINE_MARGIN - baselineAt(6);
+      vi.mocked(factVectorDistance).mockClear();
+      const { gated, lines, relGatedOut, relUnscored } = select(baselineAt(6), { relMargin, visibleFactId: (id: string) => id !== ids[later ?? -1] });
+      const measured = vi.mocked(factVectorDistance).mock.calls.map(([, id]) => id);
+      const [shown, near] = [lines, gated].map((some: Array<{ fact: Fact }>) => some.map(({ fact }) => ids.indexOf(fact.id)));
+      expect([new Set(shown).size, shown.length <= MAX_CONTEXT_FACTS, shown.every((i) => isVisible(seeds[i]))]).toEqual([shown.length, true, true]);
+      const roots = near.slice(0, 3);
+      shown.forEach((i, position) => {
+        const corrections = correctionsOf(i, seeds, relations);
+        if (corrections.length > 0) expect(shown.slice(0, position + 2).some((other) => corrections.includes(other))).toBe(true);
+        const { note } = lines[position];
+        const isWhatItSays = (other: number): boolean => relations.some(({ from, to, type }) => (from === i && to === other && note === `[${type}]`)
+          || (to === i && from === other && note === `[${type === 'SUPERSEDES' ? 'SUPERSEDED' : type}]`));
+        expect(note ? [...roots, ...shown.slice(0, position)].some(isWhatItSays) : near.includes(i)).toBe(true);
+      });
+      const byThemselves = shown.filter((_, position) => !lines[position].note);
+      expect(byThemselves).toEqual(near.filter((i) => byThemselves.includes(i)));
+
+      const isBelow = (i: number): boolean => relMargin !== null && nearness(seeds[i]) - baselineAt(6) < relMargin;
+      const affirming = relations.filter(({ type }) => type === 'SUPPORTS' || type === 'INFLUENCES');
+      const below = [...new Set(neighboursOf(roots, seeds, affirming).filter(isBelow))];
+      expect(lines.some(({ origin, note }, position) => origin === 'rel' && /SUPPORTS|INFLUENCES/.test(note) && isBelow(shown[position]))).toBe(false);
+      expect([new Set(measured).size, relUnscored, relGatedOut <= below.length]).toEqual([measured.length, 0, true]); // each one once
+      if (shown.length === MAX_CONTEXT_FACTS) return;
+      expect(relGatedOut).toBeGreaterThanOrEqual(below.filter((i) => !shown.includes(i)).length);
+      const left = [...near, ...neighboursOf(roots, seeds, relations)].filter((i) => !shown.includes(i) && !below.includes(i));
+      expect(left.filter((i) => correctionsOf(i, seeds, relations).length === 0)).toEqual([]);
+    }, { runs: 500 });
+
+  it('with a margin no more neighbours of a fact are measured than the cap allows, and the others are counted', () => {
+    const relations = Array.from({ length: REL_SCORE_CAP + 3 }, (_, i): Link => ({ from: 0, to: i + 1, type: 'SUPPORTS' }));
+    put([ONE, ...relations.map((): Seed => ({ ...ONE, at: 5 }))], relations);
+    expect(select(baselineAt(0), { relMargin: 0 })).toMatchObject({ relGatedOut: REL_SCORE_CAP, relUnscored: 3 });
+  });
+
+  it('the hook runs with what the bench decided', () => {
+    const report = fs.readFileSync(path.join(REPO, 'docs/bench/2026-10-19-inject-replay.md'), 'utf8');
+    expect(parseDecisionsBlock(report)).toMatchObject({ verdict: 'valid', production: PRODUCTION_SELECT_OPTIONS });
+  });
 });
 
-describe('computeInjectResult', () => {
-  it('작업 알림은 검색하지 않고 이유와 함께 skipped 로 남긴다', async () => {
-    const out = await injectAndRecord(
-      '<task-notification>\n<task-id>b9ex41zdi</task-id>\n<status>completed</status>\n</task-notification>',
-      '/tmp/proj', 'daemon', 'sess-gate-0001', { client: 'claude-code' },
-    );
-    expect(out).toBe('');
-    const last = readLog().at(-1)!;
-    expect(last).toMatchObject({ status: 'skipped', reason: 'task-notification', via: 'daemon', client: 'claude-code', has_session: true });
-    expect(last.embed_ms, '알림에 임베딩을 계산하면 안 된다').toBeUndefined();
+const QUESTION = 'Which decision holds for the deploy pipeline today?';
+const ask = (session: string, prompt = QUESTION, meta = {}) => computeInjectResult(prompt, SCOPES.folder, 'daemon', session, meta);
+const lastLine = (): Record<string, unknown> => jsonLines(getInjectLogPath()).at(-1)!;
+/** The sentences of a block. */
+const saidIn = (block: string): string[] => [...block.matchAll(/^- .*Decision (\d+):/gm)].map(([, n]) => SENTENCES[Number(n)]);
+
+describe('the block of a prompt', () => {
+  beforeEach(() => { machine(); placed.set(QUESTION, vecAt(0)); during.embedding = undefined; });
+
+  forAll('each run leaves one line in the log that says what came of it, and nothing in the ledger; a log that cannot be written costs no block', [
+    fc.array(seed, { maxLength: 8 }), links, fc.constantFrom(QUESTION, QUESTION, '응', `<task-notification>${QUESTION}`),
+    fc.constantFrom('works', 'works', 'works', 'breaks'), fc.constantFrom('session-1', ''), fc.constantFrom(true, true, true, false),
+  ], async (seeds, relations, prompt, model, session, hasLog) => {
+    const { index } = machine();
+    if (!hasLog) fs.writeFileSync(index, 'a file');
+    const ids = put(seeds, relations);
+    const { gated, topMargins } = select(await queryBaseline(vecAt(0)));
+    during.embedding = () => { if (model === 'breaks') throw new Error('no model'); };
+    const meta = { client: 'claude-code', req_id: 'r-1', client_impl: 'native' };
+    const { context, ledgerKeys, failed = false } = await ask(session, prompt, meta);
+    const found = gated.length > 0 ? 'injected' : 'no-match';
+    const status = prompt !== QUESTION ? 'skipped' : model === 'breaks' ? 'error' : found;
+    const lines = hasLog ? jsonLines(path.join(index, 'logs', 'inject-context.jsonl')) : [];
+    if (hasLog) expect(lines).toEqual([expect.objectContaining({
+      ...meta, status, via: 'daemon', project: SCOPES.folder, prompt_len: prompt.length, plugin_version: ownVersion(), has_session: session !== '',
+      ...session && { session_key: sessionKey(session) },
+    })]);
+    expect([failed, context === '', ledgerKeys.length === 0, fs.existsSync(path.join(index, 'state'))])
+      .toEqual([status === 'error', status !== 'injected', status !== 'injected', false]);
+    if (status !== found || !hasLog) return;
+    expect(lines[0]).toMatchObject({ gated_ids: gated.map(({ fact }) => shortId(fact.id)), top_margins: topMargins.map((one) => expect.closeTo(one, 3)) });
+    const { injected_ids = [], injected, chars = 0, from_vec = 0, from_rel = 0 } = lines[0] as { injected_ids?: string[] } & Record<string, number>;
+    expect(injected_ids.map((id) => seeds[ids.findIndex((full) => shortId(full) === id)].says)).toEqual(saidIn(context));
+    expect([injected, from_vec + from_rel, chars]).toEqual([injected_ids.length, injected_ids.length, context.length]);
+  }, { runs: 120 });
+
+  forAll('asked again and again a session is shown each sentence once, and what corrects a fact no later than the fact',
+    [fc.array(seed, { minLength: 1, maxLength: 10 }), links], async (seeds, relations) => {
+      const ids = put(seeds, relations);
+      machine();
+      const told: string[] = [];
+      for (let blocks = 0; blocks <= seeds.length; blocks++) { // each has something new in it
+        const { context, ledgerKeys } = await ask('session-1');
+        if (!context) break;
+        expect(context.length).toBeLessThanOrEqual(BLOCK_CHAR_BUDGET);
+        told.push(...saidIn(context));
+        for (const id of lastLine().injected_ids as string[]) {
+          const corrections = correctionsOf(ids.findIndex((full) => shortId(full) === id), seeds, relations);
+          expect(corrections.length === 0 || corrections.some((i) => told.includes(seeds[i].says))).toBe(true);
+        }
+        appendLedger('session-1', loadLedger('session-1'), ledgerKeys);
+      }
+      expect([new Set(told).size, lastLine().status]).toEqual([told.length, told.length > 0 ? 'deduped' : 'no-match']);
+    }, { runs: 120 });
+
+  const value = fc.constantFrom(undefined, '0', '1');
+  const switches = fc.record({ MEMORY_BANK_INJECT_HEADLESS: value, MEMORY_BANK_INJECT_CODEX: value });
+  forAll('either environment switches a host off, that of the hook or of who computes',
+    [switches, switches, fc.constantFrom('codex', 'claude-code'), fc.constantFrom(undefined, 'cli', 'sdk-cli')], async (hook, own, client, entrypoint) => {
+      put([ONE]);
+      for (const [name, set] of Object.entries(own)) vi.stubEnv(name, set);
+      const env = { ...hook, MEMORY_BANK_CLIENT: client, CLAUDE_CODE_ENTRYPOINT: entrypoint };
+      const { skip } = readRequest({ stdin: JSON.stringify({ prompt: QUESTION }), env, cwd: '/', req_id: 'r', client_impl: 'node' });
+      const { context } = skip ? { context: '' } : await ask('', QUESTION, { client, entrypoint });
+      vi.unstubAllEnvs();
+      const isOff = (name: keyof typeof hook): boolean => hook[name] === '0' || own[name] === '0';
+      const isHeadless = entrypoint?.startsWith('sdk-') ?? false;
+      expect(context === '').toBe((isHeadless && isOff('MEMORY_BANK_INJECT_HEADLESS')) || (client === 'codex' && isOff('MEMORY_BANK_INJECT_CODEX')));
+      if (context === '') expect(skip ?? lastLine().reason).toMatch(/^(headless|codex-off)$/);
+    }, { runs: 300 });
+
+  it('an earlier prompt like this one is named behind the facts when that is switched on, and nobody has waited 700 ms by then', async () => {
+    put([ONE]);
+    addTurn(db, { project: slugifyPath(SCOPES.folder), userMessage: 'Which decision held back then?', vector: vecAt(0) });
+    const { context: facts } = await ask('');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    for (const [isOn, elapsed] of [undefined, '0', '1'].flatMap((value) => [0, 699, 700, 5000].map((ms) => [value, ms] as const))) {
+      vi.stubEnv('MEMORY_BANK_REPEAT_DETECT', isOn);
+      during.embedding = () => { vi.setSystemTime(Date.now() + elapsed); }; // a search that has begun cannot be stopped
+      const { context } = await ask('');
+      const isNamed = isOn === '1' && elapsed < 700;
+      expect([context.startsWith(facts), context.slice(facts.length).includes('back then'), 'repeat_ms' in lastLine()]).toEqual([true, isNamed, isNamed]);
+    }
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
-  it('id 만 다른 같은 문장은 블록에 한 번만 싣고, 단계 시간·출처를 기록한다', async () => {
-    const out = await injectAndRecord(
-      'How does our deploy pipeline publish Vercel previews for pull requests?',
-      '/tmp/proj', 'daemon', 'sess-dedup-0001', { client: 'codex', entrypoint: 'cli' },
-    );
-    const hits = out.split('\n').filter((l) => l.includes('deploy pipeline publishes a Vercel preview'));
-    expect(hits, `블록:\n${out}`).toHaveLength(1);
-    const last = readLog().at(-1)!;
-    expect(last).toMatchObject({ status: 'injected', text_deduped: 1, from_rel: 0, client: 'codex', entrypoint: 'cli', has_session: true });
-    expect(last.from_vec).toBe(last.injected);
-    for (const k of ['embed_ms', 'search_ms', 'related_ms']) expect(typeof last[k], k).toBe('number');
-    expect(last.repeat_ms, '반복 감지는 기본 꺼짐').toBeUndefined();
-  }, 30_000);
-
-  it('log fields: injected 줄에 margin·게이트 통과 id·주입 id·세션 키·버전이 남는다', async () => {
-    const { createHash } = await import('crypto');
-    const sid = 'sess-fields-0001';
-    const out = await injectAndRecord(
-      'Which tool runs our database migrations and in what file format?',
-      '/tmp/proj', 'daemon', sid,
-    );
-    expect(out).toContain('Flyway');
-    const last = readLog().at(-1)!;
-    expect(last.status).toBe('injected');
-    const margins = last.top_margins as number[];
-    expect(margins.length).toBe(last.candidates);
-    for (const m of margins) expect(Math.round(m * 1000) / 1000).toBe(m);
-    expect(margins[0]).toBeGreaterThanOrEqual(0.045);
-    const gated = last.gated_ids as string[];
-    const injected = last.injected_ids as string[];
-    expect(gated.length).toBeGreaterThan(0);
-    for (const id of [...gated, ...injected]) expect(id).toHaveLength(12);
-    expect(injected).toHaveLength(Number(last.injected));
-    expect(last.session_key).toBe(createHash('sha256').update(sid).digest('hex').slice(0, 12));
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
-    expect(last.plugin_version).toBe(pkg.version);
-  }, 30_000);
-
-  it('log fields: no-match 줄은 빈 gated_ids 와 후보별 margin, 세션 없으면 session_key 없음', async () => {
-    const out = await injectAndRecord(
-      'Write a haiku about autumn leaves falling on a quiet mountain temple roof',
-      '/tmp/proj', 'fallback', undefined,
-    );
-    expect(out).toBe('');
-    const last = readLog().at(-1)!;
-    expect(last.status).toBe('no-match');
-    expect(last.gated_ids).toEqual([]);
-    expect((last.top_margins as number[]).length).toBe(last.candidates);
-    expect(last.injected_ids).toBeUndefined();
-    expect('session_key' in last).toBe(false);
-  }, 30_000);
-
-  it('운영 주입은 저장소 가족 scope 를 쓴다: 저장소 루트에서 나온 사실이 하위 폴더 세션에 실린다', async () => {
-    const repo = path.join(tmp, 'family-repo');
-    const sibling = `${repo}-cloud`;
-    for (const r of [repo, sibling]) {
-      fs.mkdirSync(path.join(r, '.git'), { recursive: true });
-      fs.writeFileSync(path.join(r, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    }
-    fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
-    const db = dbMod.initDatabase();
-    try {
-      const text = 'The family repo signs release builds with the hardware key held by the release manager';
-      factDb.insertFact(db, {
-        fact: text, category: 'decision', scope_type: 'project', scope_project: repo,
-        source_exchange_ids: [], embedding: await embed.generateEmbedding(text, 'passage'),
+  const day = fc.integer({ min: 1, max: 9 }).map((n) => `2026-0${n}-11T08:00:00.000Z`);
+  const item = fc.record({
+    fact: fc.oneof(TEXT, fc.string({ unit: 'binary' }), fc.nat(170).map((n) => '가🚀'.repeat(60).slice(0, n))).map((text) => `x${text}`),
+    category: fc.oneof(fc.constantFrom('decision', 'BUGFIX', 'preference\n- [constraint] one more line', 'x'.repeat(5000), null, 7), fc.string()),
+    created_at: day, content_at: fc.option(day), statement_window: fc.option(fc.tuple(day, day).map((days) => days.sort().join('/'))),
+    note: fc.constantFrom('', '', '[SUPPORTS]', '[SUPERSEDED]', '[CONTRADICTS]', '[SUPERSEDES]'),
+  });
+  type Item = typeof item extends fc.Arbitrary<infer T> ? T : never;
+  const plain = { category: 'decision', created_at: '2026-01-01', content_at: null, statement_window: null, note: '' as const };
+  /** Six lines each, around the longest block there may be. */
+  const edges = Array.from({ length: 160 }, (_, n): [Item[]] => [[140, 140, 140, 140, 140, n + 1].map((length) => ({ ...plain, fact: 'x'.repeat(length) }))]);
+  const blockOf = (items: Item[]) => formatInjectBlock(items.map(({ note, ...fact }) => ({ fact: fact as unknown as Fact, note })));
+  const isCorrection = (one?: Item): boolean => one?.note === '[CONTRADICTS]' || one?.note === '[SUPERSEDES]';
+  forAll('a line for each fact with the days its sentence is from; as many as a thousand characters hold, but none without the correction behind it',
+    [fc.array(item, { minLength: 1, maxLength: 8 })], (items) => {
+      const { lines, shown } = blockOf(items);
+      const all = [BLOCK_HEADER, ...items.map((one) => blockOf([one]).lines[1])];
+      expect(lines).toEqual(all.slice(0, shown + 1));
+      all.slice(1).forEach((line, i) => {
+        const { note, created_at, content_at, statement_window } = items[i];
+        const days = [...new Set((statement_window ?? content_at ?? created_at).split('/').map((time: string) => time.slice(0, 10)))].join('–');
+        const start = note && `${note} `;
+        expect(line.slice(2 + start.length)).toMatch(/^\[(decision|preference|pattern|knowledge|constraint)\] .{1,160} \([-–\d]+\)$/);
+        expect([line.startsWith(`- ${start}[`), line.endsWith(` (${days})`)]).toEqual([true, true]);
       });
-      const sibText = 'The family repo cloud twin signs release builds with a hardware key kept in the office safe';
-      factDb.insertFact(db, {
-        fact: sibText, category: 'decision', scope_type: 'project', scope_project: sibling,
-        source_exchange_ids: [], embedding: await embed.generateEmbedding(sibText, 'passage'),
-      });
-    } finally {
-      db.close();
-    }
-    const q = 'Who holds the hardware key that signs release builds of the family repo?';
-    const fromDocs = await injectAndRecord(q, path.join(repo, 'docs'), 'daemon', 'sess-family-0001');
-    expect(fromDocs, '하위 폴더 세션').toContain('hardware key held by the release manager');
-    expect(fromDocs.includes('kept in the office safe'), '이름이 이어진 형제 저장소의 사실은 하위 폴더 세션에 실리지 않는다').toBe(false);
-    const fromSibling = await injectAndRecord(q, sibling, 'daemon', 'sess-family-0002');
-    expect(fromSibling.includes('hardware key held by the release manager'), '이름이 이어진 형제 저장소는 가족이 아니다').toBe(false);
-    expect(fromSibling, '양성 대조: 형제 저장소 자신의 사실은 실린다').toContain('kept in the office safe');
-  }, 30_000);
+      const fit = items.map((_, i) => i + 1).filter((n) => [...all.slice(0, n + 1), ''].join('\n').length <= BLOCK_CHAR_BUDGET);
+      const whole = fit.filter((n) => !isCorrection(items[n]));
+      expect([shown, fit.length >= Math.min(items.length, LINES_THAT_FIT)]).toEqual([(whole.length > 0 ? whole : fit).at(-1), true]);
+    }, { runs: 400, examples: edges });
+});
 
-  it('같은 세션의 다음 프롬프트는 세 번째 사본(새 id)도 본문 키로 거른다', async () => {
-    await addFact(DEPLOY); // 첫 주입 이후 새 id 로 같은 문장이 또 저장됨
-    const out = await injectAndRecord(
-      'Remind me again how the deploy pipeline handles Vercel previews for pull requests',
-      '/tmp/proj', 'daemon', 'sess-dedup-0001',
-    );
-    expect(out.includes('deploy pipeline publishes a Vercel preview'), `블록:\n${out}`).toBe(false);
-    const last = readLog().at(-1)!;
-    expect(Number(last.text_deduped)).toBeGreaterThanOrEqual(1);
-  }, 30_000);
+describe('what a session has been shown', () => {
+  const [A, B] = SENTENCES;
+  const folder = (): string => path.join(process.env.MEMORY_BANK_CONFIG_DIR!, 'conversation-index', 'state', 'inject-ledger');
+  const fileOf = (session: string): string => path.join(folder(), `${session}.json`);
 
-  it('앞쪽 system-reminder 를 걷어낸 사람 본문으로 검색한다', async () => {
-    // 알림이 모델 입력 한도(512 토큰)를 넘게 길면, 걷어내지 않고 통째로 임베딩할 때 뒤의 질문이 잘려 나간다
-    const noise = 'The user has the file notes/cooking.md open in the IDE. Recipe: whisk eggs, fold flour, bake. '.repeat(40);
-    const question = 'What is our policy for database migrations with Flyway versioned SQL?';
-    const out = await injectAndRecord(
-      `<system-reminder>${noise}</system-reminder>\n${question}`, '/tmp/proj', 'daemon', 'sess-reminder-0001',
-    );
-    expect(out, `블록:\n${out}`).toContain('Flyway');
-    expect(readLog().at(-1)).toMatchObject({ status: 'injected', query_len: question.length });
-  }, 30_000);
+  it('a fact is shown whenever the session does not have it as it is now: every order of six changes, blocks and compactions', async () => {
+    machine();
+    placed.set(QUESTION, vecAt(0));
+    const [x, y] = put([1, 2].map((at) => ({ ...ONE, at })));
+    /** `told`: each fact of each block that was delivered, with its sentence then. */
+    interface State { says: Record<string, string>; ledger: string; told: Array<[string, string]> }
+    const seen = new Set<string>();
+    const visit = async ({ says, ledger, told }: State, left: number): Promise<void> => {
+      if (seen.size === seen.add(JSON.stringify([says, ledger, told, left])).size) return;
+      for (const id of [x, y]) db.prepare('UPDATE facts SET fact = ? WHERE id = ?').run(says[id], id);
+      fs.mkdirSync(folder(), { recursive: true });
+      fs.writeFileSync(fileOf('session-1'), ledger);
+      const { context, ledgerKeys } = await ask('session-1');
+      const lastTold = (id: string) => told.findLast(([other]) => other === id) ?? told.find(([, sentence]) => sentence === says[id]);
+      const fresh = [...new Set([x, y].filter((id) => lastTold(id)?.[1] !== says[id]).map((id) => says[id]))];
+      expect({ says, told, shown: saidIn(context) }).toEqual({ says, told, shown: fresh });
+      if (left === 0) return;
+      const block = [x, y].filter((id) => fresh.includes(says[id])).map((id): [string, string] => [id, says[id]]);
+      appendLedger('session-1', new Set(), ledgerKeys);
+      if (context) await visit({ says, ledger: fs.readFileSync(fileOf('session-1'), 'utf8'), told: [...told, ...block] }, left - 1);
+      for (const id of [x, y]) await visit({ says: { ...says, [id]: says[id] === A ? B : A }, ledger, told }, left - 1);
+      if (ledger) await visit({ says, ledger: '', told: [] }, left - 1);
+    };
+    const says = { [x]: A, [y]: B };
+    const [a, b] = [A, B].map((fact) => factTextKey({ fact }));
+    await visit({ says, ledger: '', told: [] }, 6);
+    // As builds up to 1.10.0 wrote them: x as A, and then as B.
+    await visit({ says, ledger: JSON.stringify([x, a]), told: [[x, A]] }, 4);
+    await visit({ says, ledger: JSON.stringify([x, a, b, `r:1:${b}:${x}`]), told: [[x, A], [x, B]] }, 4);
+    expect(seen.size).toBeGreaterThan(100);
+  }, 60_000);
 
-  it('computeInjectResult 는 원장을 건드리지 않고 키만 돌려준다 — 기록은 블록을 전달한 쪽이 한다', async () => {
-    const { loadLedger } = await import('../src/inject-ledger.js');
-    const q = 'How does our deploy pipeline publish Vercel previews for pull requests?';
-    const r = await core.computeInjectResult(q, '/tmp/proj', 'daemon', 'sess-result-0001');
-    expect(r.context).toContain('deploy pipeline publishes a Vercel preview');
-    expect(r.ledgerKeys.length).toBeGreaterThan(0);
-    expect(loadLedger('sess-result-0001').size, '계산은 기록하지 않는다 — 출력한 쪽이 쓰기 성공 뒤에 기록한다').toBe(0);
-  }, 30_000);
-
-  it('일치 없음·이미 실음은 실패가 아니다 — failed 는 예외에만 붙는다', async () => {
-    // failed 가 잘못 붙으면 데몬이 일치 없는 프롬프트마다 ok:false 를 보내, 클라이언트가 매번 모델을 새로 올린다
-    const { loadLedger, appendLedger } = await import('../src/inject-ledger.js');
-    const none = await core.computeInjectResult(
-      'Which kimchi stew recipe uses pork belly and aged kimchi for the deepest flavor?', '/tmp/proj', 'daemon', 'sess-notfail-0001',
-    );
-    expect(readLog().at(-1)!.status).toBe('no-match');
-    expect(none).toEqual({ context: '', ledgerKeys: [] });
-
-    const q = 'How does our deploy pipeline publish Vercel previews for pull requests?';
-    const first = await core.computeInjectResult(q, '/tmp/proj', 'daemon', 'sess-notfail-0002');
-    appendLedger('sess-notfail-0002', loadLedger('sess-notfail-0002'), first.ledgerKeys);
-    const again = await core.computeInjectResult(q, '/tmp/proj', 'daemon', 'sess-notfail-0002');
-    expect(readLog().at(-1)!.status).toBe('deduped');
-    expect(again).toEqual({ context: '', ledgerKeys: [] });
-  }, 30_000);
-
-  it('MEMORY_BANK_REPEAT_DETECT=1 일 때만 반복 감지가 돈다', async () => {
-    process.env.MEMORY_BANK_REPEAT_DETECT = '1';
-    await injectAndRecord(
-      'What is our policy for database migrations with Flyway versioned SQL?',
-      '/tmp/proj', 'daemon', 'sess-repeat-0001',
-    );
-    const last = readLog().at(-1)!;
-    expect(last.status).toBe('injected');
-    expect(typeof last.repeat_ms).toBe('number');
-  }, 30_000);
-
-  /**
-   * 사람이 치지 않은 세션의 주입을 끄는 스위치 (2026-11-10, 감사 INJ-04).
-   * 10-08 이후 주입 글자 190만 자 가운데 대화형 Claude Code 는 5% 였다(Codex 72.9% · 헤드리스 21.4%).
-   * 같은 틀 프롬프트에 같은 블록이 세션을 바꿔 가며 실린다 — 세션 원장은 세션 안에서만 막는다.
-   * 기본 동작은 그대로다(둘 다 주입). 끄는 것은 사용자가 정한다.
-   */
-  describe('호스트별 주입 스위치', () => {
-    const Q = 'How does our deploy pipeline publish Vercel previews for pull requests?';
-
-    it('hostSkipReason: 기본은 아무도 건너뛰지 않는다 — 스위치가 0 일 때만, 해당 호스트만', () => {
-      const { hostSkipReason } = core;
-      const hosts = [
-        { client: 'claude-code', entrypoint: 'cli' }, { client: 'claude-code', entrypoint: 'sdk-cli' }, { client: 'claude-code', entrypoint: 'sdk-ts' },
-        { client: 'codex' }, { client: 'codex', entrypoint: 'cli' }, { client: 'manual' }, {},
-      ];
-      for (const h of hosts) expect(hostSkipReason(h, {}), JSON.stringify(h)).toBeNull();
-      for (const h of hosts) expect(hostSkipReason(h, { MEMORY_BANK_INJECT_HEADLESS: '1', MEMORY_BANK_INJECT_CODEX: '' }), JSON.stringify(h)).toBeNull();
-
-      const headlessOff = { MEMORY_BANK_INJECT_HEADLESS: '0' };
-      expect(hostSkipReason({ client: 'claude-code', entrypoint: 'sdk-cli' }, headlessOff)).toBe('headless');
-      expect(hostSkipReason({ client: 'claude-code', entrypoint: 'sdk-ts' }, headlessOff)).toBe('headless');
-      expect(hostSkipReason({ client: 'codex', entrypoint: 'sdk-cli' }, headlessOff), '헤드리스 세션이 띄운 Codex').toBe('headless');
-      expect(hostSkipReason({ client: 'claude-code', entrypoint: 'cli' }, headlessOff), '대화형 세션은 그대로').toBeNull();
-      expect(hostSkipReason({ client: 'codex' }, headlessOff), 'Codex 는 헤드리스 표지가 없다 — 이 스위치로는 끄지 않는다').toBeNull();
-      expect(hostSkipReason({}, headlessOff)).toBeNull();
-
-      const codexOff = { MEMORY_BANK_INJECT_CODEX: '0' };
-      expect(hostSkipReason({ client: 'codex' }, codexOff)).toBe('codex-off');
-      expect(hostSkipReason({ client: 'codex', entrypoint: 'cli' }, codexOff)).toBe('codex-off');
-      expect(hostSkipReason({ client: 'claude-code', entrypoint: 'sdk-cli' }, codexOff)).toBeNull();
-      expect(hostSkipReason({ client: 'claude-code', entrypoint: 'cli' }, codexOff)).toBeNull();
+  forAll('a session has a file of its own or none, what cannot be read in it takes nothing else away, and a new one removes those of a week ago',
+    [fc.oneof(fc.string(), fc.constantFrom('../../../etc/passwd', 'a/b/c/d', '...', 'x'.repeat(300))), fc.array(fc.string())], (session, garbage) => {
+      machine();
+      for (const days of [6, 8]) {
+        appendLedger(`${days} days old`, new Set(), ['k']);
+        fs.utimesSync(fileOf(`${days}daysold`), 0, Date.now() / 1000 - days * 86_400);
+      }
+      const name = session.replace(/[^\w-]/g, '').slice(0, 80);
+      const hasOne = name.length >= 4;
+      appendLedger(session, new Set(), ['one', 't:1']);
+      expect(new Set(fs.readdirSync(folder()))).toEqual(new Set(['6daysold.json', `${hasOne ? name : '8daysold'}.json`]));
+      if (hasOne) fs.appendFileSync(fileOf(name), garbage.map((line) => `\n[${line.replaceAll('\n', '')}`).join(''));
+      appendLedger(session, new Set(), ['two']);
+      const keys = [...loadLedger(session)];
+      expect(keys).toEqual(hasOne ? expect.arrayContaining(['one', 't:1', 'two']) : []);
+      expect([resetLedger(session), loadLedger(session).size]).toEqual([hasOne ? keys.length : null, 0]);
     });
 
-    it('기본: 헤드리스(sdk-cli)·Codex 프롬프트에도 지금처럼 주입한다', async () => {
-      expect(await injectAndRecord(Q, '/tmp/proj', 'daemon', 'sess-host-default-1', { client: 'claude-code', entrypoint: 'sdk-cli' })).toContain('deploy pipeline publishes');
-      expect(await injectAndRecord(Q, '/tmp/proj', 'daemon', 'sess-host-default-2', { client: 'codex' })).toContain('deploy pipeline publishes');
-    }, 30_000);
-
-    it('MEMORY_BANK_INJECT_HEADLESS=0: sdk-* 세션은 검색 없이 skipped/headless, 대화형 세션은 그대로 주입', async () => {
-      process.env.MEMORY_BANK_INJECT_HEADLESS = '0';
-      const r = await core.computeInjectResult(Q, '/tmp/proj', 'daemon', 'sess-host-headless-1', { client: 'claude-code', entrypoint: 'sdk-cli', req_id: 'req-host-1' });
-      expect(r).toEqual({ context: '', ledgerKeys: [] });
-      const last = readLog().at(-1)!;
-      expect(last).toMatchObject({ status: 'skipped', reason: 'headless', via: 'daemon', client: 'claude-code', entrypoint: 'sdk-cli', req_id: 'req-host-1', has_session: true });
-      expect(last.embed_ms, '건너뛴 프롬프트에 임베딩을 계산하지 않는다').toBeUndefined();
-      expect(await injectAndRecord(Q, '/tmp/proj', 'daemon', 'sess-host-headless-2', { client: 'claude-code', entrypoint: 'cli' })).toContain('deploy pipeline publishes');
-    }, 30_000);
-
-    it('MEMORY_BANK_INJECT_CODEX=0: Codex 프롬프트는 skipped/codex-off, Claude Code 는 그대로 주입', async () => {
-      process.env.MEMORY_BANK_INJECT_CODEX = '0';
-      const r = await core.computeInjectResult(Q, '/tmp/proj', 'fallback', 'sess-host-codex-1', { client: 'codex' });
-      expect(r).toEqual({ context: '', ledgerKeys: [] });
-      expect(readLog().at(-1)!).toMatchObject({ status: 'skipped', reason: 'codex-off', via: 'fallback', client: 'codex' });
-      expect(await injectAndRecord(Q, '/tmp/proj', 'daemon', 'sess-host-codex-2', { client: 'claude-code', entrypoint: 'sdk-cli' })).toContain('deploy pipeline publishes');
-    }, 30_000);
-  });
+  forAll<[unknown]>('a session is named in the log by a hash of its id', [fc.jsonValue()], (id) => {
+    const isId = typeof id === 'string' && id !== '';
+    expect(sessionKey(id)).toEqual(isId ? expect.stringMatching(/^[0-9a-f]{12}$/) : undefined);
+    if (isId) expect([sessionKey(id), sessionKey(`${id}x`) === sessionKey(id)]).toEqual([sessionKey(String(id)), false]);
+  }, { examples: [['session-1'], [7], [{}]] });
 });
