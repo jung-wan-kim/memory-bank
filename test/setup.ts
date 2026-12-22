@@ -33,10 +33,10 @@ import { afterAll, beforeEach } from 'vitest';
 
 const CLOSED_LLM_BASE_URL = 'http://127.0.0.1:9';
 
-let root: string | null = null;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-bank-vitest-'));
+process.env.MEMORY_BANK_TEST_ROOT = root; // test/kit/world.ts makes its folders here
 
 function tempDir(name: string): string {
-  if (root === null) root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-bank-vitest-'));
   const dir = path.join(root, name);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
@@ -66,5 +66,5 @@ applyDefaults();
 beforeEach(applyDefaults);
 
 afterAll(() => {
-  if (root !== null) fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true });
 });
