@@ -21,6 +21,13 @@ The memory-bank plugin registers 11 MCP tools. Their full names are
 Every tool returns errors as text content with `isError: true` (invalid parameters, file not found, a
 range outside the file, a failed search, and — for `ask_avatar` — an LLM call that failed).
 
+A text that is passed to a tool holds at most 10,000 characters (a query or a question), 4096 (`path`), 500 (a project
+path), 200 (a name or an id) or 64 (a tag). A longer one is refused before anything is searched.
+
+One answer holds at most 100,000 characters. A longer one is cut and ends with `_Output truncated: N characters is
+more than one answer holds. …_`: ask for less then, with a smaller `limit` or a narrower filter. A JSON answer of
+`search` is never cut, and `read` and `search_ontology` have lower limits of their own.
+
 ## search
 
 Search past conversations by meaning, by keyword, or both.
@@ -165,8 +172,8 @@ Read a conversation, or a line range of it, as Markdown.
   as that call rendered it, so keep `full` the same while following it.
 - A range outside the file is an error that names the file's line count; `startLine` after `endLine` is an
   error; a `startChar` past the end of its message is an error. None returns an empty answer.
-- Only files under the conversation archive (and `~/.claude/projects`) can be read. A symlink inside them
-  that leads outside is refused.
+- Only files under the conversation archive, `~/.claude/projects` and the source folders of the agents set in
+  `MEMORY_BANK_AGENT_SOURCES` can be read. A symlink inside them that leads outside is refused.
 - Dates and numbers are written in the locale of the session that calls.
 
 ## search_facts
@@ -304,14 +311,14 @@ returned with `isError: true`. The text keeps the usual layout (confidence 0%), 
 `isError`: an answer the stored facts cannot support is a normal result, a failed call is an error.
 
 The LLM runs with the settings of the session that asked (account, endpoint, model). A session that could not
-hand all of them to the shared server — a value over the size limits, or a relative path it had no working
-directory to resolve — gets no LLM call at all: the result is an error that names those settings
-(`isError: true`). Its other tools are not affected.
+hand all of them to the shared server — a relative path, and no working directory to resolve it against — gets no
+LLM call at all: the result is an error that names those settings (`isError: true`). Its other tools are not affected.
 
 ## tag_fact
 
-Add, remove or replace a fact's labels. When consolidation changes the wording,
-the prior `verified` review goes into history. Other labels remain on the fact.
+Add, remove or replace a fact's labels. A call that passes more than one of `set`, `add` and `remove` applies them in
+that order and does all of it or nothing: after an error the labels are as they were. When consolidation changes the
+wording, the prior `verified` review goes into history. Other labels remain on the fact.
 
 **Tool name:** `mcp__plugin_memory-bank_memory-bank__tag_fact`
 

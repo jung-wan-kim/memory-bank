@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
+import path from 'node:path';
+import { serverEnvKind } from '../src/shared-identity.js';
+import { REPO } from './kit/world.js';
+
+/**
+ * What code may not do because of where it runs. A shared server is one process for many sessions and belongs to none of
+ * them: with its own directory, environment or language it would answer one session with what is another's. That shows in
+ * no test of a single call, so the text of every module a server can load is checked.
+ */
+const linesOf = (file: string): string[] => fs.readFileSync(path.join(REPO, file), 'utf8').split('\n');
+
+/** The entry files and all they import, also later, by a path that is written out. */
+function loadedBy(...entries: string[]): string[] {
+  const files = new Set(entries);
+  for (const file of files) {
+    for (const [, target] of linesOf(file).join('\n').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*'(\.[^']+)\.js'/g)) {
+      files.add(path.join(path.dirname(file), `${target}.ts`));
+    }
+  }
+  return [...files].sort();
+}
+
+function under(folder: string): string[] {
+  const names = fs.existsSync(path.join(REPO, folder)) ? fs.readdirSync(path.join(REPO, folder), { recursive: true, encoding: 'utf8' }) : [];
+  return names.filter((name) => /\.(ts|js|mjs|cjs)$/.test(name)).map((name) => path.join(folder, name));
+}
+
+const SERVER = loadedBy('src/shared-server.ts', 'src/inject-daemon.ts');
+const SESSION_ONLY = ['src/own-cwd.ts', 'src/relay.ts', 'src/supervisor.ts', 'src/mcp-server.ts', 'src/stdio-server.ts'];
+
+/** Lines that break the rule, lines that do not, and the files that may, each with the reason. */
+type Rule = [rule: string, pattern: RegExp, breaks: string[], fine: string[], except?: Record<string, string>];
+const RULES: Rule[] = [
+  ['asks for the working directory of its process', /\bprocess\.(cwd|chdir)\s*\(/, ['const here = process.cwd();', 'process.chdir(dir)'], ['ctx.cwd']],
+  ['resolves a path against that directory', /\bpath\.resolve\((?:[^(),]|\([^()]*\))*\)/, ['path.resolve(file)', 'path.resolve(os.homedir())'],
+    ['path.resolve(base, file)'], {
+    'src/project-family.ts': 'the home directory, and the directory of a session, which is absolute',
+    'src/read-guard.ts': 'an absolute path, or one that was made absolute',
+    'src/test-guard.ts': 'settings of the server: a relative one was made absolute before the server started',
+  }],
+  ['starts a process', /'(node:)?(child_process|worker_threads|cluster)'/, ["import { spawn } from 'node:child_process';"], ["import net from 'node:net';"], {
+    'src/deps-heal.ts': 'npm, for an install that lacks a module',
+    'src/proc.ts': 'ps, with an environment of its own',
+    'src/node-abi.ts': 'a server only reads an error with it',
+  }],
+  ['asks a model', /'@anthropic-ai\//, ["import { query } from '@anthropic-ai/claude-agent-sdk';"], [], { 'src/llm.ts': 'with the settings of the call' }],
+  ['reads the LLM settings of a session', /\.childEnv\b/, ['spawn(program, { env: ctx.childEnv })'], ['sessionLlmEnv(ctx)'], {
+    'src/session-context.ts': 'the one check that all of them arrived',
+    'src/avatar-responder.ts': 'hands down what was checked',
+    'src/llm.ts': 'uses what was checked',
+  }],
+  ['uses the whole environment of its process', /\bprocess\.env(?![.[\w])|\b(process\.)?env\[(?!')/,
+    ['spawn(program, { env: process.env })', 'process.env[name]'], ['process.env.HOME', "env['HOME']"], {
+      'src/inject-host-skip.ts': 'reads names of it', 'src/paths.ts': 'reads names of it', 'src/test-guard.ts': 'reads names of it',
+      'src/shared-identity.ts': 'picks by kind', 'src/shared-server.ts': 'works out which server it is', 'src/node-abi.ts': 'not in a server',
+      'src/llm.ts': 'what a session declared goes on top',
+    }],
+  ['writes or orders in the language of its process', /\.toLocale\w*\(\s*\)|\.localeCompare\(\s*[^(),]+\s*\)|\bIntl\.\w+\(\s*\)/,
+    ['date.toLocaleString()', 'a.localeCompare(b)', 'new Intl.DateTimeFormat().format(0)'], ['date.toLocaleString(locale)', 'a.localeCompare(b, locale)']],
+];
+
+describe('no module a server loads', () => {
+  it('is missed by these rules, or meant for the process of a session', () => {
+    expect(SERVER.length).toBeGreaterThan(40);
+    expect(SERVER).toEqual(expect.arrayContaining(['src/search.ts', 'src/server-core.ts', 'src/llm.ts', 'src/inject-core.ts', 'src/avatar-responder.ts']));
+    expect(SERVER.filter((file) => SESSION_ONLY.includes(file))).toEqual([]);
+  });
+
+  it.each(RULES)('%s', (_, pattern, breaks, fine, except = {}) => {
+    expect([breaks.every((line) => pattern.test(line)), fine.some((line) => pattern.test(line))]).toEqual([true, false]);
+    const found = SERVER.flatMap((file) => linesOf(file).filter((line) => pattern.test(line)).map((line) => `${file}: ${line.trim()}`));
+    expect(found.filter((line) => !Object.hasOwn(except, line.split(':')[0]))).toEqual([]);
+  });
+
+  it('reads a variable that a server is not started with', () => {
+    const read = (text: string): string[] => [...text.matchAll(/\benv(?:\.([A-Z]\w+)|\['([^']+)'\])/g)].map(([, name, quoted]) => name ?? quoted);
+    const lost = (names: string[]): string[] => names.filter((name) => !['identity', 'passthrough'].includes(String(serverEnvKind(name))));
+    expect(lost(read("process.env.HOME env['SHELL_SECRET'] env.CLAUDE_PROJECT_DIR process.env.ANTHROPIC_BASE_URL env.LANG"))).toEqual([
+      'SHELL_SECRET', 'CLAUDE_PROJECT_DIR', 'ANTHROPIC_BASE_URL', 'LANG',
+    ]);
+    const names = SERVER.flatMap((file) => read(linesOf(file).join('\n')));
+    expect(names).toEqual(expect.arrayContaining(['MEMORY_BANK_DB_PATH', 'MEMORY_BANK_CONFIG_DIR', 'TEST_ARCHIVE_DIR']));
+    // Whoever starts a server has looked at the switch, so one that runs may read it as "not off".
+    expect(lost(names).filter((name) => name !== 'MEMORY_BANK_SHARED_SERVER')).toEqual([]);
+  });
+});
+
+describe('in the whole source', () => {
+  it('the process of a session loads modules of node and nothing else: no database, no model, no MCP SDK', () => {
+    const bundle = linesOf('dist/mcp-server.js');
+    const imported = bundle.flatMap((line) => /^import\s[^'"]*["']([^'"]+)["'];?$/.exec(line)?.[1] ?? []);
+    expect(imported.length).toBeGreaterThan(5);
+    expect(imported.filter((name) => !isBuiltin(name))).toEqual([]);
+    expect(bundle.filter((line) => /^\/\/ .*node_modules\//.test(line))).toEqual([]); // a module that was taken in says where it is from
+  });
+
+  it('nothing is loaded with require, which a bundle of modules does not have, except the native module that may not fit', () => {
+    const uses = under('src').filter((file) => linesOf(file).some((line) => /\brequire\s*\(|\bcreateRequire\b/.test(line)));
+    expect(uses).toEqual(['src/node-abi.ts']);
+  });
+
+  it('what a session was shown is noted only after it was shown, and forgotten only after a compaction', () => {
+    const files = ['src', 'scripts', 'cli', 'ui', 'hooks'].flatMap(under).filter((file) => file !== 'src/inject-ledger.ts');
+    /** Where a name is used, with the lines up to there. */
+    const usesOf = (name: RegExp) => files.flatMap((file) => {
+      const lines = linesOf(file);
+      return lines.flatMap((line, i) => (name.test(line) && !line.startsWith('import') ? [{ file, lines: lines.slice(0, i + 1) }] : []));
+    });
+    const notes = usesOf(/\bappendLedger\b/);
+    expect(notes.length).toBeGreaterThan(1);
+    expect(notes.filter(({ lines }) => !/!err\b|\bdelivered\b|await print\(/.test(lines.slice(-3).join('\n')))).toEqual([]);
+    const forgets = usesOf(/\bresetLedger\b/);
+    expect(forgets.map(({ file }) => file)).toEqual(['scripts/ledger-reset-hook.js']);
+    expect(forgets[0].lines.join('\n')).toMatch(/source !== 'compact'\) return/);
+    expect(usesOf(/['/]inject-ledger['/]/)).toEqual([]);
+  });
+});

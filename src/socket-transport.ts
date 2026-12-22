@@ -1,64 +1,38 @@
 import type net from 'node:net';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { JSONRPCMessageSchema, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, JSONRPCMessageSchema, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 
-/**
- * MCP over one connection of the shared server's unix socket: newline-delimited JSON-RPC, the same framing as
- * stdio. The connection's first line (the hello) is not MCP and is handled before this transport exists; the
- * owner of the socket feeds every later line in through receive().
- */
+/** MCP over one connection of the shared server's socket. Its owner reads the lines and hands them to receive(). */
 export class SocketTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
 
-  /** Lines that arrived before the MCP server took the transport over. */
-  private pending: string[] | null = [];
-  private closed = false;
-
   constructor(private readonly socket: net.Socket) {}
 
-  async start(): Promise<void> {
-    const pending = this.pending ?? [];
-    this.pending = null;
-    for (const line of pending) this.deliver(line);
-  }
+  async start(): Promise<void> {}
 
-  /** One line from the peer, without its newline. */
   receive(line: string): void {
-    if (this.closed || line === '') return;
-    if (this.pending !== null) this.pending.push(line);
-    else this.deliver(line);
-  }
-
-  private deliver(line: string): void {
-    let message: JSONRPCMessage;
-    try {
-      message = JSONRPCMessageSchema.parse(JSON.parse(line));
-    } catch (error) {
-      this.onerror?.(error instanceof Error ? error : new Error(String(error)));
-      return;
-    }
-    this.onmessage?.(message);
+    let given: { id?: unknown } | null = null;
+    try { given = JSON.parse(line); } catch { /* not a message, so there is nobody to answer */ }
+    const { success, data } = JSONRPCMessageSchema.safeParse(given);
+    if (success) return this.onmessage?.(data);
+    const id = given?.id;
+    if (typeof id !== 'string' && typeof id !== 'number') return;
+    this.write({ jsonrpc: '2.0', id, error: { code: ErrorCode.InvalidRequest, message: 'not a valid request' } });
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
-    // The session left while its call was running: there is nobody to answer.
-    if (this.closed || this.socket.destroyed) return;
-    this.socket.write(JSON.stringify(message) + '\n');
+    this.write(message);
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    if (!this.socket.destroyed) this.socket.end();
+    this.socket.destroySoon();
     this.onclose?.();
   }
 
-  /** The connection is gone (the owner of the socket saw it close). */
-  peerClosed(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.onclose?.();
+  /** A session may leave while its call runs: then nobody waits for the answer. */
+  private write(message: object): void {
+    if (!this.socket.destroyed) this.socket.write(`${JSON.stringify(message)}\n`);
   }
 }
