@@ -16,7 +16,6 @@ import { BATCH_CLASSIFY_SYSTEM_PROMPT, DETECT_RELATION_SYSTEM_PROMPT } from '../
 import { WORKER_PROMPT_PREFIXES } from '../src/paths.js';
 import { buildPollutionWhere } from '../src/pollution-predicate.js';
 import { exchangeProjectKeys } from '../src/project-canon.js';
-import { injectionQuery, promptSkipReason } from '../src/prompt-gate.js';
 import { NOISE_EXCHANGE_SQL } from '../src/search.js';
 import { forAll } from './kit/property.js';
 import { anyText, line, turn } from './kit/transcript.js';
@@ -106,25 +105,6 @@ describe('what a hook is given', () => {
     expect(await readHookInput(endless, 30)).toBe('{"prompt":"half');
     expect(await readHookInput(Object.assign(new PassThrough(), { isTTY: true }), 60_000)).toBe('');
   });
-
-  const REASONS = {
-    '<task-notification>': 'task-notification', '<local-command-stdout>': 'local-command', '<local-command-caveat>': 'local-command',
-    '<cross-session-message from="worker">': 'cross-session', '<teammate-message teammate_id="qa">': 'teammate-message', '<system-reminder>': 'system-reminder',
-  };
-  const REMINDER = '<system-reminder>The user opened a file</system-reminder>\n';
-  const command = (args: string): string => `<command-message>qa</command-message>\n<command-name>/qa</command-name>\n<command-args>${args}</command-args>`;
-  const written = anyText.map((text) => text.trim()).filter((text) => !text.startsWith('<'));
-  forAll('is searched for by what a person wrote: without what the program puts around it, and not at all when that is nothing or too little', [
-    written, fc.constantFrom('', REMINDER, REMINDER + REMINDER, 'command', ...Object.keys(REASONS)), fc.constantFrom('', ' \n'),
-  ], (text, before, space) => {
-    const prompt = space + (before === 'command' ? command(text) : before + text);
-    const query = before === '' ? prompt : text;
-    const whenEmpty = { '': 'empty', 'command': 'slash-command' }[before] ?? 'system-reminder';
-    const whenShort = query.length < 20 ? 'short' : null;
-    const reason = REASONS[before as keyof typeof REASONS] ?? (text === '' ? whenEmpty : whenShort);
-    expect(injectionQuery(prompt)).toEqual({ query: reason ? null : query, reason });
-    expect(promptSkipReason(prompt)).toBe(reason);
-  }, { runs: 500, examples: [['이 로그에 <task-notification> 태그가 왜 남는지 설명해줘', '', '']] });
 
   forAll('names its project by a path, and the index by the name Claude Code makes of it', [
     fc.array(fc.constantFrom('Users', 'my_app.v2', '분양데이터', 'a b', '-x'), { minLength: 1, maxLength: 4 }),

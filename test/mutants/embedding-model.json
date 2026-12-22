@@ -1,0 +1,140 @@
+[
+  {
+    "id": "tie-goes-to-the-last",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "becomes the tokens",
+    "source": "src/tokenizer.ts",
+    "from": "if (before.score + score > chosen.score)",
+    "to": "if (before.score + score >= chosen.score)"
+  },
+  {
+    "id": "only-the-best-way-kept",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "becomes the tokens",
+    "source": "src/tokenizer.ts",
+    "from": "  for (const before of cuts) {\n",
+    "to": "  for (const before of cuts.length ? [cuts.reduce((a, b) => (b.score > a.score ? b : a))] : []) {\n"
+  },
+  {
+    "id": "unknown-run-not-joined",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "becomes the tokens",
+    "source": "src/tokenizer.ts",
+    "from": "if (cut.piece !== UNKNOWN || pieces.at(-1) !== UNKNOWN) pieces",
+    "to": "pieces"
+  },
+  {
+    "id": "tilde-made-plain",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "becomes the tokens",
+    "source": "src/tokenizer.ts",
+    "from": ".split('\\uFF5E').map((part) => part.normalize('NFKC')).join('\\uFF5E')",
+    "to": ".normalize('NFKC')"
+  },
+  {
+    "id": "end-mark-kept",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "becomes the tokens",
+    "source": "src/tokenizer.ts",
+    "from": "return [START, ...tokens, END].slice(0, MAX_TOKENS);",
+    "to": "return [START, ...tokens.slice(0, MAX_TOKENS - 2), END];"
+  },
+  {
+    "id": "half-a-download-is-the-model",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "fetched whole",
+    "source": "src/embeddings.ts",
+    "from": "    env.cacheDir = own;",
+    "to": "    env.cacheDir = MODELS;"
+  },
+  {
+    "id": "cut-off-downloads-stay",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "fetched whole",
+    "source": "src/embeddings.ts",
+    "from": "  removeCutOffDownloads();\n",
+    "to": "\n"
+  },
+  {
+    "id": "length-rounded-once",
+    "bugs": [],
+    "test": "test/embedding-model.test.ts",
+    "name": "to the bit",
+    "source": "src/embeddings.ts",
+    "from": "Math.fround(sum + x * x)",
+    "to": "sum + x * x"
+  },
+  {
+    "id": "loading-is-told-to-the-session",
+    "bugs": [
+      "B0-030"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "loaded once",
+    "source": "src/embeddings.ts",
+    "from": "console.error(`Loading",
+    "to": "console.log(`Loading"
+  },
+  {
+    "id": "baseline-of-half-the-probes",
+    "bugs": [
+      "B2-068"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "loaded once",
+    "source": "src/embeddings.ts",
+    "from": "const probes = once(async () => {\n  const vectors: number[][] = [];\n  for (",
+    "to": "const vectors: number[][] = [];\nconst probes = (async (): Promise<number[][]> => {\n  if (vectors.length === 0) for ("
+  },
+  {
+    "id": "a-thread-for-every-core",
+    "bugs": [
+      "I-store-new-threads"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "fetched whole",
+    "source": "src/embeddings.ts",
+    "from": "'model_quantized.onnx'), ONE_THREAD)",
+    "to": "'model_quantized.onnx'))"
+  },
+  {
+    "id": "options-with-the-bytes",
+    "bugs": [
+      "I-store-new-threads"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "fetched whole",
+    "source": "src/embeddings.ts",
+    "from": "ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), ONE_THREAD)",
+    "to": "ort.InferenceSession.create(fs.readFileSync(path.join(FOLDER, 'onnx', 'model_quantized.onnx')), ONE_THREAD)"
+  },
+  {
+    "id": "no-word-in-front",
+    "bugs": [
+      "BX-020"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "loaded once",
+    "source": "src/embeddings.ts",
+    "from": "EMBEDDING_MODEL.toLowerCase().includes('e5') ?",
+    "to": "EMBEDDING_MODEL === '' ?"
+  },
+  {
+    "id": "model-loaded-by-everyone",
+    "bugs": [
+      "B2-068"
+    ],
+    "test": "test/embedding-model.test.ts",
+    "name": "loaded once",
+    "source": "src/embeddings.ts",
+    "from": "  return () => made ??= make().catch(",
+    "to": "  return () => made = make().catch("
+  }
+]

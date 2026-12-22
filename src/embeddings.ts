@@ -1,23 +1,95 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { env as library, pipeline, type FeatureExtractionPipeline } from '@xenova/transformers';
 import ort from 'onnxruntime-node';
-import { EMBEDDED_CHARS, EMBEDDING_MODEL, EMBEDDING_VERSION, exchangeText } from './embedding-version.js';
+import { DEFAULT_MODEL, EMBEDDED_CHARS, EMBEDDING_MODEL, EMBEDDING_VERSION, exchangeText } from './embedding-version.js';
+import { readJson, replaceFile } from './files.js';
+import { getIndexDir } from './paths.js';
+import { isRunning } from './proc.js';
+import { buildVocabulary, readVocabulary, tokenize, type PieceList } from './tokenizer.js';
 
 export { EMBEDDING_MODEL, EMBEDDING_VERSION };
+
 export type EmbeddingMode = 'query' | 'passage';
+type Embed = (text: string) => Promise<ArrayLike<number>>;
 
 /**
  * One thread. The runtime starts one for every core, which spend four to nine times the processor time of one on texts
- * this short, waiting for each other. The pipeline below hands over the bytes of the model, and with bytes this version
- * of the runtime ignores all options; so it gets the file they were read from.
+ * this short, waiting for each other. It reads these options only when it is given the model as a file, not as bytes.
  */
-const createSession = ort.InferenceSession.create.bind(ort.InferenceSession) as (model: string | Buffer, options: object) => Promise<ort.InferenceSession>;
-ort.InferenceSession.create = ((model: Buffer) => {
-  const file = path.join(library.cacheDir, EMBEDDING_MODEL, 'onnx', 'model_quantized.onnx');
-  const isThere = fs.statSync(file, { throwIfNoEntry: false })?.size === model.byteLength; // not when the folder cannot be written to
-  return createSession(isThere ? file : model, { executionProviders: ['cpu'], intraOpNumThreads: 1, interOpNumThreads: 1 });
-}) as typeof ort.InferenceSession.create;
+const ONE_THREAD = { intraOpNumThreads: 1, interOpNumThreads: 1 };
+
+const MODELS = process.env.MEMORY_BANK_MODEL_DIR || path.join(getIndexDir(), 'models');
+const FOLDER = path.join(MODELS, DEFAULT_MODEL);
+
+/**
+ * Let transformers.js fetch the model, into a folder that gets its name when all of it is there: a download that was
+ * cut off is never taken for the model.
+ */
+async function fetchDefaultModel(): Promise<void> {
+  const own = `${FOLDER}.${process.pid}`;
+  try {
+    const { env, pipeline } = await import('@xenova/transformers');
+    env.cacheDir = own;
+    await (await pipeline('feature-extraction', DEFAULT_MODEL)).dispose();
+    fs.renameSync(path.join(own, DEFAULT_MODEL), FOLDER);
+  } catch (error) {
+    if (!fs.existsSync(FOLDER)) throw error; // else another process was first
+  } finally {
+    fs.rmSync(own, { recursive: true, force: true });
+  }
+}
+
+/** What is left of the downloads of processes that ended before they were done. */
+function removeCutOffDownloads(): void {
+  const parent = path.dirname(FOLDER);
+  fs.mkdirSync(parent, { recursive: true });
+  for (const name of fs.readdirSync(parent)) {
+    const [, pid] = name.split(`${path.basename(FOLDER)}.`);
+    if (pid && !isRunning(Number(pid))) fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+  }
+}
+
+/** The default model without transformers.js, which takes most of a second and 500 MB to get ready. */
+async function loadDefaultModel(): Promise<Embed> {
+  removeCutOffDownloads();
+  if (!fs.existsSync(FOLDER)) await fetchDefaultModel();
+  const vocabularyFile = path.join(FOLDER, 'vocabulary.bin');
+  if (!fs.existsSync(vocabularyFile)) {
+    const tokenizer = readJson<{ model: { vocab: PieceList } }>(path.join(FOLDER, 'tokenizer.json'));
+    replaceFile(vocabularyFile, buildVocabulary(tokenizer!.model.vocab));
+  }
+  const vocabulary = readVocabulary(fs.readFileSync(vocabularyFile));
+  const session = await ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), ONE_THREAD);
+  return async (text) => {
+    const tokens = tokenize(vocabulary, text);
+    const input = (valueOf: (token: number) => number): ort.Tensor =>
+      new ort.Tensor('int64', BigInt64Array.from(tokens, (token) => BigInt(valueOf(token))), [1, tokens.length]);
+    const { last_hidden_state: hidden } = await session.run({
+      input_ids: input((token) => token), attention_mask: input(() => 1), token_type_ids: input(() => 0),
+    });
+    return meanOf(hidden.data as Float32Array, tokens.length);
+  };
+}
+
+/** The mean of the vectors of the tokens, with length 1. Rounded to 32 bits at each step, as the stored vectors were. */
+function meanOf(hidden: Float32Array, tokens: number): Float32Array {
+  const mean = new Float32Array(hidden.length / tokens);
+  mean.forEach((_, i) => {
+    let sum = 0;
+    for (let at = i; at < hidden.length; at += mean.length) sum += hidden[at];
+    mean[i] = sum / tokens;
+  });
+  const length = Math.fround(mean.reduce((sum, x) => Math.fround(sum + x * x), 0) ** 0.5);
+  return mean.map((x) => x / length);
+}
+
+/** A model the user chose (MEMORY_BANK_EMBEDDING_MODEL): whatever transformers.js can run. */
+async function loadChosenModel(): Promise<Embed> {
+  const { env, pipeline } = await import('@xenova/transformers');
+  env.cacheDir = MODELS;
+  const extract = await pipeline('feature-extraction', EMBEDDING_MODEL);
+  return async (text) => (await extract(text, { pooling: 'mean', normalize: true })).data as Float32Array;
+}
 
 /** `make` at the first call; whoever calls meanwhile or later gets the same result, and a failure is tried again. */
 function once<T>(make: () => Promise<T>): () => Promise<T> {
@@ -29,35 +101,33 @@ function once<T>(make: () => Promise<T>): () => Promise<T> {
 }
 
 let ready = false;
-const model = once(async (): Promise<FeatureExtractionPipeline> => {
+const model = once(async (): Promise<Embed> => {
   // To stderr: what a hook prints on stdout goes into the session.
   console.error(`Loading embedding model ${EMBEDDING_MODEL} (first run may take time)...`);
-  const loaded = await pipeline('feature-extraction', EMBEDDING_MODEL);
+  const embed = await (EMBEDDING_MODEL === DEFAULT_MODEL ? loadDefaultModel : loadChosenModel)();
   console.error('Embedding model loaded');
   ready = true;
-  return loaded;
+  return embed;
 });
 
 export const initEmbeddings = async (): Promise<void> => { await model(); };
 export const embeddingsReady = (): boolean => ready;
+
 /** Vectors of the last queries: a search asks for the same one twice. */
 const QUERIES_KEPT = 32; // configurable-ok
 const queries = new Map<string, number[]>();
 
-/** The vector of a stored text or of what someone looks for: the e5 models tell the two apart by a word in front. */
+/** The vector of a stored text ('passage') or of what someone looks for ('query'): the e5 models tell the two apart by a word in front. */
 export async function generateEmbedding(text: string, mode: EmbeddingMode = 'passage'): Promise<number[]> {
   const known = mode === 'query' ? queries.get(text) : undefined;
-  const embedding = known ?? await embed(EMBEDDING_MODEL.toLowerCase().includes('e5') ? `${mode}: ` : '', text);
+  const prefix = EMBEDDING_MODEL.toLowerCase().includes('e5') ? `${mode}: ` : '';
+  const embedding = known ?? Array.from(await (await model())(prefix + text.slice(0, EMBEDDED_CHARS)));
   if (mode === 'query') {
     queries.delete(text);
     queries.set(text, embedding);
     if (queries.size > QUERIES_KEPT) queries.delete(queries.keys().next().value as string);
   }
   return embedding.slice();
-}
-async function embed(prefix: string, text: string): Promise<number[]> {
-  const output = await (await model())(prefix + text.slice(0, EMBEDDED_CHARS), { pooling: 'mean', normalize: true });
-  return Array.from(output.data as Float32Array);
 }
 
 export const generateExchangeEmbedding = (userMessage: string, assistantMessage: string, toolNames?: string[]): Promise<number[]> =>

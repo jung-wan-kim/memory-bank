@@ -8,7 +8,7 @@
   {"id": "much-is-forgotten", "bugs": [], "test": "test/live-index.test.ts", "source": "src/live-index.ts", "from": "          forSync.add(file);\n          continue;", "to": "          continue;"},
   {"id": "changed-while-a-sync-ran", "bugs": [], "test": "test/live-index.test.ts", "source": "src/live-index.ts", "from": "      return false; // a sync runs", "to": "      return true; // a sync runs"},
   {"id": "said-to-be-whole-without-vectors", "bugs": [], "test": "test/live-index.test.ts", "source": "src/sync.ts", "from": "const source = vectorsLater ? null : conversation.source;", "to": "const source = conversation.source;"},
-  {"id": "reads-a-conversation-from-its-start-every-time", "bugs": [], "test": "test/live-index.test.ts", "source": "src/sync.ts", "from": "        const source = vectorsLater ? null : conversation.source;\n", "to": "        if (vectorsLater) continue;\n        const source = conversation.source;\n"},
+  {"id": "reads-a-conversation-from-its-start-every-time", "bugs": [], "test": "test/live-index.test.ts", "source": "src/sync.ts", "from": "        const source = vectorsLater ? null : conversation.source;\n", "to": "        if (vectorsLater) return;\n        const source = conversation.source;\n"},
   {"id": "prompts-name-no-conversation", "bugs": [], "test": "test/live-index.test.ts", "name": "the hook of a prompt", "source": "src/inject-daemon.ts", "from": "  if (theirs === own) live?.follow(request.transcript);\n", "to": "\n"},
   {"id": "a-session-with-another-database-is-followed", "bugs": [], "test": "test/live-index.test.ts", "name": "the hook of a prompt", "source": "src/inject-daemon.ts", "from": "  if (theirs === own) live?.follow", "to": "  live?.follow"}
 ]

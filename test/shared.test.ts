@@ -149,7 +149,7 @@ describe('conversation folders', () => {
     fs.chmodSync(path.join(root, 'p', 's', 'subagents'), 0o700);
     expect(files.map((f) => path.relative(root, f.path))).toEqual(['linked/x.jsonl', 'p/x.jsonl']);
     expect(unreadable.map((u) => path.relative(root, u.path))).toEqual(['gone', 'linked/s/subagents', 'p/s/subagents']);
-    expect(listConversations(path.join(root, 'nothing'))).toEqual({ files: [], unreadable: [], excluded: [] });
+    expect(listConversations(path.join(root, 'nothing'))).toEqual({ files: [], unreadable: [], excluded: [], temporary: [] });
   });
 });
 

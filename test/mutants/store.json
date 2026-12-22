@@ -1,248 +1,861 @@
 [
-  {"id": "turn-in-pieces", "bugs": ["B0-062"], "test": "test/exchange-store.test.ts", "name": "written whole or not at all", "source": "src/db.ts",
+  {
+    "id": "turn-in-pieces",
+    "bugs": [
+      "B0-062"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "written whole or not at all",
+    "source": "src/db.ts",
     "from": "  return db.transaction(() => {\n    const stored = db.prepare(",
-    "to": "  return ((work: () => boolean) => ({ immediate: work }))(() => {\n    const stored = db.prepare(" },
-  {"id": "lock-at-the-first-write", "bugs": ["B0-063"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "  return ((work: () => boolean) => ({ immediate: work }))(() => {\n    const stored = db.prepare("
+  },
+  {
+    "id": "lock-at-the-first-write",
+    "bugs": [
+      "B0-063"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "  }).immediate(); // the lock before the first look",
-    "to": "  }).deferred(); // the lock before the first look" },
-  {"id": "version-of-an-old-model-written", "bugs": ["B0-037"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "  }).deferred(); // the lock before the first look"
+  },
+  {
+    "id": "version-of-an-old-model-written",
+    "bugs": [
+      "B0-037"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "embedding_version: vector ? EMBEDDING_VERSION : 0,",
-    "to": "embedding_version: 2," },
-  {"id": "shorter-state-replaces-the-longer", "bugs": ["B4-065"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "embedding_version: 2,"
+  },
+  {
+    "id": "shorter-state-replaces-the-longer",
+    "bugs": [
+      "B4-065"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "    if (stored.some((other) => other.line_end > exchange.lineEnd && isBeginningOf(exchange, other))) return false;\n",
-    "to": "" },
-  {"id": "rewritten-turn-is-refused", "bugs": ["I-store-015", "I-store-014"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": ""
+  },
+  {
+    "id": "rewritten-turn-is-refused",
+    "bugs": [
+      "I-store-015",
+      "I-store-014"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": " && isBeginningOf(exchange, other)))",
-    "to": "))" },
-  {"id": "older-snapshots-stay", "bugs": ["B4-064"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "))"
+  },
+  {
+    "id": "older-snapshots-stay",
+    "bugs": [
+      "B4-064"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "      deleteExchangeRows(db, id);\n    }\n    putRows(",
-    "to": "      if (id === exchange.id) deleteExchangeRows(db, id);\n    }\n    putRows(" },
-  {"id": "tool-calls-stay", "bugs": ["B4-062", "B4-063"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "      if (id === exchange.id) deleteExchangeRows(db, id);\n    }\n    putRows("
+  },
+  {
+    "id": "tool-calls-stay",
+    "bugs": [
+      "B4-062",
+      "B4-063"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "  db.prepare('DELETE FROM tool_calls WHERE exchange_id = ?').run(id);\n",
-    "to": "" },
-  {"id": "facts-are-not-told-of-a-new-row", "bugs": ["B4-066"], "test": "test/exchange-store.test.ts", "name": "whatever becomes of a turn", "source": "src/db.ts",
+    "to": ""
+  },
+  {
+    "id": "facts-are-not-told-of-a-new-row",
+    "bugs": [
+      "B4-066"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever becomes of a turn",
+    "source": "src/db.ts",
     "from": "      if (id !== exchange.id) queueReplaced(db, id, exchange);\n",
-    "to": "" },
-  {"id": "facts-read-under-the-lock", "bugs": ["B4-067"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": ""
+  },
+  {
+    "id": "facts-read-under-the-lock",
+    "bugs": [
+      "B4-067"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "  db.prepare('UPDATE exchange_repoints SET to_id = ? WHERE to_id = ?').run(by.id, old);\n",
-    "to": "  db.prepare('UPDATE exchange_repoints SET to_id = ? WHERE to_id = ?').run(by.id, old);\n  db.prepare('UPDATE facts SET source_exchange_ids = replace(source_exchange_ids, ?, ?) WHERE instr(source_exchange_ids, ?) > 0').run(old, by.id, old);\n" },
-  {"id": "all-of-a-tool-input-kept", "bugs": ["B4-071"], "test": "test/exchange-store.test.ts", "name": "of the input of a tool", "source": "src/db.ts",
+    "to": "  db.prepare('UPDATE exchange_repoints SET to_id = ? WHERE to_id = ?').run(by.id, old);\n  db.prepare('UPDATE facts SET source_exchange_ids = replace(source_exchange_ids, ?, ?) WHERE instr(source_exchange_ids, ?) > 0').run(old, by.id, old);\n"
+  },
+  {
+    "id": "all-of-a-tool-input-kept",
+    "bugs": [
+      "B4-071"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "of the input of a tool",
+    "source": "src/db.ts",
     "from": "  return kept === input ? input",
-    "to": "  return kept ? input" },
-  {"id": "vector-made-again-for-the-same-text", "bugs": ["B4-075"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "  return kept ? input"
+  },
+  {
+    "id": "vector-made-again-for-the-same-text",
+    "bugs": [
+      "B4-075"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "embedding ?? vectorOfSameText(db, exchange, stored);",
-    "to": "embedding;" },
-  {"id": "agent-forgotten", "bugs": ["I-store-032"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/db.ts",
+    "to": "embedding;"
+  },
+  {
+    "id": "agent-forgotten",
+    "bugs": [
+      "I-store-032"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/db.ts",
     "from": "exchange.codingAgent || db.prepare('SELECT coding_agent FROM exchanges WHERE archive_path = ? LIMIT 1').pluck().get(exchange.archivePath);",
-    "to": "exchange.codingAgent;" },
-  {"id": "log-grows-without-end", "bugs": ["B2-009"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/db.ts",
+    "to": "exchange.codingAgent;"
+  },
+  {
+    "id": "log-grows-without-end",
+    "bugs": [
+      "B2-009"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/db.ts",
     "from": "    db.pragma('journal_size_limit = 67108864');\n",
-    "to": "" },
-  {"id": "reading-opens-for-writing", "bugs": ["B2-072"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/db.ts",
+    "to": ""
+  },
+  {
+    "id": "reading-opens-for-writing",
+    "bugs": [
+      "B2-072"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/db.ts",
     "from": "new Database(file, { readonly: true, fileMustExist: true })",
-    "to": "initDatabase()" },
-  {"id": "deleted-by-a-replace-unnoticed", "bugs": ["I-store-042"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/db.ts",
+    "to": "initDatabase()"
+  },
+  {
+    "id": "deleted-by-a-replace-unnoticed",
+    "bugs": [
+      "I-store-042"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/db.ts",
     "from": "    db.pragma('recursive_triggers = ON');\n",
-    "to": "" },
-  {"id": "second-maker-fails", "bugs": ["B0-053", "I-store-077"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/db.ts",
+    "to": ""
+  },
+  {
+    "id": "second-maker-fails",
+    "bugs": [
+      "B0-053",
+      "I-store-077"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/db.ts",
     "from": "      if (!isLocked(error) || Date.now() > giveUpAt) throw error;\n",
-    "to": "      throw error;\n" },
-  {"id": "model-number-is-a-constant", "bugs": ["B0-035"], "test": "test/exchange-store.test.ts", "name": "every model has a number", "source": "src/embedding-version.ts",
+    "to": "      throw error;\n"
+  },
+  {
+    "id": "model-number-is-a-constant",
+    "bugs": [
+      "B0-035"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "every model has a number",
+    "source": "src/embedding-version.ts",
     "from": "RELEASED.indexOf(model) + 1 || RELEASED_VERSIONS_MAX + 1 + parseInt(digest.slice(0, 13), 16)",
-    "to": "3" },
-  {"id": "model-numbers-collide", "bugs": ["I-store-056"], "test": "test/exchange-store.test.ts", "name": "every model has a number", "source": "src/embedding-version.ts",
+    "to": "3"
+  },
+  {
+    "id": "model-numbers-collide",
+    "bugs": [
+      "I-store-056"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "every model has a number",
+    "source": "src/embedding-version.ts",
     "from": "RELEASED_VERSIONS_MAX + 1 + parseInt(digest.slice(0, 13), 16)",
-    "to": "1000 + (Array.from(model).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, digest.length - 64) % 1000000)" },
-  {"id": "one-relation-for-two-facts", "bugs": ["B1-038"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": "1000 + (Array.from(model).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, digest.length - 64) % 1000000)"
+  },
+  {
+    "id": "one-relation-for-two-facts",
+    "bugs": [
+      "B1-038"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "GROUP BY source_fact_id, relation_type, target_fact_id",
-    "to": "GROUP BY source_fact_id, target_fact_id" },
-  {"id": "empty-text-index-is-trusted", "bugs": ["B0-051", "I-store-040"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": "GROUP BY source_fact_id, target_fact_id"
+  },
+  {
+    "id": "empty-text-index-is-trusted",
+    "bugs": [
+      "B0-051",
+      "I-store-040"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "setMeta(db, TEXT_INDEX_BUILT, incomplete ? '0' : '1')",
-    "to": "setMeta(db, TEXT_INDEX_BUILT, '1')" },
-  {"id": "text-index-without-a-mark-stays-so", "bugs": ["B0-052"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": "setMeta(db, TEXT_INDEX_BUILT, '1')"
+  },
+  {
+    "id": "text-index-without-a-mark-stays-so",
+    "bugs": [
+      "B0-052"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "if (mark === undefined || incomplete) setMeta(",
-    "to": "if (incomplete) setMeta(" },
-  {"id": "text-index-about-other-rows-kept", "bugs": ["I-store-041"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": "if (incomplete) setMeta("
+  },
+  {
+    "id": "text-index-about-other-rows-kept",
+    "bugs": [
+      "I-store-041"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "  if (incomplete) db.exec(`INSERT INTO exchanges_fts(exchanges_fts) VALUES('delete-all')`);\n",
-    "to": "" },
-  {"id": "older-table-lacks-columns", "bugs": ["I-store-040"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "older-table-lacks-columns",
+    "bugs": [
+      "I-store-040"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "    ensureColumns(db, table, columns);\n",
-    "to": "" },
-  {"id": "older-definitions-stay", "bugs": ["I-store-048", "B4-069"], "test": "test/exchange-store.test.ts", "name": "an older database gets all", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "older-definitions-stay",
+    "bugs": [
+      "I-store-048",
+      "B4-069"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "an older database gets all",
+    "source": "src/schema.ts",
     "from": "Object.entries(TRIGGERS).filter(differs)",
-    "to": "Object.entries(TRIGGERS).filter(([name]) => !sqlOf.get(name))" },
-  {"id": "upgrade-in-pieces", "bugs": ["B0-053", "I-store-077"], "test": "test/exchange-store.test.ts", "name": "any number of processes", "source": "src/schema.ts",
+    "to": "Object.entries(TRIGGERS).filter(([name]) => !sqlOf.get(name))"
+  },
+  {
+    "id": "upgrade-in-pieces",
+    "bugs": [
+      "B0-053",
+      "I-store-077"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "any number of processes",
+    "source": "src/schema.ts",
     "from": "  db.transaction(() => {\n    if (!isCurrent(db)) upgrade(db);\n  }).immediate();",
-    "to": "  upgrade(db);" },
-  {"id": "every-opening-writes", "bugs": ["I-store-074", "I-process-19", "B2-072"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/schema.ts",
+    "to": "  upgrade(db);"
+  },
+  {
+    "id": "every-opening-writes",
+    "bugs": [
+      "I-store-074",
+      "I-process-19",
+      "B2-072"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/schema.ts",
     "from": "  if (isCurrent(db)) return;\n",
-    "to": "" },
-  {"id": "every-update-tokenizes", "bugs": ["B4-069"], "test": "test/exchange-store.test.ts", "name": "whatever other programs do", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "every-update-tokenizes",
+    "bugs": [
+      "B4-069"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever other programs do",
+    "source": "src/schema.ts",
     "from": "'UPDATE OF user_message, assistant_message'",
-    "to": "'UPDATE'" },
-  {"id": "text-index-forgets-what-it-never-had", "bugs": ["I-store-039"], "test": "test/exchange-store.test.ts", "name": "whatever other programs do", "source": "src/schema.ts",
+    "to": "'UPDATE'"
+  },
+  {
+    "id": "text-index-forgets-what-it-never-had",
+    "bugs": [
+      "I-store-039"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever other programs do",
+    "source": "src/schema.ts",
     "from": " WHERE EXISTS (SELECT 1 FROM exchanges_fts_docsize WHERE id = old.rowid)",
-    "to": "" },
-  {"id": "text-index-gone-for-a-while", "bugs": ["B1-006"], "test": "test/exchange-store.test.ts", "name": "written whole or not at all", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "text-index-gone-for-a-while",
+    "bugs": [
+      "B1-006"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "written whole or not at all",
+    "source": "src/schema.ts",
     "from": "  return db.transaction(() => {\n    const made",
-    "to": "  return ((work: () => number) => ({ immediate: work }))(() => {\n    const made" },
-  {"id": "writes-do-not-wait", "bugs": ["BX-008"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/db.ts",
+    "to": "  return ((work: () => number) => ({ immediate: work }))(() => {\n    const made"
+  },
+  {
+    "id": "writes-do-not-wait",
+    "bugs": [
+      "BX-008"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/db.ts",
     "from": "    db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);\n",
-    "to": "" },
-  {"id": "index-of-two-values-stays", "bugs": ["B4-070"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "index-of-two-values-stays",
+    "bugs": [
+      "B4-070"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/schema.ts",
     "from": "    db.exec('DROP INDEX IF EXISTS idx_facts_active');\n",
-    "to": "" },
-  {"id": "index-dropped-at-every-opening", "bugs": ["B5-006"], "test": "test/exchange-store.test.ts", "name": "up to date opens at once", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "index-dropped-at-every-opening",
+    "bugs": [
+      "B5-006"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "up to date opens at once",
+    "source": "src/schema.ts",
     "from": "    return since >= 0 && since < FACTS_ACTIVE_INDEX_REDROP_MS;",
-    "to": "    return false;" },
-  {"id": "all-in-one-transaction", "bugs": ["B2-010", "I-store-065"], "test": "test/exchange-store.test.ts", "name": "what takes long is done", "source": "src/sql.ts",
+    "to": "    return false;"
+  },
+  {
+    "id": "all-in-one-transaction",
+    "bugs": [
+      "B2-010",
+      "I-store-065"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "what takes long is done",
+    "source": "src/sql.ts",
     "from": " && next - done < maxItems",
-    "to": "" },
-  {"id": "transaction-without-an-end", "bugs": ["B5-017"], "test": "test/exchange-store.test.ts", "name": "what takes long is done", "source": "src/sql.ts",
+    "to": ""
+  },
+  {
+    "id": "transaction-without-an-end",
+    "bugs": [
+      "B5-017"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "what takes long is done",
+    "source": "src/sql.ts",
     "from": " && Date.now() - started < maxBatchMs",
-    "to": "" },
-  {"id": "no-room-between-transactions", "bugs": ["B5-017"], "test": "test/exchange-store.test.ts", "name": "what takes long is done", "source": "src/sql.ts",
+    "to": ""
+  },
+  {
+    "id": "no-room-between-transactions",
+    "bugs": [
+      "B5-017"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "what takes long is done",
+    "source": "src/sql.ts",
     "from": "    if (done < items.length) pauseForOtherWriters(pauseMs);\n",
-    "to": "" },
-  {"id": "pause-shorter-than-the-sleep-of-who-waits", "bugs": ["I-store-075"], "test": "test/exchange-store.test.ts", "name": "finds it free between two", "source": "src/sql.ts",
+    "to": ""
+  },
+  {
+    "id": "pause-shorter-than-the-sleep-of-who-waits",
+    "bugs": [
+      "I-store-075"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "finds it free between two",
+    "source": "src/sql.ts",
     "from": "DELETE_BATCH_PAUSE_MS = 120;",
-    "to": "DELETE_BATCH_PAUSE_MS = 90;" },
-  {"id": "turn-without-a-vector-unseen", "bugs": ["B2-001"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/reembed-selector.ts",
+    "to": "DELETE_BATCH_PAUSE_MS = 90;"
+  },
+  {
+    "id": "turn-without-a-vector-unseen",
+    "bugs": [
+      "B2-001"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/reembed-selector.ts",
     "from": " OR NOT EXISTS (SELECT 1 FROM vec_exchanges_rowids v WHERE v.id = e.id)",
-    "to": "" },
-  {"id": "worker-prompts-embedded", "bugs": ["B2-006"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/reembed-selector.ts",
+    "to": ""
+  },
+  {
+    "id": "worker-prompts-embedded",
+    "bugs": [
+      "B2-006"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/reembed-selector.ts",
     "from": "prefixes: readonly string[] = WORKER_PROMPT_PREFIXES",
-    "to": "prefixes: readonly string[] = []" },
-  {"id": "prefix-measured-in-code-units", "bugs": ["I-store-100"], "test": "test/exchange-store.test.ts", "name": "a prompt of a worker", "source": "src/reembed-selector.ts",
+    "to": "prefixes: readonly string[] = []"
+  },
+  {
+    "id": "prefix-measured-in-code-units",
+    "bugs": [
+      "I-store-100"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a prompt of a worker",
+    "source": "src/reembed-selector.ts",
     "from": "substr(e.user_message, 1, length(?)) <> ?').join(''),\n    params: [version, version, ...prefixes.flatMap((prefix) => [prefix, prefix])],",
-    "to": "substr(e.user_message, 1, ?) <> ?').join(''),\n    params: [version, version, ...prefixes.flatMap((prefix) => [prefix.length, prefix])]," },
-  {"id": "fact-without-a-vector-unseen", "bugs": ["B5-077"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/reembed-selector.ts",
+    "to": "substr(e.user_message, 1, ?) <> ?').join(''),\n    params: [version, version, ...prefixes.flatMap((prefix) => [prefix.length, prefix])],"
+  },
+  {
+    "id": "fact-without-a-vector-unseen",
+    "bugs": [
+      "B5-077"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/reembed-selector.ts",
     "from": "      OR NOT EXISTS (SELECT 1 FROM vec_facts_rowids v WHERE v.id = f.id)\n",
-    "to": "" },
-  {"id": "missing-korean-vector-unseen", "bugs": ["B2-002"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/reembed-selector.ts",
+    "to": ""
+  },
+  {
+    "id": "missing-korean-vector-unseen",
+    "bugs": [
+      "B2-002"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/reembed-selector.ts",
     "from": "\n      OR (f.fact_kr <> '' AND NOT EXISTS (SELECT 1 FROM vec_facts_kr_rowids k WHERE k.id = f.id)))`",
-    "to": ")`" },
-  {"id": "work-of-a-later-release-undone", "bugs": ["I-store-057", "I-process-52"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/reembed-selector.ts",
+    "to": ")`"
+  },
+  {
+    "id": "work-of-a-later-release-undone",
+    "bugs": [
+      "I-store-057",
+      "I-process-52"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/reembed-selector.ts",
     "from": "(${row}.embedding_version < ? OR ${row}.embedding_version > max(?, ${RELEASED_VERSIONS_MAX}))",
-    "to": "(${row}.embedding_version <> ? OR 0 > ?)" },
-  {"id": "tools-in-another-order", "bugs": ["B2-008"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/index-exchanges.ts",
+    "to": "(${row}.embedding_version <> ? OR 0 > ?)"
+  },
+  {
+    "id": "tools-in-another-order",
+    "bugs": [
+      "B2-008"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/index-exchanges.ts",
     "from": "exchange_id = ? ORDER BY rowid'",
-    "to": "exchange_id = ? ORDER BY tool_name'" },
-  {"id": "old-vector-for-a-changed-turn", "bugs": ["I-store-054"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/index-exchanges.ts",
+    "to": "exchange_id = ? ORDER BY tool_name'"
+  },
+  {
+    "id": "old-vector-for-a-changed-turn",
+    "bugs": [
+      "I-store-054"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/index-exchanges.ts",
     "from": "WHERE id = ? AND user_message = ? AND assistant_message = ? AND ${pending.clause}`",
-    "to": "WHERE id = ? AND (1 OR user_message = ? OR assistant_message = ?) AND ${pending.clause}`" },
-  {"id": "vector-for-a-turn-that-is-gone", "bugs": ["I-store-054"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/index-exchanges.ts",
+    "to": "WHERE id = ? AND (1 OR user_message = ? OR assistant_message = ?) AND ${pending.clause}`"
+  },
+  {
+    "id": "vector-for-a-turn-that-is-gone",
+    "bugs": [
+      "I-store-054"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/index-exchanges.ts",
     "from": "      if (stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params).changes === 0) return;\n",
-    "to": "      stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params);\n" },
-  {"id": "embedding-counts-as-indexing", "bugs": ["I-store-025"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/index-exchanges.ts",
+    "to": "      stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params);\n"
+  },
+  {
+    "id": "embedding-counts-as-indexing",
+    "bugs": [
+      "I-store-025"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/index-exchanges.ts",
     "from": "SET embedding_version = ? WHERE",
-    "to": "SET last_indexed = 1, embedding_version = ? WHERE" },
-  {"id": "old-vector-for-a-changed-fact", "bugs": ["B5-113", "I-knowledge-80"], "test": "test/exchange-store.test.ts", "name": "a run gives every turn", "source": "src/fact-vectors.ts",
+    "to": "SET last_indexed = 1, embedding_version = ? WHERE"
+  },
+  {
+    "id": "old-vector-for-a-changed-fact",
+    "bugs": [
+      "B5-113",
+      "I-knowledge-80"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/fact-vectors.ts",
     "from": "AND fact = ? AND fact_kr IS ? AND",
-    "to": "AND (1 OR fact = ? OR fact_kr IS ?) AND" },
-  {"id": "unchanged-turn-written-again", "bugs": ["B4-075"], "test": "test/exchange-store.test.ts", "name": "however a conversation is indexed", "source": "src/index-exchanges.ts",
+    "to": "AND (1 OR fact = ? OR fact_kr IS ?) AND"
+  },
+  {
+    "id": "unchanged-turn-written-again",
+    "bugs": [
+      "B4-075"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/index-exchanges.ts",
     "from": "      else if (isExchangeCurrent(db, exchange.id, exchange)) result.unchanged++;\n",
-    "to": "" },
-  {"id": "sources-moved-once-only", "bugs": ["I-store-035", "I-store-036"], "test": "test/exchange-store.test.ts", "name": "whatever becomes of a turn", "source": "src/index-exchanges.ts",
+    "to": ""
+  },
+  {
+    "id": "sources-moved-once-only",
+    "bugs": [
+      "I-store-035",
+      "I-store-036"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever becomes of a turn",
+    "source": "src/index-exchanges.ts",
     "from": "(final ? settle : looked).run(old, by)",
-    "to": "settle.run(old, by)" },
-  {"id": "sources-moved-while-facts-are-taken", "bugs": ["B4-067"], "test": "test/exchange-store.test.ts", "name": "whatever becomes of a turn", "source": "src/index-exchanges.ts",
+    "to": "settle.run(old, by)"
+  },
+  {
+    "id": "sources-moved-while-facts-are-taken",
+    "bugs": [
+      "B4-067"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever becomes of a turn",
+    "source": "src/index-exchanges.ts",
     "from": " AND extracted <> ${EXTRACTION_STATE.CLAIMED}",
-    "to": "" },
-  {"id": "source-named-twice", "bugs": ["B4-066", "I-store-037"], "test": "test/exchange-store.test.ts", "name": "whatever becomes of a turn", "source": "src/index-exchanges.ts",
+    "to": ""
+  },
+  {
+    "id": "source-named-twice",
+    "bugs": [
+      "B4-066",
+      "I-store-037"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "whatever becomes of a turn",
+    "source": "src/index-exchanges.ts",
     "from": "[...new Set(sources.map((id) => replacedBy.get(id as string) ?? id))]",
-    "to": "sources.map((id) => replacedBy.get(id as string) ?? id)" },
-  {"id": "loading-is-told-to-the-session", "bugs": ["B0-030"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": "console.error(`Loading",
-    "to": "console.log(`Loading" },
-  {"id": "baseline-of-half-the-probes", "bugs": ["B2-068"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": "const probes = once(async () => {\n  const vectors: number[][] = [];\n  for (",
-    "to": "const vectors: number[][] = [];\nconst probes = (async (): Promise<number[][]> => {\n  if (vectors.length === 0) for (" },
-  {"id": "a-thread-for-every-core", "bugs": ["I-store-new-threads"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": ", intraOpNumThreads: 1, interOpNumThreads: 1",
-    "to": "" },
-  {"id": "options-with-the-bytes", "bugs": ["I-store-new-threads"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": "createSession(isThere ? file : model,",
-    "to": "createSession(model," },
-  {"id": "no-word-in-front", "bugs": ["BX-020"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": "EMBEDDING_MODEL.toLowerCase().includes('e5') ?",
-    "to": "EMBEDDING_MODEL === '' ?" },
-  {"id": "model-loaded-by-everyone", "bugs": ["B2-068"], "test": "test/vectors.test.ts", "name": "the model is loaded once", "source": "src/embeddings.ts",
-    "from": "  return () => made ??= make().catch(",
-    "to": "  return () => made = make().catch(" },
-  {"id": "scale-of-1.10", "bugs": ["I-text-14"], "test": "test/vectors.test.ts", "name": "no component is cut off", "source": "src/vectors.ts",
+    "to": "sources.map((id) => replacedBy.get(id as string) ?? id)"
+  },
+  {
+    "id": "scale-of-1.10",
+    "bugs": [
+      "I-text-14"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "no component is cut off",
+    "source": "src/vectors.ts",
     "from": "FACT_VEC_INT8_SCALE = 430;",
-    "to": "FACT_VEC_INT8_SCALE = 600;" },
-  {"id": "scale-too-coarse", "bugs": ["I-text-64"], "test": "test/vectors.test.ts", "name": "rounding cannot move", "source": "src/vectors.ts",
+    "to": "FACT_VEC_INT8_SCALE = 600;"
+  },
+  {
+    "id": "scale-too-coarse",
+    "bugs": [
+      "I-text-64"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "rounding cannot move",
+    "source": "src/vectors.ts",
     "from": "FACT_VEC_INT8_SCALE = 430;",
-    "to": "FACT_VEC_INT8_SCALE = 127;" },
-  {"id": "written-while-converted-and-lost", "bugs": ["B0-057", "B0-061", "I-store-068", "I-store-069"], "test": "test/vectors.test.ts", "name": "a table that gets another format", "source": "src/vec-compact.ts",
+    "to": "FACT_VEC_INT8_SCALE = 127;"
+  },
+  {
+    "id": "written-while-converted-and-lost",
+    "bugs": [
+      "B0-057",
+      "B0-061",
+      "I-store-068",
+      "I-store-069"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a table that gets another format",
+    "source": "src/vec-compact.ts",
     "from": "SELECT rowid AS write, id FROM",
-    "to": "SELECT id AS write, id FROM" },
-  {"id": "table-gone-for-a-while", "bugs": ["B0-063", "I-process-64"], "test": "test/vectors.test.ts", "name": "a table that gets another format", "source": "src/vec-compact.ts",
+    "to": "SELECT id AS write, id FROM"
+  },
+  {
+    "id": "table-gone-for-a-while",
+    "bugs": [
+      "B0-063",
+      "I-process-64"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a table that gets another format",
+    "source": "src/vec-compact.ts",
     "from": "  return db.transaction(() => {\n    const vectors = convertAll();",
-    "to": "  return ((work: () => number) => ({ immediate: work }))(() => {\n    const vectors = convertAll();" },
-  {"id": "search-fails-when-the-table-changes", "bugs": ["I-process-64"], "test": "test/vectors.test.ts", "name": "a table that gets another format", "source": "src/vectors.ts",
+    "to": "  return ((work: () => number) => ({ immediate: work }))(() => {\n    const vectors = convertAll();"
+  },
+  {
+    "id": "search-fails-when-the-table-changes",
+    "bugs": [
+      "I-process-64"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a table that gets another format",
+    "source": "src/vectors.ts",
     "from": "? nothing : query();",
-    "to": "? nothing : (() => { throw error; })();" },
-  {"id": "never-compacted", "bugs": ["BX-055"], "test": "test/vectors.test.ts", "name": "a sparse table loses", "source": "src/vec-compact.ts",
+    "to": "? nothing : (() => { throw error; })();"
+  },
+  {
+    "id": "never-compacted",
+    "bugs": [
+      "BX-055"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a sparse table loses",
+    "source": "src/vec-compact.ts",
     "from": "  if (fill.ratio >= minRatio) return",
-    "to": "  if (fill.ratio >= 0) return" },
-  {"id": "empty-chunks-stay", "bugs": ["I-store-066", "BX-055"], "test": "test/vectors.test.ts", "name": "a sparse table loses", "source": "src/vec-compact.ts",
+    "to": "  if (fill.ratio >= 0) return"
+  },
+  {
+    "id": "empty-chunks-stay",
+    "bugs": [
+      "I-store-066",
+      "BX-055"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a sparse table loses",
+    "source": "src/vec-compact.ts",
     "from": "    if (after.slots - after.rows < CHUNK_SLOTS) break;\n",
-    "to": "    break;\n" },
-  {"id": "all-chunks-in-one-transaction", "bugs": ["I-store-065", "I-store-073"], "test": "test/vectors.test.ts", "name": "a sparse table loses", "source": "src/vec-compact.ts",
+    "to": "    break;\n"
+  },
+  {
+    "id": "all-chunks-in-one-transaction",
+    "bugs": [
+      "I-store-065",
+      "I-store-073"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a sparse table loses",
+    "source": "src/vec-compact.ts",
     "from": "  for (const chunk of emptiest) {\n    db.transaction(() => {\n",
-    "to": "  for (const _ of emptiest.slice(0, 1)) {\n    db.transaction(() => {\n      for (const chunk of emptiest)\n" },
-  {"id": "lost-vector-stays-lost", "bugs": ["BX-057"], "test": "test/vectors.test.ts", "name": "only active facts and turns", "source": "src/db-maintenance.ts",
+    "to": "  for (const _ of emptiest.slice(0, 1)) {\n    db.transaction(() => {\n      for (const chunk of emptiest)\n"
+  },
+  {
+    "id": "lost-vector-stays-lost",
+    "bugs": [
+      "BX-057"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "only active facts and turns",
+    "source": "src/db-maintenance.ts",
     "from": "    if (table === 'vec_facts') putBackFactVectors(",
-    "to": "    if (table === 'none') putBackFactVectors(" },
-  {"id": "vectors-of-what-is-gone-stay", "bugs": ["I-store-054", "I-store-067", "BX-057"], "test": "test/vectors.test.ts", "name": "only active facts and turns", "source": "src/db-maintenance.ts",
+    "to": "    if (table === 'none') putBackFactVectors("
+  },
+  {
+    "id": "vectors-of-what-is-gone-stay",
+    "bugs": [
+      "I-store-054",
+      "I-store-067",
+      "BX-057"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "only active facts and turns",
+    "source": "src/db-maintenance.ts",
     "from": "      dropVector(db, table, id);\n",
-    "to": "" },
-  {"id": "vector-back-from-another-model", "bugs": ["I-store-058"], "test": "test/vectors.test.ts", "name": "only active facts and turns", "source": "src/db-maintenance.ts",
+    "to": ""
+  },
+  {
+    "id": "vector-back-from-another-model",
+    "bugs": [
+      "I-store-058"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "only active facts and turns",
+    "source": "src/db-maintenance.ts",
     "from": "f.is_active = 1 AND f.embedding_version = ?\n",
-    "to": "f.is_active = 1 AND ?\n" },
-  {"id": "process-older-than-its-code-passes", "bugs": ["I-store-062"], "test": "test/vectors.test.ts", "name": "of a process every state", "source": "src/vec-migrate-guard.ts",
+    "to": "f.is_active = 1 AND ?\n"
+  },
+  {
+    "id": "process-older-than-its-code-passes",
+    "bugs": [
+      "I-store-062"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "of a process every state",
+    "source": "src/vec-migrate-guard.ts",
     "from": "if (!startedAfter(pid, fs.statSync(path.join(root, 'package.json')).mtimeMs)) {",
-    "to": "if (pid < 0) {" },
-  {"id": "running-old-code-unseen", "bugs": ["I-store-061"], "test": "test/vectors.test.ts", "name": "fact vectors become bytes", "source": "src/vec-migrate-guard.ts", "built": true,
+    "to": "if (pid < 0) {"
+  },
+  {
+    "id": "running-old-code-unseen",
+    "bugs": [
+      "I-store-061"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "fact vectors become bytes",
+    "source": "src/vec-migrate-guard.ts",
+    "built": true,
     "from": "    .filter(({ pid, command }) => pid !== process.pid && (holders.has(pid) || isOurs(command)));",
-    "to": "    .filter(({ pid }) => pid !== process.pid && holders.has(pid));" },
-  {"id": "letters-the-tokenizer-does-not-know", "bugs": ["I-store-044"], "test": "test/passages.test.ts", "name": "the tokenizer of SQLite", "source": "src/passages.ts",
+    "to": "    .filter(({ pid }) => pid !== process.pid && holders.has(pid));"
+  },
+  {
+    "id": "letters-the-tokenizer-does-not-know",
+    "bugs": [
+      "I-store-044"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "the tokenizer of SQLite",
+    "source": "src/passages.ts",
     "from": "|[\\u19B0-\\u19C0\\u19C8\\u19C9\\u1CF2\\u1CF3]",
-    "to": "" },
-  {"id": "same-text-in-every-version", "bugs": ["I-store-045"], "test": "test/passages.test.ts", "name": "texts that differ in white space", "source": "src/passages.ts",
+    "to": ""
+  },
+  {
+    "id": "same-text-in-every-version",
+    "bugs": [
+      "I-store-045"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "texts that differ in white space",
+    "source": "src/passages.ts",
     "from": "`${version} ${text.replace",
-    "to": "`${text.replace" },
-  {"id": "text-cut-before-it-is-stored", "bugs": ["I-store-050"], "test": "test/passages.test.ts", "name": "passages hold every character", "source": "src/passages.ts",
+    "to": "`${text.replace"
+  },
+  {
+    "id": "text-cut-before-it-is-stored",
+    "bugs": [
+      "I-store-050"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "passages hold every character",
+    "source": "src/passages.ts",
     "from": "    const text = asStored(message);\n",
-    "to": "    const text = message;\n" },
-  {"id": "characters-cut-in-half", "bugs": ["I-store-049"], "test": "test/passages.test.ts", "name": "passages hold every character", "source": "src/passages.ts",
+    "to": "    const text = message;\n"
+  },
+  {
+    "id": "characters-cut-in-half",
+    "bugs": [
+      "I-store-049"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "passages hold every character",
+    "source": "src/passages.ts",
     "from": "  return /[\\uD800-\\uDBFF]$/.test(window) ? window.length - 1 : window.length;",
-    "to": "  return window.length;" },
-  {"id": "passages-end-anywhere", "bugs": ["I-store-049"], "test": "test/passages.test.ts", "name": "passages hold every character", "source": "src/passages.ts",
+    "to": "  return window.length;"
+  },
+  {
+    "id": "passages-end-anywhere",
+    "bugs": [
+      "I-store-049"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "passages hold every character",
+    "source": "src/passages.ts",
     "from": "  for (const kind of BREAKS) {\n",
-    "to": "  for (const kind of BREAKS.slice(4)) {\n" },
-  {"id": "line-of-the-next-message", "bugs": ["I-store-053"], "test": "test/passages.test.ts", "name": "passages hold every character", "source": "src/passages.ts",
+    "to": "  for (const kind of BREAKS.slice(4)) {\n"
+  },
+  {
+    "id": "line-of-the-next-message",
+    "bugs": [
+      "I-store-053"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "passages hold every character",
+    "source": "src/passages.ts",
     "from": "message.start <= start).at(-1)",
-    "to": "message.start < start).at(-1)" },
-  {"id": "emptied-texts-unseen", "bugs": ["I-store-047"], "test": "test/passages.test.ts", "name": "whatever the index lacks", "source": "src/passage-backfill.ts",
+    "to": "message.start < start).at(-1)"
+  },
+  {
+    "id": "emptied-texts-unseen",
+    "bugs": [
+      "I-store-047"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "whatever the index lacks",
+    "source": "src/passage-backfill.ts",
     "from": "(SELECT count(*) FROM passage_texts) <> (SELECT count(*) FROM passages_fts_docsize)",
-    "to": "(SELECT max(id) FROM passage_texts) > (SELECT coalesce(max(id), 0) FROM passages_fts_docsize)" },
-  {"id": "emptied-passages-unseen", "bugs": ["I-store-047"], "test": "test/passages.test.ts", "name": "whatever the index lacks", "source": "src/passage-backfill.ts",
+    "to": "(SELECT max(id) FROM passage_texts) > (SELECT coalesce(max(id), 0) FROM passages_fts_docsize)"
+  },
+  {
+    "id": "emptied-passages-unseen",
+    "bugs": [
+      "I-store-047"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "whatever the index lacks",
+    "source": "src/passage-backfill.ts",
     "from": "\n  OR (o.lines <> ${LINES_NONE} AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.owner = o.n))",
-    "to": "" },
-  {"id": "dropped-passage-tables-stay-away", "bugs": ["I-store-047", "I-store-048"], "test": "test/passages.test.ts", "name": "whatever the index lacks", "source": "src/schema.ts",
+    "to": ""
+  },
+  {
+    "id": "dropped-passage-tables-stay-away",
+    "bugs": [
+      "I-store-047",
+      "I-store-048"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "whatever the index lacks",
+    "source": "src/schema.ts",
     "from": "  if (Object.entries(PASSAGE_TABLES).some(differs)) {",
-    "to": "  if (!sqlOf.get('passages_fts')) {" },
-  {"id": "cut-of-a-later-version-undone", "bugs": ["I-store-057"], "test": "test/passages.test.ts", "name": "whatever the index lacks", "source": "src/passage-backfill.ts",
+    "to": "  if (!sqlOf.get('passages_fts')) {"
+  },
+  {
+    "id": "cut-of-a-later-version-undone",
+    "bugs": [
+      "I-store-057"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "whatever the index lacks",
+    "source": "src/passage-backfill.ts",
     "from": "o.version < ${PASSAGE_VERSION}",
-    "to": "o.version <> ${PASSAGE_VERSION}" },
-  {"id": "unreadable-transcript-given-up", "bugs": ["I-store-053"], "test": "test/passages.test.ts", "name": "whatever the index lacks", "source": "src/passage-backfill.ts",
+    "to": "o.version <> ${PASSAGE_VERSION}"
+  },
+  {
+    "id": "unreadable-transcript-given-up",
+    "bugs": [
+      "I-store-053"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "whatever the index lacks",
+    "source": "src/passage-backfill.ts",
     "from": "      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue;",
-    "to": "      if (!error) continue;" },
-  {"id": "text-dropped-that-came-back", "bugs": ["I-store-047"], "test": "test/passages.test.ts", "name": "a turn that comes with a text", "source": "src/passage-backfill.ts",
+    "to": "      if (!error) continue;"
+  },
+  {
+    "id": "text-dropped-that-came-back",
+    "bugs": [
+      "I-store-047"
+    ],
+    "test": "test/passages.test.ts",
+    "name": "a turn that comes with a text",
+    "source": "src/passage-backfill.ts",
     "from": "DELETE FROM passage_texts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM passages WHERE text_id = ?)",
-    "to": "DELETE FROM passage_texts WHERE id = ? AND ? > 0" }
+    "to": "DELETE FROM passage_texts WHERE id = ? AND ? > 0"
+  }
 ]

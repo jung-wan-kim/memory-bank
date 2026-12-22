@@ -264,7 +264,8 @@ forAll('the model is loaded once for all who ask at the same time, and again onl
     const now = { loads: 0, works: false };
     vi.resetModules();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.doMock('@xenova/transformers', () => ({ pipeline: async () => { now.loads++; if (!now.works) throw new Error('no model'); return () => {}; } }));
+    vi.stubEnv('MEMORY_BANK_EMBEDDING_MODEL', 'some/model'); // one that transformers.js loads
+    vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline: async () => { now.loads++; if (!now.works) throw new Error('no model'); return () => {}; } }));
     const { embeddingsReady, initEmbeddings } = await vi.importActual<typeof import('../src/embeddings.js')>('../src/embeddings.js');
     for (const [round, [callers, works]] of rounds.entries()) {
       const tried = rounds.slice(0, round + 1).findIndex(([, isThere]) => isThere) + 1; // the round in which it was there

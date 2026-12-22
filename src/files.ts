@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { getIndexDir } from './paths.js';
 
 /** Replace a file whole: whoever reads it sees the text before or this one, and two writers do not mix. */
-export function replaceFile(file: string, text: string): void {
+export function replaceFile(file: string, text: string | Uint8Array): void {
   const own = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(own, text, { mode: 0o600 });

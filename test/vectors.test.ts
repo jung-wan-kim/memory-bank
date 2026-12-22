@@ -1,5 +1,5 @@
 /**
- * Vectors: how they are made (src/embeddings.ts), stored (src/vectors.ts), kept in order and given another format
+ * Vectors: how they are stored (src/vectors.ts), kept in order and given another format
  * (src/vec-compact.ts, src/vec-migrate-guard.ts, src/db-maintenance.ts and the commands in scripts/).
  * monotonicity-ok: a table that cannot be compacted, a conversion that is cut off and the statistics are parts of the properties below now.
  */
@@ -9,11 +9,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import * as fc from 'fast-check';
-import ort from 'onnxruntime-node';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeFactTables, reconcileFactVectors } from '../src/db-maintenance.js';
 import { initDatabase } from '../src/db.js';
-import { EMBEDDED_CHARS, EMBEDDING_MODEL, EMBEDDING_VERSION } from '../src/embedding-version.js';
+import { EMBEDDING_VERSION } from '../src/embedding-version.js';
 import { fillVectors } from '../src/index-exchanges.js';
 import { BASELINE_MARGIN } from '../src/inject-select.js';
 import { compactSparseVecTables, convertVecTable, vecTableFill } from '../src/vec-compact.js';
@@ -28,23 +27,7 @@ import { proves } from './kit/prove.js';
 import { addFact, addTurn } from './kit/rows.js';
 import { emptyDb, machine, type Machine, runNode, tempDir } from './kit/world.js';
 
-/** The model: the n-th load or text that is in `failing` fails. As the real one, it ignores all options when it is made from bytes. */
-const runtime = vi.hoisted(() => ({ cacheDir: '', loads: 0, texts: [] as string[], sessions: [] as object[], failing: new Set<string>() }));
-vi.mock('onnxruntime-node', () => ({ default: { InferenceSession: {
-  create: async (model: Buffer | string, options: object) => { runtime.sessions.push(typeof model === 'string' ? options : {}); },
-} } }));
-vi.mock('@xenova/transformers', () => ({
-  env: runtime,
-  pipeline: async () => {
-    if (runtime.failing.has(`load ${++runtime.loads}`)) throw new Error('no model');
-    await ort.InferenceSession.create(Buffer.from('model'), { executionProviders: ['cpu', 'wasm'] });
-    return async (text: string) => {
-      runtime.texts.push(text);
-      if (runtime.failing.has(`text ${runtime.texts.length}`)) throw new Error('no vector');
-      return { data: Float32Array.from(vectorOf(text)) };
-    };
-  },
-}));
+vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
 type Db = Database.Database;
 const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
@@ -56,51 +39,6 @@ const vectorsIn = (db: Db, table: string): Map<string, string> =>
   new Map(db.prepare(`SELECT id, hex(embedding) FROM ${table} ORDER BY id`).raw().all() as Array<[string, string]>);
 /** A table of floats, as databases from before had them. */
 const asFloats = (db: Db, table: string): void => { db.exec(`DROP TABLE ${table}; ${factVecTableDdl(table, 'FLOAT')}`); };
-
-const anyCall = fc.record({
-  call: fc.constantFrom('load', 'baseline', 'query', 'passage'), text: fc.constantFrom('one', 'two', 'z'.repeat(EMBEDDED_CHARS + 9)),
-});
-forAll('the model is loaded once however many ask at once, runs on one thread, and gives whole answers or none', [
-  fc.array(fc.array(anyCall, { minLength: 1, maxLength: 4 }), { minLength: 1, maxLength: 4 }),
-  fc.uniqueArray(fc.integer({ min: 1, max: 14 }), { maxLength: 3 }), fc.boolean(), fc.constantFrom('model', 'mod', ''),
-  fc.constantFrom(EMBEDDING_MODEL, 'intfloat/E5-base', 'BAAI/bge-m3'),
-], async (rounds, badTexts, isBadLoad, cached, name) => {
-  vi.resetModules();
-  vi.stubEnv('MEMORY_BANK_EMBEDDING_MODEL', name);
-  const cacheDir = tempDir();
-  fs.mkdirSync(path.join(cacheDir, name, 'onnx'), { recursive: true });
-  fs.writeFileSync(path.join(cacheDir, name, 'onnx/model_quantized.onnx'), cached); // or it is being written
-  const failing = new Set([isBadLoad && 'load 1', ...badTexts.map((n) => `text ${n}`)]);
-  Object.assign(runtime, { cacheDir, loads: 0, texts: [], sessions: [], failing });
-  const out = [vi.spyOn(process.stdout, 'write'), vi.spyOn(console, 'log')];
-  const model = await import('../src/embeddings.js');
-  const query = vectorOf('a question');
-  /** The models of this family tell what is looked for from what is stored by a word in front, and others would take it for a part of the text. */
-  const exact = (mode: string, text: string): number[] =>
-    Array.from(Float32Array.from(vectorOf(`${/e5/i.test(name) ? `${mode}: ` : ''}${text.slice(0, EMBEDDED_CHARS)}`)));
-  const similarity = (probe: string): number => exact('passage', probe).reduce((sum, x, i) => sum + x * query[i], 0);
-  const answers: Record<string, (text: string) => [Promise<unknown>, unknown]> = {
-    load: () => [model.initEmbeddings(), undefined],
-    baseline: () => [model.queryBaseline(query), Math.max(...model.BACKGROUND_PROBES.map(similarity))],
-    query: (text) => [model.generateEmbedding(text, 'query'), exact('query', text)],
-    passage: (text) => [model.generateEmbedding(text), exact('passage', text)],
-  };
-  for (const round of rounds) {
-    expect(model.embeddingsReady()).toBe(runtime.sessions.length > 0);
-    const asked = round.map(({ call, text }) => answers[call](text));
-    for (const [i, answer] of (await Promise.allSettled(asked.map(([promise]) => promise))).entries()) {
-      if (answer.status === 'rejected') expect(String(answer.reason)).toMatch(/no (model|vector)/);
-      else expect(answer.value).toEqual(asked[i][1]);
-      if (answer.status === 'fulfilled' && Array.isArray(answer.value)) answer.value.fill(0); // its own affair, not the next one's
-    }
-  }
-  expect(runtime.loads).toBe(isBadLoad && runtime.sessions.length > 0 ? 2 : 1);
-  const options = cached === 'model' ? { executionProviders: ['cpu'], intraOpNumThreads: 1, interOpNumThreads: 1 } : {};
-  expect(runtime.sessions).toEqual(runtime.sessions.slice(0, 1).map(() => options));
-  expect(out.flatMap((spy) => spy.mock.calls)).toEqual([]); // what a hook prints goes into the session
-  for (const spy of out) spy.mockRestore();
-  vi.unstubAllEnvs();
-}, { runs: 80 });
 
 proves('at the scale of the facts no component is cut off, and no difference is too large to be squared', ({ Real, Int, And, Implies }) => {
   const [x, y, a, b] = [Real.const('x'), Real.const('y'), Int.const('a'), Int.const('b')];
@@ -165,7 +103,6 @@ forAll('a sparse table loses its empty slots and nothing else, a chunk at a time
 }, { runs: 10 });
 
 it('a table that gets another format holds every vector as it is by then, whatever others do and whoever dies', async () => {
-  runtime.failing.clear();
   const start = emptyDb();
   asFloats(start, 'vec_exchanges');
   for (const id of ['a', 'b']) addTurn(start, { id, userMessage: id, assistantMessage: 'x' });

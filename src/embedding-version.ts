@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /** Which model makes the vectors and what of a turn it reads: apart from embeddings.ts, which loads the model's runtime. */
-const DEFAULT_MODEL = 'Xenova/multilingual-e5-small';
+export const DEFAULT_MODEL = 'Xenova/multilingual-e5-small';
 export const EMBEDDING_MODEL = process.env.MEMORY_BANK_EMBEDDING_MODEL || DEFAULT_MODEL;
 /** The models of the releases, oldest first. Vectors of two models cannot be compared, so a row has the number of its model. */
 const RELEASED = ['Xenova/all-MiniLM-L6-v2', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2', DEFAULT_MODEL];

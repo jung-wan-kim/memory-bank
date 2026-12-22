@@ -54,6 +54,8 @@ function applyDefaults(): void {
   for (const [key, name] of Object.entries(DIR_DEFAULTS)) {
     if (!process.env[key]) process.env[key] = tempDir(name);
   }
+  // The few tests of the model itself take it from where npm put transformers.js, not into every temp dir anew.
+  process.env.MEMORY_BANK_MODEL_DIR ??= path.resolve(__dirname, '..', 'node_modules', '@xenova', 'transformers', '.cache');
   if (!process.env.ANTHROPIC_BASE_URL) {
     process.env.ANTHROPIC_BASE_URL = process.env.MEMORY_BANK_TEST_LLM_BASE_URL || CLOSED_LLM_BASE_URL;
   }
