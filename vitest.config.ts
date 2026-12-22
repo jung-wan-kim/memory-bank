@@ -12,7 +12,7 @@ function mutant(name: string): Plugin {
     name: 'mutant',
     enforce: 'pre',
     transform(code, path) {
-      if (!path.endsWith(`/${source}`)) return undefined;
+      if (!path.split('?')[0].endsWith(`/${source}`)) return undefined; // a test may import a program again as `x.ts?run=2`
       if (code.split(from).length !== 2) throw new Error(`${name}: the text to replace is not there exactly once`);
       return code.replace(from, () => to);
     },

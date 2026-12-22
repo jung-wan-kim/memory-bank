@@ -10,50 +10,60 @@ export interface ConversationListing {
   /** Folders that could not be looked into: what is in them is not known, which is not the same as gone. */
   unreadable: Array<{ path: string; error: string }>;
   excluded: string[];
+  /** Temporary files and folders in the archive; those of a program that was killed stay. */
+  temporary: string[];
 }
+
+/** The names that this version gives them, and versions up to 1.10. */
+const isTemporary = (entry: fs.Dirent): boolean =>
+  (entry.isDirectory() ? /^\.mb-stage-/ : /\.jsonl\.tmp$|-summary\.txt\.[-\w]+\.tmp$/).test(entry.name);
 
 /**
  * The conversation files under a root - the projects folder of an agent, or the archive, which has the same shape:
- * `<project>/<name>.jsonl`, and at any depth under `<project>/<session>/subagents/` the ones of its sub-agents. The
- * `journal.jsonl` a workflow keeps next to its agents' files is no conversation.
+ * `<project>/<name>.jsonl`, and at any depth under `<project>/<session>/subagents/` the ones of its sub-agents, which
+ * come after it. The `journal.jsonl` a workflow keeps next to its agents' files is no conversation.
  *
  * Everything that looks for conversations looks here, so that what is archived, indexed, verified and rebuilt is the
- * same set of files. A root that does not exist holds nothing.
+ * same set of files. A root that does not exist holds nothing. `only`: look for this one file, and not into other folders.
  */
-export function listConversations(root: string, excludedProjects: readonly string[] = getExcludedProjects()): ConversationListing {
-  const listing: ConversationListing = { files: [], unreadable: [], excluded: [] };
-  const entries = (dir: string): fs.Dirent[] => {
+export function listConversations(root: string, excludedProjects: readonly string[] = getExcludedProjects(), only?: string): ConversationListing {
+  const listing: ConversationListing = { files: [], unreadable: [], excluded: [], temporary: [] };
+  /** What `look` finds, or `nothing` when it fails, which is reported. */
+  const reported = <T>(dir: string, nothing: T, look: () => T): T => {
     try {
-      return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+      return look();
     } catch (error) {
       listing.unreadable.push({ path: dir, error: messageOf(error) });
-      return [];
+      return nothing;
     }
   };
-  const list = (project: string, dir: string, within: 'project' | 'session' | 'subagents'): void => {
-    const names = new Set<string>();
-    for (const entry of entries(dir)) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (within !== 'session') list(project, file, within === 'project' ? 'session' : 'subagents');
-        else if (entry.name === 'subagents') list(project, file, 'subagents');
-      } else if (within !== 'session' && /\.jsonl(\.zst)?$/.test(entry.name) && !(within === 'subagents' && entry.name.startsWith('journal.'))) {
-        names.add(canonicalArchiveName(entry.name));
-      }
+  const isWanted = (file: string): boolean => only === undefined || (only + path.sep).startsWith(file + path.sep);
+  const entriesOf = (dir: string): fs.Dirent[] => reported(dir, [], () => fs.readdirSync(dir, { withFileTypes: true })
+    .filter(({ name }) => isWanted(path.join(dir, name))).sort((a, b) => (a.name < b.name ? -1 : 1)));
+  const isFolder = (dir: string, mayBeAbsent: boolean): boolean => reported(dir, false, () =>
+    fs.statSync(dir, { throwIfNoEntry: !mayBeAbsent })?.isDirectory() ?? false);
+
+  const list = (project: string, dir: string, ofSubagents: boolean): void => {
+    const entries = entriesOf(dir);
+    const names = entries.filter(({ name }) => /\.jsonl(\.zst)?$/.test(name) && !(ofSubagents && name.startsWith('journal.')));
+    const files = names.filter((entry) => !entry.isDirectory()).map((entry) => path.join(dir, canonicalArchiveName(entry.name)));
+    for (const file of new Set(files)) listing.files.push({ project, path: file });
+    for (const entry of entries) {
+      const folder = path.join(dir, entry.name);
+      if (isTemporary(entry)) listing.temporary.push(folder);
+      if (!entry.isDirectory()) continue;
+      if (ofSubagents) list(project, folder, true);
+      else if (isFolder(path.join(folder, 'subagents'), true)) list(project, path.join(folder, 'subagents'), true);
     }
-    for (const name of names) listing.files.push({ project, path: path.join(dir, name) });
   };
-  if (!fs.existsSync(root)) return listing;
-  for (const { name } of entries(root)) {
+
+  for (const entry of fs.existsSync(root) ? entriesOf(root) : []) {
+    const { name } = entry;
     const dir = path.join(root, name);
-    if (!mayBeFolder(dir)) continue;
+    // It may be a link to another disk. When that is not there, the link is still a project that cannot be read.
+    if (!entry.isDirectory() && !(entry.isSymbolicLink() && isFolder(dir, false))) continue;
     if (isExcludedProject(name, [...excludedProjects])) listing.excluded.push(name);
-    else list(name, dir, 'project');
+    else list(name, dir, false);
   }
   return listing;
-}
-
-/** A project folder may be a link to another disk. What cannot be looked at (the disk is not there) is reported by the look into it. */
-function mayBeFolder(dir: string): boolean {
-  try { return fs.statSync(dir).isDirectory(); } catch { return true; }
 }

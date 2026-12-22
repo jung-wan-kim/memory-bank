@@ -18,5 +18,6 @@ export function forAll<T extends [unknown, ...unknown[]]>(
   { runs = 100, timeout, examples }: { runs?: number; timeout?: number; examples?: T[] } = {},
 ): void {
   const property = fc.property(...arbitraries as Arbitraries<T>, ((...input: T) => holds(...input)) as never);
-  it(name, () => fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times, examples }), timeout);
+  // With a mistake put back (scripts/mutants.mjs) it is enough that it fails: no smaller input is looked for.
+  it(name, () => fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times, examples, endOnFailure: Boolean(process.env.MUTANT) }), timeout);
 }

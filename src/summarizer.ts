@@ -1,200 +1,24 @@
-import { ConversationExchange } from './types.js';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
-import { llmWorkdir, ISOLATED_QUERY_OPTIONS, DEFAULT_LLM_MODEL } from './llm.js';
+import { SUMMARIZER_CONTEXT_MARKER } from './conversation-guard.js';
 import { noteSdkFailure } from './deps-heal.js';
+import { DEFAULT_LLM_MODEL, ISOLATED_QUERY_OPTIONS, llmWorkdir } from './llm.js';
 import { classifyLlmError } from './llm-error-class.js';
+import { clip, messageOf } from './text.js';
+import type { ConversationExchange } from './types.js';
 
-/**
- * Get API environment overrides for summarization calls.
- * Returns full env merged with process.env so subprocess inherits PATH, HOME, etc.
- *
- * Env vars (all optional):
- * - MEMORY_BANK_API_MODEL: Model to use (default: DEFAULT_LLM_MODEL, claude-haiku-5-5)
- * - MEMORY_BANK_API_MODEL_FALLBACK: Fallback model on error (default: sonnet)
- * - MEMORY_BANK_API_BASE_URL: Custom API endpoint
- * - MEMORY_BANK_API_TOKEN: Auth token for custom endpoint
- * - MEMORY_BANK_API_TIMEOUT_MS: Timeout for API calls (default: SDK default)
- */
-function getApiEnv(): Record<string, string | undefined> | undefined {
-  const baseUrl = process.env.MEMORY_BANK_API_BASE_URL;
-  const token = process.env.MEMORY_BANK_API_TOKEN;
-  const timeoutMs = process.env.MEMORY_BANK_API_TIMEOUT_MS;
+type Turn = Pick<ConversationExchange, 'userMessage' | 'assistantMessage'>;
 
-  if (!baseUrl && !token && !timeoutMs) {
-    return undefined;
-  }
+/** The model reads so much in one call; more than that is refused every time. */
+const TEXT_CHARS_MAX = 150_000; // configurable-ok
 
-  // Merge with process.env so subprocess inherits PATH, HOME, etc.
-  return {
-    ...process.env,
-    ...(baseUrl && { ANTHROPIC_BASE_URL: baseUrl }),
-    ...(token && { ANTHROPIC_AUTH_TOKEN: token }),
-    ...(timeoutMs && { API_TIMEOUT_MS: timeoutMs }),
-  };
+/** The turns as the model gets them. When they are too long together, each message is cut to its share. */
+export function formatConversationText(turns: readonly Turn[]): string {
+  const chars = turns.reduce((sum, turn) => sum + turn.userMessage.length + turn.assistantMessage.length, 0);
+  const share = chars > TEXT_CHARS_MAX ? Math.floor(TEXT_CHARS_MAX / (2 * turns.length)) : Infinity;
+  return turns.map((turn) => `User: ${clip(turn.userMessage, share)}\n\nAgent: ${clip(turn.assistantMessage, share)}`).join('\n\n---\n\n');
 }
 
-export function formatConversationText(exchanges: ConversationExchange[]): string {
-  return exchanges.map(ex => {
-    return `User: ${ex.userMessage}\n\nAgent: ${ex.assistantMessage}`;
-  }).join('\n\n---\n\n');
-}
-
-function extractSummary(text: string): string {
-  const match = text.match(/<summary>(.*?)<\/summary>/s);
-  const summary = match ? match[1].trim() : text.trim(); // no tags: the whole reply
-  // Written out, an empty summary is never redone (callers only check that the
-  // file exists). A reply with no text is a failed call, retried on a later run.
-  if (!summary) throw new Error('Summary call returned no summary text');
-  return summary;
-}
-
-/** The model declined to summarize. The same conversation is declined again. */
-class SummaryRefusedError extends Error {
-  constructor(detail: string) {
-    super(`Summary refused: ${detail}`);
-    this.name = 'SummaryRefusedError';
-  }
-}
-
-/**
- * The reply hit the output token cap. Taken as a setting to fix (a thinking
- * model under the cap) rather than a fault of this conversation, as on the API
- * key path: retried on a later run, never skipped like a rejected chunk. Not
- * measured: a chunk whose content alone overruns the cap is retried for good.
- */
-class SummaryCutOffError extends Error {
-  constructor(detail: string) {
-    super(`Summary call cut off at the output token cap: ${detail}`);
-    this.name = 'SummaryCutOffError';
-  }
-}
-
-/**
- * Written as the summary of a conversation the model declines to summarize.
- * Writing nothing would have sync retry it on every run, and sync summarizes at
- * most `summaryLimit` files per run in directory order — conversations that are
- * declined every time would hold those slots for good. The marker stays until
- * a rebuild (conversations still in the projects dir) or a repair after the
- * conversation changed; whether a refusal repeats was not measured.
- * Failures that may pass (outage, API error, no result) still throw and write
- * nothing, so they retry.
- */
-export const REFUSED_SUMMARY = '[No summary: the model declined to summarize this conversation.]';
-
-async function callClaude(prompt: string, sessionId?: string, useFallback = false): Promise<string> {
-  try {
-    return await callClaudeOnce(prompt, sessionId, useFallback);
-  } catch (error) {
-    noteSdkFailure(error, 'memory-bank summarizer');
-    throw error;
-  }
-}
-
-async function callClaudeOnce(prompt: string, sessionId?: string, useFallback = false): Promise<string> {
-  const primaryModel = process.env.MEMORY_BANK_API_MODEL || DEFAULT_LLM_MODEL;
-  const fallbackModel = process.env.MEMORY_BANK_API_MODEL_FALLBACK || 'sonnet';
-  const model = useFallback ? fallbackModel : primaryModel;
-
-  let refused = false;
-  let cutOff = false;
-  for await (const message of query({
-    prompt,
-    options: {
-      model,
-      max_tokens: 4096,
-      env: getApiEnv(),
-      resume: sessionId,
-      // Same containment as llm.ts callHaiku: transcripts land in the reserved
-      // memory-bank-llm slug (never indexed, TTL-pruned), and the spawned
-      // session must not load user settings/plugins — its SessionStart/End
-      // hooks would re-spawn sync/backfill workers and cascade into more
-      // sessions. Resume works because every call shares this fixed cwd.
-      cwd: llmWorkdir(),
-      ...ISOLATED_QUERY_OPTIONS,
-      // Don't override systemPrompt when resuming - it uses the original session's prompt
-      // Instead, the prompt itself should provide clear instructions
-      ...(sessionId ? {} : {
-        systemPrompt: 'Write concise, factual summaries. Output ONLY the summary - no preamble, no "Here is", no "I will". Your output will be indexed directly.'
-      })
-    } as any
-  })) {
-    if (message.type === 'system' && message.subtype === 'model_refusal_no_fallback') {
-      refused = true; // the SDK's structured refusal signal; stop_reason may not carry it
-      continue;
-    }
-    if (message.type === 'assistant' && message.error === 'max_output_tokens') {
-      // The SDK's structured signal for the output cap. Only an error turn is
-      // treated as cut off; a turn the CLI recovered (is_error false) is taken
-      // as it is.
-      cutOff = true;
-      continue;
-    }
-    if (message && typeof message === 'object' && 'type' in message && message.type === 'result') {
-      const result = (message as any).result;
-
-      // Check if result is an API error (SDK returns errors as result strings)
-      if (typeof result === 'string' && result.includes('API Error') && result.includes('thinking.budget_tokens')) {
-        if (!useFallback) {
-          console.log(`    ${primaryModel} hit thinking budget error, retrying with ${fallbackModel}`);
-          return await callClaude(prompt, sessionId, true);
-        }
-        // The fallback hit it too: an error, not a summary to write out.
-        throw new Error(`Summary call failed (${fallbackModel} thinking budget): ${result.slice(0, 300)}`);
-      }
-
-      // An error turn carries its error text in `result`; returned, it would be
-      // written out as the summary. A refusal is final; anything else is
-      // retried on a later run (callers write no summary file on a throw).
-      if (refused || message.stop_reason === 'refusal') {
-        throw new SummaryRefusedError(typeof result === 'string' ? result.slice(0, 300) : '');
-      }
-      if (message.is_error) {
-        const detail = typeof result === 'string' ? result.slice(0, 300) : '';
-        // Read as "max_tokens" by classifyLlmError, i.e. a rejection that repeats,
-        // and a chunk that fails that way would be skipped for good.
-        if (cutOff || message.stop_reason === 'max_tokens') {
-          throw new SummaryCutOffError(detail);
-        }
-        throw new Error(`Summary call failed (${message.stop_reason ?? message.subtype}): ${detail}`);
-      }
-
-      return result;
-    }
-  }
-  // No result message: a failed call. Returned as '', it became an empty
-  // summary file that was never redone.
-  throw new Error('Summary call ended without a result');
-}
-
-function chunkExchanges(exchanges: ConversationExchange[], chunkSize: number): ConversationExchange[][] {
-  const chunks: ConversationExchange[][] = [];
-  for (let i = 0; i < exchanges.length; i += chunkSize) {
-    chunks.push(exchanges.slice(i, i + chunkSize));
-  }
-  return chunks;
-}
-
-export async function summarizeConversation(exchanges: ConversationExchange[], sessionId?: string): Promise<string> {
-  // Handle trivial conversations
-  if (exchanges.length === 0) {
-    return 'Trivial conversation with no substantive content.';
-  }
-
-  if (exchanges.length === 1) {
-    const text = formatConversationText(exchanges);
-    if (text.length < 100 || exchanges[0].userMessage.trim() === '/exit') {
-      return 'Trivial conversation with no substantive content.';
-    }
-  }
-
-  // For short conversations (≤15 exchanges), summarize directly
-  if (exchanges.length <= 15) {
-    const conversationText = sessionId
-      ? '' // When resuming, no need to include conversation text - it's already in context
-      : formatConversationText(exchanges);
-
-    const prompt = `${SUMMARIZER_CONTEXT_MARKER}.
+const wholePrompt = (turns: readonly Turn[]): string => `${SUMMARIZER_CONTEXT_MARKER}.
 
 Please write a concise, factual summary of this conversation. Output ONLY the summary - no preamble. Claude will see this summary when searching previous conversations for useful memories and information.
 
@@ -216,81 +40,22 @@ Good:
 Bad:
 <summary>I apologize. The conversation discussed authentication and various approaches were considered...</summary>
 
-${conversationText}`;
+${formatConversationText(turns)}`;
 
-    let result: string;
-    try {
-      result = await callClaude(prompt, sessionId);
-    } catch (error) {
-      if (error instanceof SummaryRefusedError) return REFUSED_SUMMARY;
-      throw error;
-    }
-    return extractSummary(result);
-  }
-
-  // For long conversations, use hierarchical summarization
-  console.log(`  Long conversation (${exchanges.length} exchanges) - using hierarchical summarization`);
-
-  // Note: Hierarchical summarization doesn't support resume mode (needs fresh session for each chunk)
-  // This is fine since we only use resume for the main session-end hook
-
-  // Chunk into groups of 8 exchanges
-  const chunks = chunkExchanges(exchanges, 8);
-  console.log(`  Split into ${chunks.length} chunks`);
-
-  // Summarize each chunk
-  const chunkSummaries: string[] = [];
-  let refusedChunks = 0;
-  let rejectedInARow = 0; // rejections since the last chunk that got through
-  for (let i = 0; i < chunks.length; i++) {
-    const chunkText = formatConversationText(chunks[i]);
-    const prompt = `${SUMMARIZER_CONTEXT_MARKER}.
+const partPrompt = (turns: readonly Turn[]): string => `${SUMMARIZER_CONTEXT_MARKER}.
 
 Please write a concise summary of this part of a conversation in 2-3 sentences. What happened, what was built/discussed. Use <summary></summary> tags.
 
-${chunkText}
+${formatConversationText(turns)}
 
 Example: <summary>Implemented HID keyboard functionality for ESP32. Hit Bluetooth controller initialization error, fixed by adjusting memory allocation.</summary>`;
 
-    try {
-      const summary = await callClaude(prompt); // No sessionId for chunks
-      const extracted = extractSummary(summary);
-      chunkSummaries.push(extracted);
-      rejectedInARow = 0;
-      console.log(`  Chunk ${i + 1}/${chunks.length}: ${extracted.split(/\s+/).length} words`);
-    } catch (error) {
-      // A refused or rejected chunk (400/413: too long, malformed) fails the
-      // same way next run: skip it, as before — aborting would redo every
-      // earlier chunk on each sync, forever. Any other failure (outage, no
-      // result) would fail the remaining chunks too, and a summary of the
-      // chunks that got through would be written for good: abort instead. No
-      // file is written, and the conversation is retried on a later run.
-      const refused = error instanceof SummaryRefusedError;
-      const rejected = !refused && !(error instanceof SummaryCutOffError) && classifyLlmError(error) === 'deterministic';
-      if (!refused && !rejected) throw error;
-      // Two rejections in a row more likely mean every request is now rejected
-      // (a setting, the account) than two bad chunks side by side: stop, rather
-      // than spend a call per chunk and write what got through for good. The
-      // two cannot be told apart; two adjacent bad chunks are retried for good.
-      if (rejected && ++rejectedInARow >= 2) throw error;
-      if (refused) refusedChunks++;
-      console.log(`  Chunk ${i + 1} ${refused ? 'refused' : 'rejected'}, skipping`);
-    }
-  }
-
-  if (chunkSummaries.length === 0) {
-    if (refusedChunks === chunks.length) return REFUSED_SUMMARY;
-    // Rejected chunks leave nothing to write; the conversation is retried.
-    throw new Error(`Summary failed: all ${chunks.length} chunks were refused or rejected`);
-  }
-
-  // Synthesize chunks into final summary
-  const synthesisPrompt = `${SUMMARIZER_CONTEXT_MARKER}.
+const synthesisPrompt = (summaries: readonly string[]): string => `${SUMMARIZER_CONTEXT_MARKER}.
 
 Please write a concise, factual summary that synthesizes these part-summaries into one cohesive paragraph. Focus on what was accomplished and any notable technical decisions or challenges. Output in <summary></summary> tags. Claude will see this summary when searching previous conversations for useful memories and information.
 
 Part summaries:
-${chunkSummaries.map((s, i) => `${i + 1}. ${s}`).join('\n')}
+${summaries.map((summary, i) => `${i + 1}. ${summary}`).join('\n')}
 
 Good:
 <summary>Built conversation search system with JavaScript, sqlite-vec, and local embeddings. Implemented hierarchical summarization for long conversations. System archives conversations permanently and provides semantic search via CLI.</summary>
@@ -300,14 +65,120 @@ Bad:
 
 Your summary (max 200 words):`;
 
-  console.log(`  Synthesizing final summary...`);
+/** The model declined to summarize this text, and will do so again. */
+class RefusedError extends Error {}
+/** The answer was longer than a setting allows. That is no fault of this text, so it is not given up. */
+class CutOffError extends Error {}
+
+/**
+ * Written as the summary of a conversation that the model declines to summarize: without a file it would be asked again
+ * by every sync. Any other failure throws and leaves nothing, so that the conversation is tried again.
+ */
+export const REFUSED_SUMMARY = '[No summary: the model declined to summarize this conversation.]';
+
+/** The settings for the endpoint of the model. The environment it is given replaces the one it would inherit. */
+function modelEnv(): NodeJS.ProcessEnv | undefined {
+  const { MEMORY_BANK_API_BASE_URL: baseUrl, MEMORY_BANK_API_TOKEN: token, MEMORY_BANK_API_TIMEOUT_MS: timeoutMs } = process.env;
+  if (!baseUrl && !token && !timeoutMs) return undefined;
+  return {
+    ...process.env,
+    ...(baseUrl && { ANTHROPIC_BASE_URL: baseUrl }),
+    ...(token && { ANTHROPIC_AUTH_TOKEN: token }),
+    ...(timeoutMs && { API_TIMEOUT_MS: timeoutMs }),
+  };
+}
+
+/** What the model answers. A turn that failed has the text of the error where the answer would be: it is thrown. */
+async function answerTo(prompt: string, useFallback = false): Promise<string> {
+  const fallback = process.env.MEMORY_BANK_API_MODEL_FALLBACK || 'sonnet';
+  const model = useFallback ? fallback : process.env.MEMORY_BANK_API_MODEL || DEFAULT_LLM_MODEL;
+  let refused = false;
+  let cutOff = false;
+  for await (const message of query({
+    prompt,
+    options: {
+      model,
+      env: modelEnv(),
+      cwd: llmWorkdir(), // its own transcripts are kept out of the index by this folder
+      ...ISOLATED_QUERY_OPTIONS,
+      systemPrompt: 'Write concise, factual summaries. Output ONLY the summary - no preamble, no "Here is", no "I will". Your output will be indexed directly.',
+    },
+  })) {
+    if (message.type === 'system' && message.subtype === 'model_refusal_no_fallback') refused = true;
+    if (message.type === 'assistant' && message.error === 'max_output_tokens') cutOff = true;
+    if (message.type !== 'result') continue;
+
+    const answer = String((message as { result?: unknown }).result ?? '');
+    const detail = answer.slice(0, 300);
+    if (refused || message.stop_reason === 'refusal') throw new RefusedError(`Summary refused: ${detail}`);
+    if (!message.is_error) return answer;
+    if (cutOff || message.stop_reason === 'max_tokens') throw new CutOffError(`Summary call cut off at the output token cap: ${detail}`);
+    if (!answer.includes('API Error') || !answer.includes('thinking.budget_tokens')) {
+      throw new Error(`Summary call failed (${message.stop_reason ?? message.subtype}): ${detail}`);
+    }
+    if (useFallback) throw new Error(`Summary call failed (${model} thinking budget): ${detail}`);
+    console.error(`    ${model} hit thinking budget error, retrying with ${fallback}`);
+    return answerTo(prompt, true);
+  }
+  throw new Error('Summary call ended without a result');
+}
+
+async function summaryFor(prompt: string): Promise<string> {
+  let answer: string;
   try {
-    const result = await callClaude(synthesisPrompt); // No sessionId for synthesis
-    return extractSummary(result);
+    answer = await answerTo(prompt);
   } catch (error) {
-    // Unlike a skipped chunk this loses no content: every part summary is kept,
-    // only not merged into one paragraph.
-    console.log(`  Synthesis failed, using chunk summaries`);
-    return chunkSummaries.join(' ');
+    noteSdkFailure(error, 'memory-bank summarizer');
+    throw error;
+  }
+  const summary = (/<summary>(.*?)<\/summary>/s.exec(answer)?.[1] ?? answer).trim();
+  if (!summary) throw new Error('Summary call returned no summary text');
+  return summary;
+}
+
+const TURNS_AT_ONCE = 15;
+const TURNS_IN_PART = 8;
+
+/** The summary of a conversation. Throws when there is none now but may be one later. */
+export async function summarizeConversation(turns: readonly Turn[]): Promise<string> {
+  const isShort = turns.length === 1 && (formatConversationText(turns).length < 100 || turns[0].userMessage.trim() === '/exit');
+  if (turns.length === 0 || isShort) return 'Trivial conversation with no substantive content.';
+  if (turns.length > TURNS_AT_ONCE) return summarizeInParts(turns);
+  try {
+    return await summaryFor(wholePrompt(turns));
+  } catch (error) {
+    if (error instanceof RefusedError) return REFUSED_SUMMARY;
+    throw error;
+  }
+}
+
+/**
+ * Part by part, and then the parts together. A part that is refused or rejected (a 400: malformed, too long) would be
+ * so again, and is left out. Any other failure would meet the next part as well, and so probably does a second
+ * rejection with nothing in between: then it ends there, for a summary of the parts so far would stay for good.
+ */
+async function summarizeInParts(turns: readonly Turn[]): Promise<string> {
+  const parts = Array.from({ length: Math.ceil(turns.length / TURNS_IN_PART) }, (_, i) => turns.slice(i * TURNS_IN_PART, (i + 1) * TURNS_IN_PART));
+  const summaries: string[] = [];
+  let refused = 0;
+  let rejectedInARow = 0;
+  for (const part of parts) {
+    try {
+      summaries.push(await summaryFor(partPrompt(part)));
+      rejectedInARow = 0;
+    } catch (error) {
+      const isRefused = error instanceof RefusedError;
+      if (isRefused) refused++;
+      else if (error instanceof CutOffError || classifyLlmError(error) !== 'deterministic' || ++rejectedInARow > 1) throw error;
+      console.error(`  A part of the conversation was ${isRefused ? 'refused' : 'rejected'} and is left out of its summary`);
+    }
+  }
+  if (refused === parts.length) return REFUSED_SUMMARY;
+  if (summaries.length === 0) throw new Error(`Summary failed: all ${parts.length} chunks were refused or rejected`);
+  try {
+    return await summaryFor(synthesisPrompt(summaries));
+  } catch (error) {
+    console.error(`  The parts of the summary were not made into one: ${messageOf(error)}`);
+    return summaries.join(' ');
   }
 }

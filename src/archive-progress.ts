@@ -1,100 +1,123 @@
 import type Database from 'better-sqlite3';
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import type { LinePosition } from './archive-lines.js';
-import { resolveArchiveFile } from './archive-io.js';
-import { shouldIndexExchange } from './noise.js';
+import path from 'node:path';
+import { archivedIdentity, resolveArchiveFile } from './archive-io.js';
+import { FILE_START, type LinePosition } from './archive-lines.js';
+import { replaceFile } from './files.js';
+import { columnsOf } from './sql.js';
 import type { ConversationExchange } from './types.js';
 
 /**
- * Where the next indexing run can begin in a conversation that has been indexed.
+ * What the index says about each archived conversation: which state of its source it holds in full, and where the next
+ * run can begin when it has grown. A transcript is only appended to and its turns do not depend on each other, so that
+ * is the last turn seen (it may have grown too): one more turn of a session of 356 MB is read in milliseconds.
  *
- * A session is indexed again every time it has grown, and every time its transcript was parsed from its first
- * line: 1.9 s and 980 MB of memory for one more turn of a 356 MB session. A transcript is only appended to, and
- * nothing the parser keeps goes over from one turn to the next, so a run can begin at the last turn the previous
- * one saw (that turn may have grown) and get the same exchanges from there on.
- *
- * The recorded place is used only while it is certain that everything before it is unchanged and indexed;
- * otherwise the file is parsed from its first line, as before:
- *  - the file is plain and still has the same bytes at its beginning and right before the place (`anchor`);
- *  - the index holds exactly the turns before the place that were indexed then (`turns`) - a rebuild, a purge or
- *    a deleted row changes that number, and the next run then brings the rows back.
- * What cannot be seen this way is an edit in place, far from both, that keeps the file's length up to the place.
- * Nothing that writes transcripts does that; `memory-bank index --repair` reads every file whole and finds it.
+ * A record is true or it is not there. It is written after the turns, in one transaction that looks whether they are
+ * all there and whether the place that was gone on from still counts; and a turn that is deleted, by whomever, takes
+ * back what the record says (the trigger below). A conversation without a true record is read again.
  */
 
-/** Bump when the parser would return other exchanges for the same bytes. */
-const PROGRESS_VERSION = 1;
+/**
+ * Raise it when other turns are taken from the same bytes, be it by the parser or by the rules for what is left out
+ * (test/noise.test.ts knows when). Then no record counts, and every conversation is read again.
+ */
+export const RECORD_VERSION = 2;
 
-const HEAD_BYTES = 4 * 1024;
-const TAIL_BYTES = 64 * 1024;
+const TABLE = `
+  CREATE TABLE archive_progress (
+    archive_path TEXT PRIMARY KEY,
+    source TEXT,
+    archived TEXT,
+    version INTEGER NOT NULL DEFAULT 0,
+    line INTEGER NOT NULL DEFAULT 1,
+    offset INTEGER NOT NULL DEFAULT 0,
+    summary_failures INTEGER NOT NULL DEFAULT 0,
+    summary_retry_at INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS archive_progress_ad AFTER DELETE ON exchanges BEGIN
+    UPDATE archive_progress SET source = NULL, version = CASE WHEN old.line_start < line THEN 0 ELSE version END
+    WHERE archive_path = old.archive_path;
+  END;`;
 
 export function ensureArchiveProgressTable(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS archive_progress (
-      archive_path TEXT PRIMARY KEY,
-      version INTEGER NOT NULL,
-      line INTEGER NOT NULL,
-      offset INTEGER NOT NULL,
-      anchor BLOB NOT NULL,
-      turns INTEGER NOT NULL
-    ) WITHOUT ROWID
-  `);
+  const isThere = (): boolean => columnsOf(db, 'archive_progress').includes('source');
+  if (isThere()) return;
+  db.transaction(() => {
+    if (!isThere()) db.exec(`DROP TABLE IF EXISTS archive_progress; ${TABLE}`);
+  }).immediate();
 }
 
-/** Digest of the file's first bytes and of the bytes right before `offset`; undefined when no line begins there. */
-function anchorAt(file: string, offset: number): Buffer | undefined {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const read = (from: number, to: number): Buffer => {
-      const bytes = Buffer.alloc(to - from);
-      return bytes.subarray(0, fs.readSync(fd, bytes, 0, bytes.length, from));
-    };
-    const tail = read(Math.max(0, offset - TAIL_BYTES), offset);
-    if (offset > 0 && tail[tail.length - 1] !== 0x0a) return undefined;
-    return createHash('sha256').update(read(0, Math.min(offset, HEAD_BYTES))).update(tail).digest();
-  } finally {
-    fs.closeSync(fd);
-  }
+export interface Records {
+  /** The states of sources that are indexed in full, with where they are archived. */
+  sources: Map<string, string>;
+  /** The archived files of which all is indexed, with what they were then. */
+  files: Map<string, string | null>;
+  /** When the archive was looked through, if every conversation in it has a true record since then; or 0. */
+  lookedAt: number;
 }
 
-/** Turns of a conversation the index holds before a line. */
-function turnsBefore(db: Database.Database, archivePath: string, line: number): number {
-  return (db.prepare('SELECT COUNT(DISTINCT line_start) AS n FROM exchanges WHERE archive_path = ? AND line_start < ?')
-    .get(archivePath, line) as { n: number }).n;
-}
+const markIn = (archive: string): string => path.join(archive, '.indexed');
 
-/** A place to begin at, with the number of indexed turns before it. */
-export interface ResumePoint extends LinePosition {
-  turns: number;
-}
-
-/** Where to begin in this file, or undefined: from its first line. */
-export function resumePoint(db: Database.Database, archivePath: string): ResumePoint | undefined {
-  const row = db.prepare('SELECT line, offset, anchor, turns FROM archive_progress WHERE archive_path = ? AND version = ?')
-    .get(archivePath, PROGRESS_VERSION) as (ResumePoint & { anchor: Buffer }) | undefined;
-  if (!row || turnsBefore(db, archivePath, row.line) !== row.turns) return undefined;
-  // A compressed archive has no place to begin at but its first byte.
-  if (resolveArchiveFile(archivePath) !== archivePath) return undefined;
-  if (!anchorAt(archivePath, row.offset)?.equals(row.anchor)) return undefined;
-  return { line: row.line, offset: row.offset, turns: row.turns };
+export function recordsOf(db: Database.Database, archive: string): Records {
+  const rows = db.prepare('SELECT archive_path, source, archived, version FROM archive_progress').raw().all() as Array<[string, string, string, number]>;
+  const indexed = rows.filter(([, source, , version]) => source !== null && version === RECORD_VERSION);
+  let mark = '';
+  try { mark = fs.readFileSync(markIn(archive), 'utf8'); } catch { /* a run was interrupted, or there was none */ }
+  const sources = new Map(indexed.map(([file, source]) => [source, file]));
+  const isWhole = sources.get(mark) === archive && indexed.length === rows.length;
+  return { sources, files: new Map(indexed.map(([file, , archived]) => [file, archived])), lookedAt: isWhole ? parseInt(mark) : 0 };
 }
 
 /**
- * Record how far a conversation is indexed, after its exchanges were written.
- * `from`: where the parse began (resumePoint; absent: at the first line), `lastTurn`: where its last turn begins.
+ * Whether the records are whole is said by one mark in the archive and in the index. It is taken out of the archive
+ * before anything there is changed and made anew after a run that left nothing undone. So it is not the same after a
+ * run that was interrupted, and when the index was lost, emptied or comes from a backup.
  */
-export function recordProgress(
-  db: Database.Database,
-  archivePath: string,
-  { exchanges, lastTurn, from }: { exchanges: readonly ConversationExchange[]; lastTurn?: LinePosition; from?: ResumePoint },
-): void {
-  if (!lastTurn || resolveArchiveFile(archivePath) !== archivePath) return;
-  const anchor = anchorAt(archivePath, lastTurn.offset);
-  if (!anchor) return;
-  // Counted from what was parsed, not from the index: rows another process removes meanwhile must be missed next time.
-  const turns = (from?.turns ?? 0) + exchanges.filter((e) => e.lineStart < lastTurn.line && shouldIndexExchange(e)).length;
-  db.prepare(`
-    INSERT OR REPLACE INTO archive_progress (archive_path, version, line, offset, anchor, turns) VALUES (?, ?, ?, ?, ?, ?)
-  `).run(archivePath, PROGRESS_VERSION, lastTurn.line, lastTurn.offset, anchor, turns);
+export const removeMark = (archive: string): void => fs.rmSync(markIn(archive), { force: true });
+export function setMark(db: Database.Database, archive: string, lookedAt: number): void {
+  const mark = `${lookedAt} ${randomUUID()}`;
+  db.prepare('DELETE FROM archive_progress WHERE source IS NULL OR version <> ?').run(RECORD_VERSION); // their files are gone
+  db.prepare('INSERT OR REPLACE INTO archive_progress (archive_path, source, version) VALUES (?, ?, ?)').run(archive, mark, RECORD_VERSION);
+  replaceFile(markIn(archive), mark);
+}
+
+/**
+ * Where to begin in a conversation: at the first line, unless there is a place before which all is indexed. That is so
+ * when the file is the one that is recorded, or was when more was appended to it: `before`.
+ */
+export function placeToBegin(db: Database.Database, file: string, before: string): LinePosition {
+  const place = db.prepare('SELECT line, offset FROM archive_progress WHERE archive_path = ? AND version = ? AND archived = ?');
+  return place.get(file, RECORD_VERSION, before) as LinePosition | undefined ?? FILE_START;
+}
+
+export interface Indexed {
+  file: string;
+  /** What the source and the archived file were before it was read. */
+  source: string;
+  archived: string;
+  /** Where it was read from. */
+  from: LinePosition;
+  /** The turns there that belong into the index. */
+  turns: ReadonlyArray<Pick<ConversationExchange, 'id' | 'lineStart' | 'lineEnd'>>;
+  /** Where the next run can begin; absent: at the first line. */
+  lastTurn?: LinePosition;
+}
+
+/** Record that this state of a conversation is indexed. False, with nothing written, when it is not (any more). */
+export function recordIndexed(db: Database.Database, { file, source, archived, from, turns, lastTurn }: Indexed): boolean {
+  const { line, offset } = (resolveArchiveFile(file) === file && lastTurn) || FILE_START; // a compressed file is read from its first byte only
+  const counts = db.prepare('SELECT 1 FROM archive_progress WHERE archive_path = ? AND version = ? AND line = ?');
+  const isIndexed = db.prepare('SELECT 1 FROM exchanges WHERE archive_path = ? AND line_start = ? AND line_end >= ?');
+  return db.transaction(() => {
+    if (archivedIdentity(file) !== archived) return false;
+    if (from.line > 1 && !counts.get(file, RECORD_VERSION, from.line)) return false;
+    if (!turns.every((turn) => isIndexed.get(file, turn.lineStart, turn.lineEnd))) return false;
+    db.prepare(`
+      INSERT INTO archive_progress (archive_path, source, archived, version, line, offset) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(archive_path) DO UPDATE SET source = excluded.source, archived = excluded.archived, version = excluded.version,
+        line = excluded.line, offset = excluded.offset
+    `).run(file, source, archived, RECORD_VERSION, line, offset);
+    return true;
+  }).immediate();
 }

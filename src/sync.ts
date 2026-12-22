@@ -1,209 +1,251 @@
-import fs from 'fs';
-import path from 'path';
-import { getExcludedProjects, isExcludedProject, detectCodingAgent } from './paths.js';
-import { archiveFileExists, prepareArchiveIndex, finishArchiveIndex, summaryPathFor, writeSummary, loadComparisons, saveComparisons, type ArchiveIndexWork } from './archive-io.js';
-import { createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+import { archiveConversation, type Archived } from './archive-copy.js';
+import { archivedIdentity, archiveFileExists, identityOf, statOf, summaryPathFor, writeSummary } from './archive-io.js';
+import { recordIndexed, recordsOf, removeMark, setMark, type Indexed, type Records } from './archive-progress.js';
+import { listConversations } from './conversations.js';
+import { shouldIndexExchange } from './noise.js';
+import { getAgentSources, getArchiveDir, getDbPath, getIndexDir, getProjectsDir, type AgentSource } from './paths.js';
+import { takeLock } from './pid-lock.js';
 import { isSessionExcluded, parseForIndex, SESSION_ID } from './session-exclusion.js';
-import { recordProgress } from './archive-progress.js';
-import { cloneFile } from './file-clone.js';
+import { messageOf } from './text.js';
+import type { ConversationExchange } from './types.js';
+
+/**
+ * From the folders where agents keep their transcripts into the archive and the index. Copying comes first, for the
+ * transcripts are deleted after some weeks; then the text of all that is new, which is found by its words from then on;
+ * then the vectors; and the summaries last, for they take a call to a model each. What is new is decided by what the
+ * index has a record of (archive-progress.ts). Without anything new only folders are read. What needs more than that is
+ * loaded when it is needed.
+ */
 
 export interface SyncResult {
   copied: number;
   skipped: number;
+  /** Conversations of which turns were put into the index. */
   indexed: number;
   summarized: number;
   errors: Array<{ file: string; error: string }>;
 }
-
-export interface SyncOptions {
-  skipIndex?: boolean;
-  skipSummaries?: boolean;
-  summaryLimit?: number; // Max summaries to generate per run (default: 10)
-  codingAgent?: string;  // Override coding agent detection (e.g., 'codex', 'opencode')
+export interface SyncRun extends SyncResult {
+  /** Where the conversations that the agents have now are archived. */
+  files: string[];
+  /** Those that were read, and how many turns they have there; excluded ones are not among them. */
+  read: string[];
+  turns: number;
+  excluded: string[];
 }
 
-export async function syncConversations(
-  sourceDir: string,
-  destDir: string,
-  options: SyncOptions = {}
-): Promise<SyncResult> {
-  const result: SyncResult = {
-    copied: 0,
-    skipped: 0,
-    indexed: 0,
-    summarized: 0,
-    errors: []
-  };
+export interface SyncOptions {
+  /** Only the first conversation that has this in its name. */
+  sessionId?: string;
+  /** Only this transcript: for who knows which one has changed. The other folders are not looked into. */
+  only?: string;
+  /** Read all of them from the first line, whatever the index has a record of. */
+  again?: boolean;
+  /** Leave it to the caller to write down that a session is excluded. */
+  readOnly?: boolean;
+}
 
-  // Detect coding agent from source directory or use override
-  const codingAgent = options.codingAgent || detectCodingAgent(sourceDir);
+/** One conversation to be read into the index, and what its source and its file in the archive were before that. */
+interface Work extends Omit<Archived, 'copied'> { project: string; codingAgent?: string }
 
-  // Ensure source directory exists
-  if (!fs.existsSync(sourceDir)) {
-    return result;
+export const conversationSources = (): AgentSource[] =>
+  (process.env.TEST_PROJECTS_DIR ? [{ name: 'claude-code', sourceDir: getProjectsDir() }] : getAgentSources());
+
+export async function syncConversations(sources: readonly AgentSource[], options: SyncOptions = {}): Promise<SyncRun> {
+  const run: SyncRun = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [], files: [], read: [], turns: 0, excluded: [] };
+  const archive = getArchiveDir();
+  const records = options.again ? NO_RECORDS : readRecords(archive);
+  const work = await copyNew(sources, archive, records, options, run);
+  const isLookedThrough = isOld(records.lookedAt) && !options.sessionId && !options.only;
+  if (isLookedThrough) {
+    // Conversations of which only the archive is left. What it has and the index knows nothing of comes in here.
+    const { files, temporary } = listed(archive, run);
+    for (const at of temporary) await attempt(run, at, () => removeOld(at));
+    const seen = new Set(run.files);
+    for (const { project, path: file } of files) {
+      if (seen.has(file)) continue;
+      const archived = archivedIdentity(file);
+      if (records.files.get(file) !== archived) work.push({ project, file, source: 'archive', archived, before: archived });
+    }
   }
+  if (work.length > 0 || isLookedThrough) await indexWork(work, archive, isLookedThrough ? Date.now() : records.lookedAt, options, run);
+  return run;
+}
 
-  // Collect files to index and summarize
-  const filesToIndex: ArchiveIndexWork[] = [];
-  const summaryCandidates: string[] = [];
+const HOUR_MS = 60 * 60 * 1000;
+/** More than a day ago; or in a time to come, for a clock may be set back. */
+const isOld = (time: number): boolean => Math.abs(Date.now() - time) > 24 * HOUR_MS;
 
-  // Walk source directory
-  const projects = fs.readdirSync(sourceDir);
-  const excludedProjects = getExcludedProjects();
-  const namespace = createHash('sha256').update(path.resolve(sourceDir)).digest('hex');
-  const hints = path.join(destDir, '.mb-compared-' + namespace);
-  const comparisons = loadComparisons(hints);
+/** Something that a killed program left in the archive. By the time at which the disk took it: a copy has the one of its source. */
+function removeOld(temporary: string): void {
+  const stat = statOf(temporary);
+  if (stat && isOld(Number(stat.ctimeMs))) fs.rmSync(temporary, { recursive: true, force: true });
+}
 
-  for (const project of projects) {
-    if (isExcludedProject(project, excludedProjects)) {
-      console.error("\nSkipping excluded project: " + project);
-      continue;
-    }
+/** When this fails for one conversation, that is reported, and the others have their turn. */
+async function attempt(run: SyncRun, file: string, step: () => unknown): Promise<void> {
+  try { await step(); } catch (error) { run.errors.push({ file, error: messageOf(error) }); }
+}
 
-    const projectPath = path.join(sourceDir, project);
-    const stat = fs.statSync(projectPath);
+/** The conversations under a root. What cannot be read there is reported, and the rest goes on. */
+function listed(root: string, run: SyncRun, only?: string): ReturnType<typeof listConversations> {
+  const listing = listConversations(root, undefined, only);
+  run.errors.push(...listing.unreadable.map(({ path: file, error }) => ({ file, error })));
+  return listing;
+}
 
-    if (!stat.isDirectory()) continue;
+/** What the index says, for which no more than SQLite has to be loaded. */
+function ask<T>(question: (db: Database.Database) => T): T {
+  const db = new Database(getDbPath(), { readonly: true, fileMustExist: true });
+  try { return question(db); } finally { db.close(); }
+}
 
-    const files: string[] = [];
-    for (const entry of fs.readdirSync(projectPath, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        files.push(entry.name);
-      } else if (entry.isDirectory()) {
-        const subagentsDir = path.join(projectPath, entry.name, 'subagents');
-        if (fs.existsSync(subagentsDir) && fs.statSync(subagentsDir).isDirectory()) {
-          for (const sub of fs.readdirSync(subagentsDir)) {
-            if (sub.endsWith('.jsonl')) {
-              files.push(path.join(entry.name, 'subagents', sub));
-            }
-          }
-        }
-      }
-    }
+const NO_RECORDS: Records = { sources: new Map(), files: new Map(), lookedAt: 0 };
+/** None when they cannot be read - no index yet, or one of an older version: then every conversation is looked at. */
+function readRecords(archive: string): Records {
+  try { return ask((db) => recordsOf(db, archive)); } catch { return NO_RECORDS; }
+}
 
-    for (const file of files) {
-      const srcFile = path.join(projectPath, file);
-      const destFile = path.join(destDir, project, file);
-
-      try {
-        const work = prepareArchiveIndex(srcFile, destFile, comparisons, cloneFile);
-        if (work.copied) {
-          result.copied++;
+/** Archive what the index has no record of. */
+async function copyNew(sources: readonly AgentSource[], archive: string, records: Records, { sessionId, only }: SyncOptions, run: SyncRun): Promise<Work[]> {
+  const work: Work[] = [];
+  const looked = new Set<string>();
+  const taken = new Set<string>();
+  for (const { name, sourceDir } of sources) {
+    const { files, excluded } = listed(sourceDir, run, only);
+    for (const project of excluded) console.error(`\nSkipping excluded project: ${project}`);
+    for (const { project, path: source } of files) {
+      if (sessionId && (run.files.length > 0 || !path.basename(source).includes(sessionId))) continue;
+      await attempt(run, source, async () => {
+        const stat = statOf(source);
+        if (!stat?.isFile()) return; // deleted since it was listed, or compressed, which no agent does
+        const state = identityOf(stat);
+        if (looked.has(state)) return; // two agents name the same folder
+        looked.add(state);
+        let file = records.sources.get(state);
+        if (file && records.files.get(file) === archivedIdentity(file)) {
+          run.skipped++;
         } else {
-          result.skipped++;
+          removeMark(archive);
+          const { copied, ...archived } = await archiveConversation(source, path.join(archive, path.relative(sourceDir, source)), taken);
+          run[copied ? 'copied' : 'skipped']++;
+          file = archived.file;
+          work.push({ project, codingAgent: name, ...archived });
         }
-        if (!options.skipIndex && work.generations.length) filesToIndex.push(work);
-
-        // A file without a summary is a CANDIDATE (whether newly copied or
-        // existing). Whether it really gets one — exclusion marker, anything
-        // to summarize at all — is judged when it is parsed below, not here:
-        // judging here meant reading every summary-less file in full on every
-        // sync just to build this list.
-        if (!options.skipSummaries && SESSION_ID.test(path.basename(destFile, '.jsonl'))) {
-          if (!archiveFileExists(summaryPathFor(destFile))) {
-            summaryCandidates.push(destFile);
-          }
-        }
-      } catch (error) {
-        result.errors.push({
-          file: srcFile,
-          error: error instanceof Error ? error.message : String(error)
-        });
-      }
+        taken.add(file);
+        run.files.push(file);
+      });
     }
   }
+  return work;
+}
 
-  saveComparisons(hints, comparisons);
+/** What is kept of a turn once it is written. Its text is not: a first run would hold all that was ever said. */
+const whereabouts = ({ id, lineStart, lineEnd }: ConversationExchange): Indexed['turns'][number] => ({ id, lineStart, lineEnd });
 
-  // Both stages must honor a previously recorded opt-out. Copy-only runs
-  // with no summary candidates still open neither the index nor the model.
-  if (!filesToIndex.length && !summaryCandidates.length) return result;
-  const { initDatabase } = await import('./db.js');
+/** With this work done, the index has a record of every conversation that was in the archive at `lookedAt`, unless that is 0. */
+async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly }: SyncOptions, run: SyncRun): Promise<void> {
+  const { initDatabase, isExchangeCurrent } = await import('./db.js');
+  const { fillVectors, indexExchanges } = await import('./index-exchanges.js');
   const db = initDatabase();
   try {
-    if (filesToIndex.length) {
-      const { indexExchanges } = await import('./index-exchanges.js');
-      for (const work of filesToIndex) {
-        const { file } = work;
-        try {
-          const project = path.relative(destDir, file).split(path.sep)[0] || path.basename(path.dirname(file));
-          // One pass: parse + exclusion markers. A file that cannot be read to
-          // the end throws here — it is reported below and NOT indexed this
-          // run (an unreadable file was once indexed as "no marker found").
-          // A file that has grown is read from its last indexed turn on.
-          const parsed = await parseForIndex(db, file, project, { resume: true });
-          // Guards, the already-indexed check and the write all live in
-          // indexExchanges; the coding agent is tagged on what it writes.
-          if (!parsed.excluded) {
-            await indexExchanges(db, parsed.exchanges, { codingAgent });
-            recordProgress(db, file, parsed);
-          }
-
-          finishArchiveIndex(work);
-          if (!parsed.excluded) result.indexed++;
-        } catch (error) {
-          result.errors.push({
-            file,
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-      }
+    const written: Indexed[] = [];
+    for (const { project, file, source, archived, before, codingAgent } of work) {
+      await attempt(run, file, async () => {
+        const { exchanges, excluded, from, lastTurn } = await parseForIndex(db, file, project, { readOnly, before: again ? undefined : before });
+        const turns = excluded ? [] : exchanges.filter(shouldIndexExchange);
+        const { indexed } = await indexExchanges(db, turns, { codingAgent, vectorsLater: true });
+        if (indexed > 0) run.indexed++;
+        run[excluded ? 'excluded' : 'read'].push(file);
+        run.turns += turns.length;
+        if (excluded && readOnly) lookedAt = 0;
+        else written.push({ file, source, archived, from, turns: turns.map(whereabouts), lastTurn: excluded ? undefined : lastTurn });
+      });
     }
-
-    // Generate summaries for files that need them
-    // Only what the index holds is summarized, so a file it holds no turn of has nothing to summarize: it is
-    // not opened (a third of the conversations stay without a summary for good, and each run parsed them all).
-    const hasTurns = db.prepare('SELECT 1 FROM exchanges WHERE archive_path = ? LIMIT 1');
-    const toSummarizeFrom = options.skipIndex ? summaryCandidates : summaryCandidates.filter((file) => hasTurns.get(file));
-    if (!toSummarizeFrom.length) return result;
-    const { shouldIndexExchange } = await import('./noise.js');
-    const { summarizeConversation } = await import('./summarizer.js');
-
-    // The limit counts summary CALLS, not candidates. It used to be spent on
-    // the first N candidates in directory order, and a file with nothing to
-    // summarize (no exchange yet) never gets a summary file, so it stayed at
-    // the head of the list forever: measured live, 9 of the 10 slots went to
-    // such files on every sync and 23 real conversations waited 17-30 days.
-    const summaryLimit = options.summaryLimit ?? 10;
-    let calls = 0;
-    let waiting = 0;
-
-    for (const filePath of toSummarizeFrom) {
-      if (calls >= summaryLimit) {
-        waiting++;
-        continue;
-      }
-      try {
-        const project = path.basename(path.dirname(filePath));
-        const { exchanges, excluded, sessionId } = await parseForIndex(db, filePath, project);
-        if (excluded) {
-          continue; // exclusion marker: never summarized
-        }
-        // Summarize what the index holds: worker prompts and machine noise are not conversation.
-        const toSummarize = exchanges.filter(shouldIndexExchange);
-        if (toSummarize.length === 0 || isSessionExcluded(db, sessionId)) {
-          continue; // nothing to summarize yet — takes no slot
-        }
-
-        calls++;
-        console.error(`  Summarizing ${path.basename(filePath)} (${toSummarize.length} exchanges)...`);
-        const summary = await summarizeConversation(toSummarize);
-        if (isSessionExcluded(db, sessionId)) continue;
-        writeSummary(summaryPathFor(filePath), summary);
-        result.summarized++;
-      } catch (error) {
-        result.errors.push({
-          file: filePath,
-          error: `Summary generation failed: ${error instanceof Error ? error.message : String(error)}`
-        });
-      }
+    for (const conversation of written) {
+      await attempt(run, conversation.file, async () => {
+        await fillVectors(db, { ids: conversation.turns.map(({ id }) => id).filter((id) => !isExchangeCurrent(db, id)) });
+        if (!recordIndexed(db, conversation)) lookedAt = 0; // another process has changed it: the next run reads it again
+      });
     }
-
-    if (waiting > 0) {
-      console.error(`  (${waiting} more without a summary were not looked at — the limit of ${summaryLimit} summary calls per sync was reached)`);
-    }
-    return result;
+    if (lookedAt > 0 && run.errors.length === 0) setMark(db, archive, lookedAt);
   } finally {
     db.close();
   }
+}
+
+const RETRY_AT_MOST_MS = 7 * 24 * HOUR_MS; // configurable-ok
+
+/**
+ * Write the summaries that are missing, for sessions that have been quiet for a while (what is summarized while it goes
+ * on is never brought up to date). At most `limit` conversations have calls made for them, `width` at a time; one with
+ * nothing to summarize takes no place. One that failed waits an hour, then twice as long each time, behind the ones
+ * that did not: so the same few cannot keep the others from theirs.
+ */
+export async function summarizeConversations(
+  files: readonly string[], result: SyncResult, { limit = 10, width = 3, quietMs = HOUR_MS } = {}, // configurable-ok
+): Promise<void> {
+  const missing = files.filter((file) => SESSION_ID.test(path.basename(file, '.jsonl')) && !archiveFileExists(summaryPathFor(file)));
+  const due = dueForSummary(missing, quietMs);
+  if (due.length === 0) return;
+  const lock = takeLock(path.join(getIndexDir(), 'sync-summaries.lock'));
+  if (!lock.acquired) {
+    if (lock.problem) result.errors.push({ file: getIndexDir(), error: `cannot take the lock for summaries: ${lock.problem}` });
+    console.error('  (another run is writing summaries)');
+    return;
+  }
+  const { initDatabase } = await import('./db.js');
+  const { summarizeConversation } = await import('./summarizer.js');
+  const db = initDatabase();
+  try {
+    const turnsOf = db.prepare(`
+      SELECT user_message AS userMessage, assistant_message AS assistantMessage, is_sidechain AS isSidechain
+      FROM exchanges WHERE archive_path = ? ORDER BY line_start`);
+    const postpone = db.prepare('UPDATE archive_progress SET summary_failures = summary_failures + 1, summary_retry_at = ? WHERE archive_path = ?');
+    let started = 0;
+    let waiting = 0;
+    const summarize = async ({ file, failures }: { file: string; failures: number }): Promise<void> => {
+      const sessionId = path.basename(file, '.jsonl');
+      try {
+        const turns = (turnsOf.all(file) as ConversationExchange[]).filter(shouldIndexExchange);
+        if (turns.length === 0 || isSessionExcluded(db, sessionId)) return;
+        if (started >= limit) { waiting++; return; }
+        started++;
+        console.error(`  Summarizing ${path.basename(file)} (${turns.length} exchanges)...`);
+        const summary = await summarizeConversation(turns);
+        if (isSessionExcluded(db, sessionId)) return; // since the call
+        writeSummary(summaryPathFor(file), summary);
+        result.summarized++;
+      } catch (error) {
+        result.errors.push({ file, error: `Summary generation failed: ${messageOf(error)}` });
+        postpone.run(Date.now() + Math.min(HOUR_MS * 2 ** failures, RETRY_AT_MOST_MS), file);
+      }
+    };
+    const queue = due.values();
+    await Promise.all(Array.from({ length: width }, async () => {
+      for (const conversation of queue) await summarize(conversation);
+    }));
+    if (waiting > 0) console.error(`  (${waiting} more wait for a later run: ${limit} summaries are written in one)`);
+  } finally {
+    db.close();
+    lock.release();
+  }
+}
+
+/** The conversations that can be summarized now, the ones that failed least often first. */
+function dueForSummary(files: readonly string[], quietMs: number): Array<{ file: string; failures: number }> {
+  return files.length === 0 ? [] : ask((db) => {
+    const failuresOf = db.prepare(`
+      SELECT summary_failures FROM archive_progress AS p WHERE archive_path = ? AND summary_retry_at <= ?
+        AND (SELECT max(timestamp) FROM exchanges WHERE archive_path = p.archive_path) <= ?`).pluck();
+    const now = Date.now();
+    const quietSince = new Date(now - quietMs).toISOString();
+    return files.flatMap((file) => {
+      const failures = failuresOf.get(file, now, quietSince) as number | undefined;
+      return failures === undefined ? [] : [{ file, failures }];
+    }).sort((a, b) => a.failures - b.failures);
+  });
 }
