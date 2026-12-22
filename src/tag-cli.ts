@@ -1,18 +1,8 @@
 import { initDatabase } from './db.js';
-import {
-  addFactTags,
-  removeFactTags,
-  setFactTags,
-  listTags,
-  findFactsByTags,
-  getFactTags,
-} from './fact-db.js';
+import { addFactTags, findFactsByTags, getFactTags, listTags, removeFactTags, setFactTags } from './fact-tags.js';
+import { messageOf } from './text.js';
 
-const args = process.argv.slice(2);
-
-const BROWSE = args.includes('--browse');
-if (args.includes('--help') || args.includes('-h') || (args.length === 0 && !BROWSE)) {
-  console.log(`
+const HELP = `
 Usage: memory-bank tag <fact-id> [tags...] [options]
        memory-bank tags [options]
 
@@ -40,111 +30,69 @@ NOTES
   - Allowed characters: letters (Korean included), digits, - _ . / :
   - Max 64 chars per tag, 32 tags per fact.
   - Get fact ids from: memory-bank search, or the MCP search_facts tool.
-`);
+`;
+
+const args = process.argv.slice(2);
+const isBrowsing = args.includes('--browse');
+/** The words after a flag up to the next one, or undefined when it is not there. */
+function after(flag: string): string[] | undefined {
+  if (!args.includes(flag)) return undefined;
+  const rest = args.slice(args.indexOf(flag) + 1);
+  const end = rest.findIndex((word) => word.startsWith('--'));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+const listed = (tags: readonly string[] = []): string => tags.join(', ') || '(none)';
+
+function browse(db: ReturnType<typeof initDatabase>): string[] {
+  const project = after('--project')?.[0] || process.cwd();
+  const wanted = after('--find');
+  if (wanted) {
+    if (wanted.length === 0) throw new Error('--find needs at least one tag');
+    const limit = after('--limit')?.[0] ?? '50';
+    if (!/^[1-9]\d*$/.test(limit)) throw new Error(`--limit needs a number, not "${limit}"`);
+    const match = args.includes('--any') ? 'any' : 'all';
+    const facts = findFactsByTags(db, wanted, { project, match, limit: Number(limit) });
+    return [`Facts tagged ${wanted.join(match === 'any' ? ' OR ' : ' AND ')} — ${facts.length} result(s)\n`, ...facts.map((fact) =>
+      `[${fact.category}] ${fact.fact}\n  id:    ${fact.id}\n  tags:  ${listed(fact.tags)}\n  scope: ${fact.scope_type}${fact.scope_project ? ` (${fact.scope_project})` : ''}\n`)];
+  }
+  const index = listTags(db, { project });
+  if (index.length === 0) {
+    return ['No tags yet.\n', 'Tags are user-assigned — the extraction pipeline never creates them.', 'Start with:  memory-bank tag <fact-id> <your-label>'];
+  }
+  const width = Math.max(...index.map(({ tag }) => tag.length));
+  return [`${index.length} distinct tag(s) — project: ${project}\n`, ...index.map(({ tag, count }) => `  ${tag.padEnd(width)}  ${count}`)];
+}
+
+function tagFact(db: ReturnType<typeof initDatabase>): string[] {
+  const [factId, ...words] = args;
+  if (factId.startsWith('--')) throw new Error('Usage: memory-bank tag <fact-id> [tags...]');
+  const unknown = words.find((word) => word.startsWith('--') && !['--clear', '--set', '--remove'].includes(word));
+  if (unknown) throw new Error(`unknown option ${unknown}`);
+  const now = (tags: string[]): string => `Tags on ${factId}: ${listed(tags)}`;
+  if (args.includes('--clear')) {
+    setFactTags(db, factId, []);
+    return [`Cleared all tags on ${factId}`];
+  }
+  const [set, drop] = [after('--set'), after('--remove')];
+  if (set) return [now(setFactTags(db, factId, set))];
+  if (drop) {
+    const { tags, removed, absent } = removeFactTags(db, factId, drop);
+    return [...(removed.length > 0 ? [`Removed: ${removed.join(', ')}`] : []), ...(absent.length > 0 ? [`Not present: ${absent.join(', ')}`] : []), now(tags)];
+  }
+  if (words.length === 0) return [now(getFactTags(db, factId))];
+  const { tags, added } = addFactTags(db, factId, words);
+  return [`Added: ${added.join(', ') || '(already present)'}`, now(tags)];
+}
+
+if (args.includes('--help') || args.includes('-h') || args.length === 0) {
+  console.log(HELP);
   process.exit(0);
 }
-
-function flagValue(name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-}
-
-function positionals(stopFlags: string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a.startsWith('--')) {
-      if (stopFlags.includes(a)) i++; // skip this flag's value
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
-}
-
-const VALUE_FLAGS = ['--project', '--limit'];
-
 const db = initDatabase();
 try {
-  // ── browse mode: memory-bank tags ...
-  if (BROWSE) {
-    const project = flagValue('--project') || process.cwd();
-    const findIdx = args.indexOf('--find');
-    if (findIdx >= 0) {
-      const wanted: string[] = [];
-      for (let i = findIdx + 1; i < args.length; i++) {
-        if (args[i].startsWith('--')) break;
-        wanted.push(args[i]);
-      }
-      if (!wanted.length) {
-        console.error('--find needs at least one tag');
-        process.exit(1);
-      }
-      const limitRaw = flagValue('--limit');
-      const facts = findFactsByTags(db, wanted, {
-        project,
-        match: args.includes('--any') ? 'any' : 'all',
-        limit: limitRaw ? Number(limitRaw) : 50,
-      });
-      const joiner = args.includes('--any') ? ' OR ' : ' AND ';
-      console.log(`Facts tagged ${wanted.join(joiner)} — ${facts.length} result(s)\n`);
-      for (const f of facts) {
-        console.log(`[${f.category}] ${f.fact}`);
-        console.log(`  id:    ${f.id}`);
-        console.log(`  tags:  ${(f.tags ?? []).join(', ')}`);
-        console.log(`  scope: ${f.scope_type}${f.scope_project ? ` (${f.scope_project})` : ''}\n`);
-      }
-    } else {
-      const index = listTags(db, { project });
-      if (!index.length) {
-        console.log('No tags yet.\n');
-        console.log('Tags are user-assigned — the extraction pipeline never creates them.');
-        console.log('Start with:  memory-bank tag <fact-id> <your-label>');
-      } else {
-        console.log(`${index.length} distinct tag(s) — project: ${project}\n`);
-        const width = Math.max(...index.map(t => t.tag.length));
-        for (const { tag, count } of index) {
-          console.log(`  ${tag.padEnd(width)}  ${count}`);
-        }
-      }
-    }
-  } else {
-    // ── write mode: memory-bank tag <fact-id> ...
-    const factId = args[0];
-    if (!factId || factId.startsWith('--')) {
-      console.error('Usage: memory-bank tag <fact-id> [tags...]');
-      process.exit(1);
-    }
-
-    if (args.includes('--clear')) {
-      setFactTags(db, factId, []);
-      console.log(`Cleared all tags on ${factId}`);
-    } else if (args.includes('--set')) {
-      const i = args.indexOf('--set');
-      const next = args.slice(i + 1).filter(a => !a.startsWith('--'));
-      const tags = setFactTags(db, factId, next);
-      console.log(`Tags on ${factId}: ${tags.length ? tags.join(', ') : '(none)'}`);
-    } else if (args.includes('--remove')) {
-      const i = args.indexOf('--remove');
-      const drop = args.slice(i + 1).filter(a => !a.startsWith('--'));
-      const r = removeFactTags(db, factId, drop);
-      if (r.removed.length) console.log(`Removed: ${r.removed.join(', ')}`);
-      if (r.absent.length) console.log(`Not present: ${r.absent.join(', ')}`);
-      console.log(`Tags on ${factId}: ${r.tags.length ? r.tags.join(', ') : '(none)'}`);
-    } else {
-      const add = positionals(VALUE_FLAGS).slice(1);
-      if (!add.length) {
-        const tags = getFactTags(db, factId);
-        console.log(`Tags on ${factId}: ${tags.length ? tags.join(', ') : '(none)'}`);
-      } else {
-        const r = addFactTags(db, factId, add);
-        console.log(r.added.length ? `Added: ${r.added.join(', ')}` : 'Added: (already present)');
-        console.log(`Tags on ${factId}: ${r.tags.join(', ')}`);
-      }
-    }
-  }
+  for (const line of isBrowsing ? browse(db) : tagFact(db)) console.log(line);
 } catch (error) {
-  console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`Error: ${messageOf(error)}`);
   process.exitCode = 1;
 } finally {
   db.close();

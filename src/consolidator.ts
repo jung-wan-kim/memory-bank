@@ -1,11 +1,10 @@
 import type Database from 'better-sqlite3';
 import { moveConsolidationTo, pendingFacts, type ConsolidateFailure } from './consolidate-health.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
-import { firstOrderedPair, orderFacts, saveStatementWindow } from './fact-chronology.js';
-import {
-  addFactTags, deactivateFact, ensureFactContentAtColumn, getActiveFact, getFactKorean, getFactTags, insertRevision,
-  MAX_TAGS_PER_FACT, normalizeTag, raiseFactContentTime, searchSimilarFactsSameScope, updateFact,
-} from './fact-db.js';
+import { firstOrderedPair, orderFacts, raiseFactContentTime, saveStatementWindow } from './fact-chronology.js';
+import { deactivateFact, getActiveFact, getFactKorean, insertRevision, updateFact } from './fact-db.js';
+import { factsNearFact } from './fact-search.js';
+import { addFactTags, getFactTags, MAX_TAGS_PER_FACT, normalizeTag } from './fact-tags.js';
 import { factKrRejectReason, factTextRejectReason } from './fact-validity.js';
 import { callHaiku, parseJsonResponse } from './llm.js';
 import { classifyLlmError, LlmCallError } from './llm-error-class.js';
@@ -69,8 +68,6 @@ export interface ConsolidationRun {
   rewritesWithoutKorean: number;
   /** Verdicts not applied: another process changed one of the two facts while the model was asked. */
   changedPairs: number;
-  /** Comparisons for which facts.content_at was not there and could not be added: such facts are ordered by creation time. */
-  withoutContentTime: number;
   /** Searches that ended at the KNN limit with neighbours possibly unread. */
   cappedSearches: number;
   /** The last failure. `held`: the run ended there and the next one begins with this fact. */
@@ -187,17 +184,17 @@ async function apply(db: Database.Database, pair: Pair, verdict: Verdict): Promi
 
     const gone = goes.id === newer.id ? newer : older;
     const absorbs = verdict.relation !== 'CONTRADICTION';
-    if (order.window && ensureFactContentAtColumn(db)) saveStatementWindow(db, stays.id, order.window);
-    else if (!order.uncertain) raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);
-    // Without a window it was said at some time within its sources, which are those of both facts now.
-    else if (older.statement_window) db.prepare('UPDATE facts SET statement_window = NULL, content_at = NULL WHERE id = ?').run(older.id);
     if (wording || absorbs) {
       updateFact(db, stays.id, {
-        ...wording,
+        ...wording, reason: verdict.reason,
         // The merge itself confirms the fact that stays, so at least 1.
         ...(absorbs && { consolidated_count_add: Math.max(1, gone.consolidated_count ?? 1), add_source_exchange_ids: gone.source_exchange_ids }),
       });
     }
+    if (order.window) saveStatementWindow(db, stays.id, order.window);
+    else if (!order.uncertain) raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);
+    // Without a window it was said at some time within its sources, which are those of both facts now.
+    else if (older.statement_window) db.prepare('UPDATE facts SET statement_window = NULL, content_at = NULL WHERE id = ?').run(older.id);
     if (wording) judgeAgain(db, stays.id);
     if (absorbs) {
       keepTags(db, stays.id, gone, sentence);
@@ -205,9 +202,9 @@ async function apply(db: Database.Database, pair: Pair, verdict: Verdict): Promi
       moveRelations(db, gone.id, stays.id);
     }
     deactivateFact(db, gone.id);
-    const revised = verdict.relation === 'DUPLICATE' ? [] : wording && !absorbs ? [older, newer] : [older];
-    for (const { id, fact } of revised) {
-      insertRevision(db, { fact_id: id, previous_fact: fact, new_fact: sentence, reason: verdict.reason, source_exchange_id: null });
+    // The one that stays has its own in its history already, if it was changed.
+    if (verdict.relation === 'CONTRADICTION' || (verdict.relation === 'EVOLUTION' && !wording)) {
+      insertRevision(db, { fact_id: older.id, previous_fact: older.fact, new_fact: sentence, reason: verdict.reason, source_exchange_id: null });
     }
     return { rewritten: wording !== null, withoutKorean: wording !== null && !wording.fact_kr && !/[\uAC00-\uD7A3]/.test(sentence) };
   }).immediate();
@@ -217,15 +214,9 @@ async function apply(db: Database.Database, pair: Pair, verdict: Verdict): Promi
 async function consolidateOne(db: Database.Database, fact: Fact, run: ConsolidationRun): Promise<void> {
   if (fact.scope_type !== 'global' && !fact.scope_project) return;
   const driver = await withCurrentVectors(db, fact);
-  const scope = driver.scope_type === 'global' ? { type: 'global' as const } : { type: 'project' as const, project: driver.scope_project! };
-  const neighbours = searchSimilarFactsSameScope(db, Array.from(driver.embedding!), scope, NEIGHBOURS, NEAR, {
-    onCapReached: () => { run.cappedSearches++; },
-    krVectorOfFactId: driver.id,
-  }).filter((hit) => hit.fact.id !== driver.id);
-  if (neighbours.length === 0) return;
-  // Now, not in the transaction that needs it: a merge that fails would take the new column with it.
-  if (!ensureFactContentAtColumn(db)) run.withoutContentTime++;
-  const pair = pairOf(db, driver, neighbours);
+  const { results, truncated } = factsNearFact(db, driver, NEIGHBOURS, NEAR);
+  if (truncated) run.cappedSearches++;
+  const pair = pairOf(db, driver, results.filter((hit) => hit.fact.id !== driver.id));
   if (!pair) return;
   const verdict = await judge(pair, run);
   if (!verdict || verdict.relation === 'INDEPENDENT' || (pair.uncertain && verdict.relation !== 'DUPLICATE')) return;
@@ -255,7 +246,7 @@ function failureOf(db: Database.Database, factId: string, error: unknown): NonNu
 export async function consolidateAllPending(db: Database.Database): Promise<ConsolidationRun> {
   const run: ConsolidationRun = {
     processed: 0, position: null, haikuCalls: 0, merged: 0, contradictions: 0, evolutions: 0, rewrites: 0, rewritesWithoutKorean: 0,
-    changedPairs: 0, withoutContentTime: 0, cappedSearches: 0, lastError: null,
+    changedPairs: 0, cappedSearches: 0, lastError: null,
   };
   for (const id of pendingFacts(db, FACTS_PER_RUN)) {
     if (run.haikuCalls >= MAX_HAIKU_CALLS) break;

@@ -7,10 +7,8 @@ import type Database from 'better-sqlite3';
 import * as fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDatabase } from '../src/db.js';
-import { deactivateFact, getActiveFacts, getRevisions, insertRevision, updateFact } from '../src/fact-db.js';
-import { factOrigin } from '../src/import-guard.js';
+import { deactivateFact, getRevisions, updateFact } from '../src/fact-db.js';
 import { ontologyNameKey } from '../src/ontology-db.js';
-import { ensureColumns } from '../src/sql.js';
 import { exportForSync, getSyncDir, ownExportStillInDb } from '../src/sync-export.js';
 import { SYNC_FILES } from '../src/sync-files.js';
 import { importFromSync, type SyncImport } from '../src/sync-import.js';
@@ -18,7 +16,7 @@ import { sentenceKey } from '../src/text.js';
 import { during, embedded, placed, vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { forAll } from './kit/property.js';
-import { day, factLayer } from './kit/rows.js';
+import { activeFacts, day, factLayer } from './kit/rows.js';
 import { anyText } from './kit/transcript.js';
 import { emptyDb, jsonLines, machine, runNode } from './kit/world.js';
 
@@ -164,8 +162,6 @@ describe('the lines of another device', () => {
   forAll('each is counted once, by what it is, and stored only when it is a fact that is not here', [fc.array(anyLine, { maxLength: 12 })], async (chosen) => {
     const device = newDevice();
     const { db } = device;
-    ensureColumns(db, 'facts', { content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT' });
-    factOrigin(db, 'none'); // makes its table
     for (let n = 0; n < chosen.length; n++) {
       insert(db, 'facts', { ...fact(`here${n}`, `Here ${n}`) });
       insert(db, 'facts', { ...fact(`off${n}`, `Off ${n}`), is_active: 0, updated_at: day(10) });
@@ -204,7 +200,7 @@ describe('the lines of another device', () => {
       for (const time of ['created_at', 'updated_at']) if (row[time] === 'now') { expect(is[time]! <= now).toBe(true); delete row[time]; }
       expect(is).toMatchObject({ ...row, is_active: 1 });
     }
-    expect(getActiveFacts(db)).toHaveLength(chosen.length + ids.length); // every row can be read
+    expect(activeFacts(db)).toHaveLength(chosen.length + ids.length); // every row can be read
     // Only what is stored costs an embedding, and nothing that was passed over goes unsaid or is quoted.
     expect(embedded.filter((s) => !/^(Rule|Off|Bent) \d+$|^규칙$/.test(s))).toEqual([]);
     const passed = (['malformedLines', 'rejectedJunk', 'rejectedSecrets', 'rejectedInstructionLike', 'failedFacts', 'duplicateFacts', 'inactiveHere', 'clampedCounts', 'foldedCategories'] as const).filter((c) => result[c] > 0);
@@ -328,8 +324,6 @@ const anyFact = fc.record({
 const anyRelation = fc.tuple(fc.nat(11), fc.constantFrom('INFLUENCES', 'SUPERSEDES', 'SUPPORTS'), fc.nat(11), fc.option(anyText, { nil: null }));
 /** Of these domains and categories, `c4` is in none. */
 function fill(db: Db, facts: Array<Record<string, unknown>>, relations: Array<[number, string, number, string | null]>): void {
-  ensureColumns(db, 'facts', { content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT' });
-  ensureColumns(db, 'ontology_categories', { name_key: 'TEXT' });
   for (const d of [0, 1]) insert(db, 'ontology_domains', { id: `d${d}`, name: `Domain ${d}`, description: d ? 'x' : null, created_at: day(d) });
   for (const c of [0, 1, 2, 3]) insert(db, 'ontology_categories', { id: `c${c}`, domain_id: `d${c % 2}`, name: `Category ${c >> 1}`, description: null, created_at: day(c) });
   facts.forEach(({ sentence, place, ...row }, i) => insert(db, 'facts', {
@@ -423,8 +417,7 @@ describe('from one device to another and back', () => {
       else if (before === undefined) continue;
       else if (what === 'off') { deactivateFact(db, id); off[at].add(id); } else {
         const sentence = someAreShared && word < 3 ? `Shared ${word}` : `Change ${n}`;
-        updateFact(db, id, { fact: sentence, embedding: vectorOf(sentence) });
-        insertRevision(db, { fact_id: id, previous_fact: before, new_fact: sentence, reason: 'x', source_exchange_id: null });
+        updateFact(db, id, { fact: sentence, reason: 'x', embedding: vectorOf(sentence) });
         last.set(id, sentence);
       }
     }
@@ -665,8 +658,6 @@ describe('when others work at the same moment, or the process dies', () => {
   it('two imports leave every sentence once and count nothing as failed, also when one of them dies', async () => {
     const start = emptyDb();
     const folders = virtualDevice();
-    ensureColumns(start, 'facts', { content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT' });
-    factOrigin(start, 'none');
     insert(start, 'facts', fact('old', 'Port 8080'));
     const lines = {
       [FACTS]: [fact('x', 'Rule x'), fact('y', 'rule  X'), fact('old', 'Port 9090', { reworded_at: day(5) })], [DOMAINS]: [], [CATEGORIES]: [],

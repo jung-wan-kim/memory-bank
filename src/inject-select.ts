@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3';
-import { factVectorDistance, searchFactsFiltered } from './fact-db.js';
-import { truncateFact } from './fact-text.js';
+import { factVectorDistance, searchFactsFiltered } from './fact-search.js';
+import { saidOn, truncateFact } from './fact-text.js';
 import { categoryLabel } from './fact-validity.js';
 import { getRelatedFacts } from './ontology-db.js';
+import { relationOf } from './related-format.js';
 import type { Fact, OntologyRelation } from './types.js';
 import { l2DistanceToSimilarity } from './vectors.js';
 
@@ -65,9 +66,7 @@ type Neighbour = { fact: Fact; relation: OntologyRelation; margin?: number };
 const corrects = ({ relation_type, target_fact_id }: OntologyRelation, id: string): boolean =>
   relation_type === 'CONTRADICTS' || (relation_type === 'SUPERSEDES' && target_fact_id === id);
 
-/** What a neighbour is to the fact `id`. */
-const noteOf = ({ relation_type, source_fact_id }: OntologyRelation, id: string): string =>
-  `[${relation_type === 'SUPERSEDES' && source_fact_id === id ? 'SUPERSEDED' : relation_type}]`;
+const noteOf = (neighbour: Neighbour): string => `[${relationOf(neighbour)}]`;
 
 /** The neighbours above `relMargin`, best first, then the ones that say something was wrong or replaced: they need no margin. */
 function gateNeighbours(related: Neighbour[], marginOf: (id: string) => number | null, relMargin: number) {
@@ -113,8 +112,8 @@ export function selectInjectFacts(
   const known = new Map<string, Neighbour[]>();
   const neighboursOf = (id: string): Neighbour[] => {
     if (!known.has(id)) {
-      known.set(id, getRelatedFacts(db, id, 1, 0.6, 0.2, project, {
-        scopeFamily: opts.scopeFamily, visibleFact: opts.visibleFactId, visibleRelation: opts.visibleRelation,
+      known.set(id, getRelatedFacts(db, id, {
+        project, scopeFamily: opts.scopeFamily, visibleFact: opts.visibleFactId, visibleRelation: opts.visibleRelation,
       }));
     }
     return known.get(id)!;
@@ -128,9 +127,9 @@ export function selectInjectFacts(
     for (const { fact: { id } } of group) {
       const corrections = neighboursOf(id).filter(({ relation }) => corrects(relation, id));
       if (corrections.length === 0 || corrections.some(({ fact }) => isAmong([...lines, ...group], fact.id))) continue;
-      const { fact, relation } = corrections.find((other) => isAmong(hits, other.fact.id)) ?? corrections[0];
-      const line = hits.find((hit) => hit.fact.id === fact.id) ?? { fact, origin: 'rel', margin: null };
-      if (group.push({ ...line, note: noteOf(relation, id) }) > LINES_THAT_FIT) return;
+      const correction = corrections.find((other) => isAmong(hits, other.fact.id)) ?? corrections[0];
+      const line = hits.find((hit) => hit.fact.id === correction.fact.id) ?? { fact: correction.fact, origin: 'rel', margin: null };
+      if (group.push({ ...line, note: noteOf(correction) }) > LINES_THAT_FIT) return;
     }
     if (lines.length + group.length <= MAX_CONTEXT_FACTS) lines.push(...group);
   };
@@ -151,8 +150,9 @@ export function selectInjectFacts(
       selection.relUnscored += gate.unscored;
       for (const other of gate.settled) settled.add(other);
     }
-    for (const { fact, relation, margin = null } of neighbours) {
-      if (lines.length < MAX_CONTEXT_FACTS && !isAmong(lines, fact.id)) take({ fact, note: noteOf(relation, id), origin: 'rel', margin });
+    for (const neighbour of neighbours) {
+      const { fact, margin = null } = neighbour;
+      if (lines.length < MAX_CONTEXT_FACTS && !isAmong(lines, fact.id)) take({ fact, note: noteOf(neighbour), origin: 'rel', margin });
     }
   }
   selection.timings.related_ms = Date.now() - began;
@@ -163,10 +163,7 @@ const isCorrection = (note = ''): boolean => note === '[CONTRADICTS]' || note ==
 
 /** The block as lines: as many of the items as fit (the first `shown`), but no fact without the correction behind it. */
 export function formatInjectBlock(items: ReadonlyArray<{ fact: Fact; note: string }>): { lines: string[]; shown: number } {
-  const texts = items.map(({ fact, note }) => {
-    const [from, to = from] = (fact.statement_window ?? fact.content_at ?? fact.created_at).split('/').map((time) => time.slice(0, 10));
-    return `- ${note && `${note} `}[${categoryLabel(fact.category)}] ${truncateFact(fact.fact)} (${from === to ? from : `${from}–${to}`})`;
-  });
+  const texts = items.map(({ fact, note }) => `- ${note && `${note} `}[${categoryLabel(fact.category)}] ${truncateFact(fact.fact)} (${saidOn(fact)})`);
   let room = BLOCK_CHAR_BUDGET - BLOCK_HEADER.length - 1;
   let fits = 0;
   while (fits < texts.length && texts[fits].length < room) room -= texts[fits++].length + 1;

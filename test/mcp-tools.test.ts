@@ -6,7 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 /** How many databases this process opened, what ran in which order, and what the Agent SDK was asked with which environment. */
-const seen = vi.hoisted(() => ({ opened: 0, ran: [] as string[], asked: [] as Array<{ prompt: string; env: NodeJS.ProcessEnv }> }));
+const seen = vi.hoisted(() => ({ opened: 0, failure: '', ran: [] as string[], asked: [] as Array<{ prompt: string; env: NodeJS.ProcessEnv }> }));
 vi.mock('better-sqlite3', async (real) => {
   const { default: Database } = await real<{ default: new (...args: unknown[]) => object }>();
   return { default: class extends Database { constructor(...args: unknown[]) { super(...args); seen.opened++; } } };
@@ -14,7 +14,10 @@ vi.mock('better-sqlite3', async (real) => {
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: ({ prompt, options }: { prompt: string; options: { env: NodeJS.ProcessEnv } }) => {
   seen.asked.push({ prompt, env: options.env });
   const result = JSON.stringify({ answer: `answer to ${/Question: (.*)/.exec(prompt)![1]}`, confidence: 0.8, cited_fact_ids: [] });
-  return (async function* () { yield { type: 'result', subtype: 'success', result }; })();
+  return (async function* () {
+    if (seen.failure) throw new Error(seen.failure);
+    yield { type: 'result', subtype: 'success', result };
+  })();
 } }));
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 vi.mock('../src/facts-tool.js', async (real) => {
@@ -23,7 +26,7 @@ vi.mock('../src/facts-tool.js', async (real) => {
 });
 
 import { getSearchDb } from '../src/search.js';
-import { getFactTags, setFactTags } from '../src/fact-db.js';
+import { getFactTags, setFactTags } from '../src/fact-tags.js';
 import { ANSWER_MAX_CHARS, createMemoryBankServer } from '../src/server-core.js';
 import type { SessionContext } from '../src/session-context.js';
 import { during } from './kit/embeddings.js';
@@ -250,20 +253,25 @@ describe('a call', () => {
   it('is answered whatever its arguments are, and opens no database of its own, whether it works or fails', async () => {
     const db = getSearchDb();
     const { opened } = seen;
+    let failures = 0;
     for (const tool of tools) {
-      await fc.assert(fc.asyncProperty(argumentsFor(tool), fc.constantFrom('works', 'works', 'no embedding', 'no table'), async (args, how) => {
+      await fc.assert(fc.asyncProperty(argumentsFor(tool), fc.constantFrom('works', 'works', 'no embedding', 'no table', 'no model'), async (args, how) => {
+        if (how === 'no model') seen.failure = 'API Error: 400 invalid request';
         if (how === 'no embedding') during.embedding = () => { throw new Error('the model is gone'); };
         if (how === 'no table') db.exec('ALTER TABLE facts RENAME TO facts_away');
         const { text, isError } = await me.tool(tool.name, args).finally(() => {
           delete during.embedding;
+          seen.failure = '';
           if (how === 'no table') db.exec('ALTER TABLE facts_away RENAME TO facts');
         });
+        if (text.includes('⚠️ LLM')) expect([isError, ++failures > 0]).toEqual([true, true]);
         expect(text).not.toMatch(/ReferenceError|is not defined|require|is not a function|Cannot read propert/);
         if (isError) expect(text.length).toBeGreaterThan(10);
         else expect(args).not.toHaveProperty('not_an_argument');
         expect([getSearchDb() === db, db.open, db.inTransaction, seen.opened]).toEqual([true, true, false, opened]);
       }), { seed: 20261222, numRuns: 25 });
     }
+    expect(failures, 'a notice in the place of an answer').toBeGreaterThan(0);
   }, 600_000);
 
   it('without arguments is one with none, and names what is missing: every tool', async () => {

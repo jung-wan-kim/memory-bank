@@ -7,7 +7,8 @@ vi.mock('crypto', async () => (await import('./kit/interleave.js')).cryptoModule
 import Database from 'better-sqlite3';
 import { initDatabase } from '../src/db.js';
 import { CONSOLIDATION_SYSTEM_PROMPT } from '../src/consolidator.js';
-import { deactivateFact, searchSimilarFacts } from '../src/fact-db.js';
+import { deactivateFact } from '../src/fact-db.js';
+import { searchFactsFiltered } from '../src/fact-search.js';
 import { EXTRACTION_SYSTEM_PROMPT, saveExtractedFacts } from '../src/fact-extractor.js';
 import { EmptyLlmResponseError, LlmRefusalError } from '../src/llm-error-class.js';
 import { backfillOntology } from '../src/ontology-backfill.js';
@@ -587,16 +588,16 @@ describe('the relation between a fact and its nearest neighbour', () => {
   }, { runs: 25, examples: [[45, true]] });
 
   const MOST_FIRST: RelationType[] = ['CONTRADICTS', 'SUPERSEDES', 'SUPPORTS', 'INFLUENCES'];
-  const node = fc.record({ project: fc.constantFrom('/tmp/a', '/tmp/b', null), active: fc.constantFrom(true, true, true, true, false) });
-  const edge = fc.record({ from: fc.constantFrom(0, 0, 0, 1, 2, 3, 4), to: fc.nat(4), type: fc.constantFrom(...MOST_FIRST) });
+  const node = fc.record({ project: fc.constantFrom('/tmp/a', '/tmp/b', null), active: fc.constantFrom(true, true, true, true, false), isLater: fc.constantFrom(false, false, false, false, true) });
+  const edge = fc.record({ from: fc.constantFrom(0, 0, 0, 1, 2, 3, 4), to: fc.nat(4), type: fc.constantFrom(...MOST_FIRST), isLater: fc.constantFrom(false, false, false, false, true) });
   forAll('leads to the facts a walk of so many steps reaches over active ones of the project, and is the one that matters most, whatever was written first', [
-    fc.array(node, { minLength: 2, maxLength: 5 }), fc.uniqueArray(edge, { maxLength: 14, selector: (e) => JSON.stringify(e) }), fc.integer({ min: 1, max: 3 }),
-    fc.constantFrom(0.2, 0.2, 0.5, 0.8), fc.constantFrom('/tmp/a', '-tmp-a', '/tmp/none', null),
-  ], (nodes, edges, hops, floor, project) => {
+    fc.array(node, { minLength: 2, maxLength: 5 }), fc.uniqueArray(edge, { maxLength: 14, selector: ({ from, to, type }) => `${from} ${type} ${to}` }), fc.integer({ min: 1, max: 3 }),
+    fc.constantFrom('/tmp/a', '-tmp-a', '/tmp/none', null),
+  ], (nodes, edges, hops, project) => {
     const db = usedByOldVersions();
     addTurn(db, { project: '-tmp-a', cwd: '/tmp/a' }); // so that both are known to be one
     const ids = nodes.map(({ project: at }, i) => addFact(db, { fact: `fact ${i}`, project: at, near: vecAt(0) }));
-    const visible = new Set(searchSimilarFacts(db, vecAt(0), project, 50, 0.5).map(({ fact }) => fact.id)); // the same scope as the search has
+    const visible = new Set(searchFactsFiltered(db, vecAt(0), { project, limit: 50 }).results.map(({ fact }) => fact.id)); // the same scope as the search has
     for (const [i, { active }] of nodes.entries()) if (!active) deactivateFact(db, ids[i]);
     const relations = edges.filter(({ from, to }) => from !== to && from < ids.length && to < ids.length);
     const insert = db.prepare('INSERT INTO ontology_relations VALUES (?, ?, ?, ?, NULL, ?)');
@@ -606,14 +607,16 @@ describe('the relation between a fact and its nearest neighbour', () => {
     const expected = new Map<string, { at: number; types: string[] }>();
     let reached = [0];
     for (let hop = 1; hop <= hops; hop++) {
-      const next = upTo(ids.length).filter((n) => n > 0 && nodes[n].active && visible.has(ids[n]) && !expected.has(ids[n]));
+      const next = upTo(ids.length).filter((n) => n > 0 && nodes[n].active && !nodes[n].isLater && visible.has(ids[n]) && !expected.has(ids[n]));
       reached = next.filter((n) => {
-        const between = relations.filter(({ from, to }) => (to === n && reached.includes(from)) || (from === n && reached.includes(to)));
-        const types = MOST_FIRST.filter((type) => relevance(type, hop) >= floor && between.some((r) => r.type === type));
+        const between = relations.filter(({ from, to, isLater }) => !isLater && ((to === n && reached.includes(from)) || (from === n && reached.includes(to))));
+        const types = MOST_FIRST.filter((type) => between.some((r) => r.type === type));
         return types.length > 0 && expected.set(ids[n], { at: hop, types });
       });
     }
-    const found = getRelatedFacts(db, ids[0], hops, 0.6, floor, project);
+    const found = getRelatedFacts(db, ids[0], { // as it was before what is later
+      hops, project, visibleFact: (id) => !nodes[ids.indexOf(id)].isLater, visibleRelation: ({ id }) => !relations[Number(id.slice(1))].isLater,
+    });
     expect(found.map((r) => r.fact.id).sort()).toEqual([...expected.keys()].sort());
     expect(found.map((r) => r.relevance)).toEqual(found.map((r) => r.relevance).sort((a, b) => b - a));
     for (const { fact, hop, relevance: given, relation } of found) {

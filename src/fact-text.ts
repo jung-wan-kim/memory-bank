@@ -1,32 +1,19 @@
 import { createHash } from 'node:crypto';
+import { clip, oneLine, sentenceKey } from './text.js';
+import type { Fact } from './types.js';
 
-/**
- * How a fact appears in an injected context block, shared by the per-prompt
- * injection (inject-core.ts) and the SessionStart key-facts block
- * (scripts/fact-consolidate-hook.js). Kept free of heavy imports: the
- * SessionStart hook runs synchronously before Claude's first response.
- */
+/** How a fact is shown where many are listed for a model. The hooks load this first thing, so it loads nothing large. */
 
-/** Per-fact cap — facts average 140 chars, p90 207 (measured). The full text is one search_facts away. */
-export const FACT_CHAR_CAP = 160;
+/** Facts have 140 characters on average and nine of ten have at most 207; search_facts shows them whole. */
+export const FACT_CHAR_CAP = 160; // configurable-ok: measured
+export const truncateFact = (text: string): string => clip(oneLine(text), FACT_CHAR_CAP);
 
-export function truncateFact(text: string): string {
-  const t = text.replace(/\s+/g, ' ').trim();
-  if (t.length <= FACT_CHAR_CAP) return t;
-  let cut = t.slice(0, FACT_CHAR_CAP - 1);
-  // Never end on a high surrogate: a split astral character would travel to the hook client as a lone
-  // surrogate escape, which JSON.parse accepts but a strict parser (the native client's) refuses.
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  return cut + '…';
-}
+/** Facts with the same sentence have the same key: it is stored under several ids, and is to be shown once. */
+export const factTextKey = ({ fact }: Pick<Fact, 'fact'>): string =>
+  `t:${createHash('sha1').update(sentenceKey(fact)).digest('hex').slice(0, 16)}`;
 
-/**
- * Text identity of a fact for in-session dedup. The same sentence is stored
- * under several ids (memory-doc double imports, re-extraction), and id-only
- * dedup let those copies through — 8.9% of injected lines were exact text
- * repeats inside one block (measured 2026-10-03).
- */
-export function factTextKey(fact: { fact: string }): string {
-  const norm = fact.fact.replace(/\s+/g, ' ').trim().toLowerCase();
-  return 't:' + createHash('sha1').update(norm).digest('hex').slice(0, 16);
+/** The day a sentence was said, or the first and the last that it can have been: a row keeps its age when its sentence changes. */
+export function saidOn({ statement_window, content_at, created_at }: Pick<Fact, 'statement_window' | 'content_at' | 'created_at'>): string {
+  const [first, last = first] = (statement_window ?? content_at ?? created_at).split('/').map((time) => time.slice(0, 10));
+  return first === last ? first : `${first}–${last}`;
 }

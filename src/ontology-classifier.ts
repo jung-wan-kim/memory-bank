@@ -260,7 +260,7 @@ export function parkExhaustedFacts(db: Database.Database): number {
   return db.transaction(() => {
     if (!db.prepare(`SELECT 1 FROM facts WHERE ${exhausted}`).get()) return 0;
     const misc = createCategory(db, createDomain(db, 'General', 'General purpose facts').id, 'Misc', 'Miscellaneous facts');
-    return db.prepare(`UPDATE facts SET ontology_category_id = ?, updated_at = ? WHERE ${exhausted}`).run(misc.id, new Date().toISOString()).changes;
+    return db.prepare(`UPDATE facts SET ontology_category_id = ? WHERE ${exhausted}`).run(misc.id).changes;
   }).immediate();
 }
 

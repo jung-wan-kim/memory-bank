@@ -1,9 +1,10 @@
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DELETE_BATCH_MAX_MS, deleteExchanges, pauseForOtherWriters } from './db.js';
+import { deleteExchanges } from './db.js';
 import { ensurePrivateFile } from './file-perms.js';
 import { getIndexDir } from './paths.js';
+import { inBatches } from './sql.js';
 
 /**
  * Copies of the rows a maintenance command is about to delete, each in a plain sqlite file. The copy is written and
@@ -80,26 +81,6 @@ export function addToBackup(db: Database.Database, ids: readonly string[], file:
 
 /** Told after each transaction how many items are done. */
 export interface Progress { onBatch?: (done: number) => void }
-
-/**
- * Do something with every item, in short write transactions with a pause between them: other processes wait 5 s for
- * the write lock and then fail. A transaction that throws is undone; the ones before it stay.
- */
-export function inBatches<T>(db: Database.Database, items: readonly T[], act: (item: T) => void, { onBatch }: Progress = {}): void {
-  let done = 0;
-  const batch = db.transaction(() => {
-    const started = Date.now();
-    const end = Math.min(items.length, done + 2000); // 50,000 vectors deleted in one have broken a vector table
-    let next = done;
-    do act(items[next++]); while (next < end && Date.now() - started < DELETE_BATCH_MAX_MS);
-    return next;
-  });
-  while (done < items.length) {
-    done = batch.immediate();
-    onBatch?.(done);
-    if (done < items.length) pauseForOtherWriters();
-  }
-}
 
 /**
  * Delete exchanges that are in a backup, with their tool calls and vectors; returns how many. One that was written

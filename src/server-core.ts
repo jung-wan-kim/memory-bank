@@ -9,7 +9,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { generateEmbedding, initEmbeddings } from './embeddings.js';
-import { addFactTags, findFactsByTags, listTags, removeFactTags, setFactTags } from './fact-db.js';
+import { addFactTags, findFactsByTags, listTags, removeFactTags, setFactTags } from './fact-tags.js';
+import { saidOn } from './fact-text.js';
 import { formatCrossProjectInsights, formatFactSearch, formatFactTrace, formatGraphExploration, formatGraphStats } from './facts-tool.js';
 import { formatOntologyBrowse, ONTOLOGY_MAX_CATEGORIES, ONTOLOGY_MAX_OUTPUT_CHARS } from './ontology-browse.js';
 import { getAgentSources, getArchiveDir } from './paths.js';
@@ -40,7 +41,8 @@ const codingAgent = () => name().describe('Filter by coding agent (e.g., "claude
 const date = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format').optional();
 const count = (min: number, max?: number) => (max === undefined ? z.number().int().min(min) : z.number().int().min(min).max(max));
 const project = () => z.string().max(500).optional();
-const tagList = () => z.array(z.string().min(1).max(64)).max(32).optional();
+/** Tags are 64 characters long at most, but for some that other programs gave: `longest` is for the ones that are only looked for. */
+const tagList = (longest = 64) => z.array(z.string().min(1).max(longest)).max(32).optional();
 
 interface Tool {
   name: string;
@@ -165,7 +167,7 @@ const TOOLS: Tool[] = [
       project: project().describe("Project path to scope the search (defaults to the session's working directory)"),
       category: z.enum(['decision', 'preference', 'pattern', 'knowledge', 'constraint']).optional().describe('Filter by fact category'),
       coding_agent: codingAgent(),
-      tags: tagList().describe('Filter to facts carrying ALL of these user tags (see list_tags)'),
+      tags: tagList(500).describe('Filter to facts carrying ALL of these user tags (see list_tags)'),
       include_revisions: z.boolean().default(false).describe('Include revision history'),
       limit: count(1, 50).default(10).describe('Max results'),
     }).strict(),
@@ -182,7 +184,7 @@ const TOOLS: Tool[] = [
     input: z.object({
       fact_id: z.string().min(1).max(200).describe('Fact id shown in search_facts results'),
       add: tagList().describe('Tags to add'),
-      remove: tagList().describe('Tags to remove'),
+      remove: tagList(500).describe('Tags to remove'),
       set: tagList().describe('Replace all tags; [] clears'),
     }).strict(),
     run: ({ fact_id, add, remove, set }) => {
@@ -215,7 +217,7 @@ const TOOLS: Tool[] = [
     description: 'Browse user tags. With no arguments, returns the tag index (tag -> fact count). With `tags`, returns the facts carrying them — this is how a tag becomes a custom group that ignores project scope.',
     input: z.object({
       project: project().describe("Project path to scope by (defaults to the session's working directory)"),
-      tags: tagList().describe('List facts carrying these tags'),
+      tags: tagList(500).describe('List facts carrying these tags'),
       match: z.enum(['all', 'any']).default('all'),
       limit: count(1, 200).default(50),
     }).strict(),
@@ -344,13 +346,13 @@ async function answerAsAvatar(
   if (result.sources.length > 0) {
     text += '## Supporting Decisions\n\n' + result.sources.map(({ domain, category, fact, relevance }) =>
       `- **[${domain}/${category}]** ${fact.fact}\n`
-      + `  - Relevance: ${(relevance * 100).toFixed(0)}% | Date: ${fact.created_at.slice(0, 10)}\n`).join('') + '\n';
+      + `  - Relevance: ${(relevance * 100).toFixed(0)}% | Date: ${saidOn(fact)}\n`).join('') + '\n';
   }
   if (result.relatedDecisions.length > 0) {
     const listed = result.relatedDecisions.slice(0, AVATAR_MAX_RELATED_LISTED);
     const more = result.relatedDecisions.length - listed.length;
     text += '## Related Decisions\n\n' + listed.map(({ fact, relation }) =>
-      `- **[${relation}]** ${clipLine(fact.fact, RELATED_MAX_CHARS)} _(${fact.created_at.slice(0, 10)})_\n`).join('');
+      `- **[${relation}]** ${clipLine(fact.fact, RELATED_MAX_CHARS)} _(${saidOn(fact)})_\n`).join('');
     if (more > 0) text += `- _…and ${more} more related decisions._\n`;
   }
   return result.failure ? { text, isError: true } : { text };

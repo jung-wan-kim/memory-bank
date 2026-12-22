@@ -37,7 +37,9 @@ const TABLES: Record<string, Record<string, string>> = {
     ontology_category_id: 'TEXT', fact_kr: 'TEXT', coding_agent: "TEXT DEFAULT 'claude-code'",
     embedding_version: 'INTEGER NOT NULL DEFAULT 1', ontology_attempts: 'INTEGER NOT NULL DEFAULT 0',
     consolidation_attempts: 'INTEGER NOT NULL DEFAULT 0', ontology_last_attempt_at: 'TEXT', tags: 'TEXT',
+    content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT',
   },
+  fact_origins: { fact_id: 'TEXT PRIMARY KEY', origin: 'TEXT NOT NULL', recorded_at: 'TEXT NOT NULL' },
   fact_revisions: {
     id: 'TEXT PRIMARY KEY', fact_id: 'TEXT NOT NULL REFERENCES facts(id)', previous_fact: 'TEXT NOT NULL',
     new_fact: 'TEXT NOT NULL', reason: 'TEXT', source_exchange_id: 'TEXT', created_at: 'TEXT NOT NULL',
@@ -47,7 +49,7 @@ const TABLES: Record<string, Record<string, string>> = {
   },
   ontology_categories: {
     id: 'TEXT PRIMARY KEY', domain_id: 'TEXT NOT NULL REFERENCES ontology_domains(id)', name: 'TEXT NOT NULL',
-    description: 'TEXT', created_at: "TEXT NOT NULL DEFAULT (datetime('now'))",
+    description: 'TEXT', created_at: "TEXT NOT NULL DEFAULT (datetime('now'))", name_key: 'TEXT',
   },
   ontology_relations: {
     id: 'TEXT PRIMARY KEY', source_fact_id: 'TEXT NOT NULL REFERENCES facts(id)',
@@ -113,10 +115,10 @@ const INDEXES: Record<string, string> = Object.fromEntries(Object.entries({
 const FORGET_OLD_TEXT = `INSERT INTO exchanges_fts(exchanges_fts, rowid, user_message, assistant_message)
   SELECT 'delete', old.rowid, old.user_message, old.assistant_message WHERE EXISTS (SELECT 1 FROM exchanges_fts_docsize WHERE id = old.rowid);`;
 const INDEX_NEW_TEXT = `INSERT INTO exchanges_fts(rowid, user_message, assistant_message) VALUES (new.rowid, new.user_message, new.assistant_message);`;
-const trigger = (name: string, event: string, body: string): string => `CREATE TRIGGER ${name} AFTER ${event} ON exchanges BEGIN ${body} END`;
+const trigger = (name: string, event: string, body: string, on = 'exchanges'): string => `CREATE TRIGGER ${name} AFTER ${event} ON ${on} BEGIN ${body} END`;
 /** Exported for a job that deletes rows without telling the text index of each (rebuild.ts). */
 export const EXCHANGES_FTS_AD_DDL = trigger('exchanges_fts_ad', 'DELETE', FORGET_OLD_TEXT);
-/** They keep the text index and the passages true for every program that writes `exchanges`, whether it knows of them or not. */
+/** They keep what is derived from a row true for every program that writes it, whether it knows of that or not. */
 const TRIGGERS: Record<string, string> = {
   exchanges_fts_ai: trigger('exchanges_fts_ai', 'INSERT', INDEX_NEW_TEXT),
   exchanges_fts_ad: EXCHANGES_FTS_AD_DDL,
@@ -125,6 +127,10 @@ const TRIGGERS: Record<string, string> = {
     DELETE FROM passages WHERE owner IN (SELECT n FROM passage_owners WHERE exchange_id = old.id);
     DELETE FROM passage_owners WHERE exchange_id = old.id;`),
   archive_progress_ad: trigger('archive_progress_ad', 'DELETE', FORGET_PROGRESS),
+  // When the old sentence was said is nothing about a new one: who knows when that was says so with it, or afterwards.
+  facts_reworded_au: trigger('facts_reworded_au', 'UPDATE OF fact', `
+    UPDATE facts SET content_at = NULL, statement_window = NULL
+    WHERE id = new.id AND new.fact <> old.fact AND new.content_at IS old.content_at AND new.statement_window IS old.statement_window;`, 'facts'),
 };
 
 const ALL_NAMES = [TABLES, VIRTUAL_TABLES, PASSAGE_TABLES, INDEXES, TRIGGERS].flatMap(Object.keys).concat('archive_progress');

@@ -45,10 +45,9 @@ export async function mergeSmallCategories(
       log(`  merge "${source.name}" (${facts.length}f) → "${target.category.name}" sim=${similarity.toFixed(3)} [${target.domainName}]`);
       merged++;
       if (!apply) return;
-      const now = new Date().toISOString();
-      db.prepare('UPDATE facts SET ontology_category_id = ?, updated_at = ? WHERE ontology_category_id = ?').run(target.category.id, now, source.id);
+      db.prepare('UPDATE facts SET ontology_category_id = ? WHERE ontology_category_id = ?').run(target.category.id, source.id);
       insertRow(db, 'category_merge_log', {
-        merged_at: now, source_id: source.id, source_name: source.name, target_id: target.category.id, target_name: target.category.name,
+        merged_at: new Date().toISOString(), source_id: source.id, source_name: source.name, target_id: target.category.id, target_name: target.category.name,
         domain: target.domainName, similarity, facts_reassigned: facts.length, fact_ids: JSON.stringify(facts), source_category: JSON.stringify(source),
       });
       db.prepare('DELETE FROM ontology_categories WHERE id = ?').run(source.id);

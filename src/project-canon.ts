@@ -1,106 +1,55 @@
-import Database from 'better-sqlite3';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import { scopeMatcher } from './project-family.js';
+import { hasTable } from './sql.js';
 
 /**
- * Project scope canonicalization.
- *
- * Canonical format for facts.scope_project is the absolute project path
- * (e.g. /Users/me/Project/foo). Claude Code archive directories use a slug
- * format (-Users-me-Project-foo) and historic data / cross-device sync can
- * still carry slugs. fact-db matches scope_project by exact equality, so all
- * read and write paths normalize through this module.
+ * A project is the path of its folder. Claude Code names the folder of its transcripts by a slug of that path, and so
+ * do the turns in the index; a fact written by an older version or on another device can bear one too.
  */
+export const isSlugProject = (project: string | null | undefined): boolean => typeof project === 'string' && project.startsWith('-');
 
-const slugCache = new Map<string, string>();
+/** As Claude Code makes it from a path, and as versions up to 1.7 thought it does. */
+const slugsOf = (folder: string): string[] => [folder.replace(/[^a-zA-Z0-9]/g, '-'), folder.replace(/[/._]/g, '-')];
 
-export function isSlugProject(project: string | null | undefined): boolean {
-  return typeof project === 'string' && project.startsWith('-');
-}
-
-/**
- * Claude Code archive dir name: '/', '.', '_' replaced with '-'.
- * (e.g. /Users/me/.claude → -Users-me--claude, article21_admin → article21-admin)
- */
-export function slugifyPath(p: string): string {
-  return p.replace(/[/._]/g, '-');
-}
-
-/**
- * Values to compare against `exchanges.project` for a hook-supplied project.
- *
- * Hooks hand us the absolute cwd; `exchanges.project` stores Claude Code's
- * archive-dir slug. Comparing the two directly never matches — detectRepeat
- * returned 0 matches across 2,686 injection events for exactly this reason
- * (measured 2026-10-03). Claude Code builds the slug by replacing EVERY
- * non-alphanumeric char with '-' (a Korean path segment becomes dashes), which
- * is wider than slugifyPath's '/', '.', '_' rule, so both forms are returned.
- * Slug input, and any value that is already a stored label, passes through.
- */
+/** What `exchanges.project` can be for a project that is given as a path or as a slug. */
 export function exchangeProjectKeys(project: string): string[] {
   if (!project) return [];
-  if (isSlugProject(project)) return [project];
-  return [...new Set([project.replace(/[^a-zA-Z0-9]/g, '-'), slugifyPath(project), project])];
+  return isSlugProject(project) ? [project] : [...new Set([...slugsOf(project), project])];
 }
 
 /**
- * Resolve a slug-format project to its absolute path using the exchanges
- * table as ground truth (project column stores slugs, cwd stores real paths).
- * Path-format input passes through unchanged. Unresolvable slugs are
- * returned as-is so callers never lose data.
+ * The path a slug stands for, as far as the turns tell: a session is somewhere in the folder of its project. When no
+ * turn tells, or the slug is that of two folders, it stays a slug, for a fact must not go to another project.
  */
 export function canonicalizeProject(db: Database.Database, project: string): string {
-  if (!project || !isSlugProject(project)) return project;
-
-  const cached = slugCache.get(project);
-  if (cached) return cached;
-
-  let resolved = project;
-  try {
-    const rows = db.prepare(`
-      SELECT cwd, COUNT(*) AS n FROM exchanges
-      WHERE project = ? AND cwd IS NOT NULL
-      GROUP BY cwd ORDER BY n DESC
-    `).all(project) as Array<{ cwd: string; n: number }>;
-
-    const exact = rows.find((r) => slugifyPath(r.cwd) === project);
-    resolved = (exact || rows[0])?.cwd ?? project;
-  } catch {
-    // exchanges table may not exist yet (fresh DB) — keep input
+  if (!isSlugProject(project) || !hasTable(db, 'exchanges')) return project;
+  const folders = new Set<string>();
+  for (const cwd of db.prepare('SELECT DISTINCT cwd FROM exchanges WHERE project = ? AND cwd IS NOT NULL').pluck().all(project) as string[]) {
+    for (let folder = cwd; folder !== path.dirname(folder); folder = path.dirname(folder)) {
+      if (slugsOf(folder).includes(project)) folders.add(folder);
+    }
   }
-
-  if (resolved !== project) slugCache.set(project, resolved);
-  return resolved;
+  return folders.size === 1 ? [...folders][0] : project;
 }
 
-/**
- * Self-healing: normalize any slug-format scope_project rows that slipped in
- * (e.g. imported from another device before it picked up this code).
- * Guarded by a cheap indexed probe so it is safe to run on every DB open.
- * Returns the number of healed rows.
- */
-export function autoHealScopeProjects(db: Database.Database): number {
-  let healed = 0;
-  try {
-    const probe = db.prepare(
-      "SELECT 1 FROM facts WHERE scope_type = 'project' AND scope_project LIKE '-%' LIMIT 1"
-    ).get();
-    if (!probe) return 0;
+/** The projects that facts are kept under. Each is looked up in the index, which is faster than to walk over all facts. */
+const projectsOfFacts = (db: Database.Database): string[] => db.prepare(`
+  WITH RECURSIVE known (project) AS (
+    SELECT min(scope_project) FROM facts WHERE scope_type = 'project'
+    UNION ALL SELECT (SELECT min(scope_project) FROM facts WHERE scope_type = 'project' AND scope_project > known.project) FROM known WHERE project IS NOT NULL
+  ) SELECT project FROM known WHERE project IS NOT NULL`).pluck().all() as string[];
 
-    const slugs = db.prepare(
-      "SELECT DISTINCT scope_project AS s FROM facts WHERE scope_type = 'project' AND scope_project LIKE '-%'"
-    ).all() as Array<{ s: string }>;
+/** Those whose facts a session in `project` sees. With `family`, of its whole repository (project-family.ts). */
+export function projectsSeenFrom(db: Database.Database, project: string, family = true): string[] {
+  return projectsOfFacts(db).filter(scopeMatcher(canonicalizeProject(db, project), family));
+}
 
-    const now = new Date().toISOString();
-    for (const { s } of slugs) {
-      const canon = canonicalizeProject(db, s);
-      if (canon && canon !== s) {
-        const r = db.prepare(
-          "UPDATE facts SET scope_project = ?, updated_at = ? WHERE scope_type = 'project' AND scope_project = ?"
-        ).run(canon, now, s);
-        healed += r.changes;
-      }
-    }
-  } catch {
-    // healing must never break DB open
+/** Give the facts that bear a slug the path it stands for. */
+export function autoHealScopeProjects(db: Database.Database): void {
+  const heal = db.prepare(`UPDATE facts SET scope_project = ? WHERE scope_type = 'project' AND scope_project = ?`);
+  for (const slug of projectsOfFacts(db).filter(isSlugProject)) {
+    const folder = canonicalizeProject(db, slug);
+    if (folder !== slug) heal.run(folder, slug);
   }
-  return healed;
 }

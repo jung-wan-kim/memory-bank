@@ -1,9 +1,8 @@
 import type Database from 'better-sqlite3';
 import { backupTableName, checkBackupTable, FACT_VECTOR_COLUMNS, factVectors, insertRow, putFactVectors, type FactVectors } from './cleanup-backup.js';
-import { orderFacts, saveStatementWindow } from './fact-chronology.js';
-import { ensureFactContentAtColumn, raiseFactContentTime, rowToFact } from './fact-db.js';
-import { sourceList } from './fact-sources.js';
-import { columnsOf } from './sql.js';
+import { orderFacts, raiseFactContentTime, saveStatementWindow } from './fact-chronology.js';
+import { rowToFact } from './fact-db.js';
+import { columnsOf, listOf } from './sql.js';
 import { sentenceKey } from './text.js';
 import type { Fact } from './types.js';
 import { dropVector } from './vectors.js';
@@ -49,7 +48,6 @@ function carryLatestTime(db: Database.Database, facts: Fact[]): void {
 export function applyExactDedupe(db: Database.Database, groups: Member[][], { counts, now = new Date() }: { counts: 'sum' | 'keep'; now?: Date }) {
   const result = { groups: 0, deactivated: 0, groupsChangedSinceCheck: 0, backupTable: null as string | null };
   const table = backupTableName(BACKUP, now);
-  ensureFactContentAtColumn(db);
   db.transaction(() => {
     db.exec(`CREATE TABLE ${table} (
       id TEXT PRIMARY KEY, role TEXT NOT NULL, survivor_id TEXT NOT NULL, consolidated_count INTEGER, source_exchange_ids TEXT, updated_at TEXT,
@@ -63,7 +61,7 @@ export function applyExactDedupe(db: Database.Database, groups: Member[][], { co
       }
       const facts = group.map(({ id }) => storedFact(db, id)!);
       const [survivor, ...removed] = facts;
-      const sources = JSON.stringify([...new Set(facts.flatMap((fact) => sourceList(fact.source_exchange_ids)))]);
+      const sources = JSON.stringify([...new Set(facts.flatMap((fact) => listOf(fact.source_exchange_ids)))]);
       const added = counts === 'sum' ? removed.reduce((sum, fact) => sum + Math.max(1, fact.consolidated_count ?? 1), 0) : 0;
       carryLatestTime(db, facts.map((fact) => rowToFact({ ...fact })));
       db.prepare('UPDATE facts SET consolidated_count = consolidated_count + ?, source_exchange_ids = ? WHERE id = ?').run(added, sources, survivor.id);
@@ -118,8 +116,7 @@ export function restoreExactDedupe(db: Database.Database, table: string) {
         db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ? AND source_exchange_ids = ?').run(row.source_exchange_ids, row.id, row.sources_after);
         if (row.clock && row.clock !== row.clock_after && clockOf(fact) === row.clock_after) {
           const [contentAt, window] = JSON.parse(row.clock);
-          db.prepare('UPDATE facts SET content_at = ? WHERE id = ?').run(contentAt, row.id);
-          if ('statement_window' in fact) db.prepare('UPDATE facts SET statement_window = ? WHERE id = ?').run(window, row.id);
+          db.prepare('UPDATE facts SET content_at = ?, statement_window = ? WHERE id = ?').run(contentAt, window, row.id);
         }
         result.survivorsRestored++;
       }

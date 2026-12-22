@@ -11,15 +11,13 @@ import * as sqliteVec from 'sqlite-vec';
 import { adoptOldPosition, leaveOldPosition, moveConsolidationTo, pendingFacts } from '../src/consolidate-health.js';
 import { consolidateAllPending, MAX_HAIKU_CALLS, MAX_REFUSALS, type ConsolidationRun } from '../src/consolidator.js';
 import { initDatabase } from '../src/db.js';
-import { getActiveFacts } from '../src/fact-db.js';
 import { EmptyLlmResponseError, LlmRefusalError } from '../src/llm-error-class.js';
-import { columnsOf } from '../src/sql.js';
 import { putVector } from '../src/vectors.js';
 import { during } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { model } from './kit/llm.js';
 import { forAll } from './kit/property.js';
-import { addFact, addTurn, day, factLayer, vecAt } from './kit/rows.js';
+import { activeFacts, addFact, addTurn, day, factLayer, vecAt } from './kit/rows.js';
 import { emptyDb, machine } from './kit/world.js';
 
 const ALL = 1_000_000;
@@ -81,7 +79,7 @@ describe('facts are compared once each, in the order they were stored', () => {
       }
     }
     expect(mixed, 'two scopes in one question').toEqual([]);
-    for (const { fact, scope_project: project } of getActiveFacts(db)) expect(scopeIn(fact)).toBe(`scope${Math.min(2, scopes.indexOf(project))}`);
+    for (const { fact, scope_project: project } of activeFacts(db)) expect(scopeIn(fact)).toBe(`scope${Math.min(2, scopes.indexOf(project))}`);
   }, { runs: 80, examples: [[[Array.from({ length: 15 }, () => ({ scope: 1, alone: false, at: day(1) }))], new Array(7).fill('INDEPENDENT')]] });
 
   const status = (code: number): Error => Object.assign(new Error(`${code}`), { status: code });
@@ -166,7 +164,7 @@ describe('facts are compared once each, in the order they were stored', () => {
       const left = new Database(state);
       sqliteVec.load(left);
       await consolidateAllPending(left);
-      expect(getActiveFacts(left).map((f) => f.consolidated_count)).toEqual([11 + arriving.reduce((n, f) => n + f.count, 0)]);
+      expect(activeFacts(left).map((f) => f.consolidated_count)).toEqual([11 + arriving.reduce((n, f) => n + f.count, 0)]);
       expect(pendingFacts(left, 1)).toEqual([]);
       left.close();
     }
@@ -206,24 +204,6 @@ describe('what a fact is compared with', () => {
     db.transaction(() => { for (let i = 0; i < 4200; i++) putVector(db, 'vec_facts', `gone-${i}`, near); })(); // vectors of facts that are not there any more
     expect(await consolidateAllPending(db)).toMatchObject({ processed: 1, cappedSearches: 1, lastError: null });
   });
-
-  forAll('facts.content_at is tried for again after another process held the lock', [fc.integer({ min: 2, max: 6 }), fc.boolean()], async (facts, locked) => {
-    const { dbFile } = machine();
-    db = initDatabase();
-    for (let i = 0; i < facts; i++) addFact(db, { fact: `fact ${i}`, at: day(i), near: 'shared' });
-    db.pragma('busy_timeout = 0');
-    const other = new Database(dbFile);
-    if (locked) other.exec('BEGIN IMMEDIATE');
-    model.answer = () => {
-      if (other.inTransaction) other.exec('COMMIT');
-      return { relation: 'INDEPENDENT' };
-    };
-    expect(columnsOf(db, 'facts')).not.toContain('content_at');
-    expect(await consolidateAllPending(db)).toMatchObject({ processed: facts, withoutContentTime: Number(locked), lastError: null });
-    expect(columnsOf(db, 'facts')).toContain('content_at');
-    other.close();
-    db.close();
-  }, { runs: 10 });
 });
 
 describe('where the first run on a database of an older version begins', () => {

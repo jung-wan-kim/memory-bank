@@ -21,6 +21,16 @@ export function ensureColumns(db: Database.Database, table: string, columns: Rec
   }
 }
 
+/** The list a column holds as JSON. Other programs write such columns too: what is no list has nothing in it. */
+export function listOf(stored: unknown): unknown[] {
+  try {
+    const list: unknown = JSON.parse(stored as string);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The LIKE pattern of texts that contain `text` as it is written. The query has to say ESCAPE '\'. */
 export const containing = (text: string): string => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 

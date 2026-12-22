@@ -108,7 +108,7 @@ const KINDS = ['INFLUENCES', 'SUPPORTS', 'SUPERSEDES', 'CONTRADICTS'];
 forAll('of the neighbours of a fact a few are listed, short, and none that changes its meaning is left out for another', [
   fc.array(fc.tuple(fc.constantFrom(...KINDS), longText), { maxLength: 14 }),
 ], (neighbours) => {
-  const { shown, omitted } = summarizeRelated(neighbours.map(([relation_type, fact]) => ({ relation: { relation_type }, fact: { fact } })));
+  const { shown, omitted } = summarizeRelated(neighbours.map(([relation_type, fact]) => ({ relation: { relation_type, source_fact_id: 'f' }, fact: { id: 'f', fact } })));
   expect(shown.length).toBe(Math.min(neighbours.length, RELATED_MAX_ITEMS));
   expect(shown.length + omitted).toBe(neighbours.length);
   const telling = (kinds: string[]): number => kinds.filter((kind) => kind === 'SUPERSEDES' || kind === 'CONTRADICTS').length;

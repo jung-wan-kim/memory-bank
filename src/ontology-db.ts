@@ -5,7 +5,6 @@ import { rowToFact } from './fact-db.js';
 import { ontologyNameRejectReason } from './fact-validity.js';
 import { canonicalizeProject } from './project-canon.js';
 import { scopeMatcher } from './project-family.js';
-import { ensureColumns } from './sql.js';
 import { oneLine } from './text.js';
 import type { Fact, OntologyCategory, OntologyDomain, OntologyRelation, RelationType } from './types.js';
 import { whileUnchanged } from './unchanged.js';
@@ -85,13 +84,13 @@ export function createDomain(db: Database.Database, name: string, description: s
 /** The category of this name in the domain, made if there is none. */
 export function createCategory(db: Database.Database, domainId: string, name: string, description: string | null = null): OntologyCategory {
   refuseUnusable('createCategory', name);
-  ensureColumns(db, 'ontology_categories', { name_key: 'TEXT' }); // versions up to 1.10.0 look names up by it
   return db.transaction(() => {
     const same = rowsByName<OntologyCategory>(db, 'ontology_categories').get(ontologyNameKey(name));
     const existing = same?.find((category) => category.domain_id === domainId);
     if (existing) return existing;
     const category = { id: randomUUID(), domain_id: domainId, name, description, created_at: new Date().toISOString() };
     db.prepare(`
+      -- versions up to 1.10.0 look names up by the key
       INSERT INTO ontology_categories (id, domain_id, name, description, created_at, name_key)
       VALUES (:id, :domain_id, :name, :description, :created_at, :name_key)`).run({ ...category, name_key: ontologyNameKey(name) });
     return category;
@@ -109,6 +108,16 @@ export const listCategories = (db: Database.Database, domainId: string | null = 
 /** `embedding` is the one of "name: description". */
 export function upsertCategoryEmbedding(db: Database.Database, categoryId: string, embedding: number[]): void {
   db.transaction(() => putVector(db, 'vec_categories', categoryId, embedding)).immediate();
+}
+
+/** Where facts stand in the ontology, by their ids. One that is not classified stands nowhere. */
+export function placesOf(db: Database.Database, facts: readonly Fact[]): Map<string, { domain: string; category: string }> {
+  const read = prepareOnce(db, `
+    SELECT d.name AS domain, c.name AS category FROM ontology_categories c JOIN ontology_domains d ON d.id = c.domain_id WHERE c.id = ?`);
+  return new Map(facts.flatMap(({ id, ontology_category_id: category }) => {
+    const place = read.get(category ?? null) as { domain: string; category: string } | undefined;
+    return place ? [[id, place] as const] : [];
+  }));
 }
 
 export const deleteCategoryEmbedding = (db: Database.Database, categoryId: string): void => dropVector(db, 'vec_categories', categoryId);
@@ -133,11 +142,14 @@ export function searchSimilarCategories(db: Database.Database, embedding: number
   });
 }
 
-/** False, and nothing changed, when the category is gone, or when the fact no longer has the sentence that was `judged`. */
+/**
+ * False, and nothing changed, when the category is gone, or when the fact no longer has the sentence that was `judged`.
+ * A new place is no change of the fact: `updated_at` stays, or an old fact would count as a recent one.
+ */
 export const classifyFact = (db: Database.Database, factId: string, categoryId: string, judged: string | null = null): boolean => db.prepare(`
-  UPDATE facts SET ontology_category_id = :categoryId, updated_at = :now
+  UPDATE facts SET ontology_category_id = :categoryId
   WHERE id = :factId AND fact = COALESCE(:judged, fact) AND EXISTS (SELECT 1 FROM ontology_categories WHERE id = :categoryId)`)
-  .run({ factId, categoryId, judged, now: new Date().toISOString() }).changes > 0;
+  .run({ factId, categoryId, judged }).changes > 0;
 
 // ── Relations between facts ─────────────────────────────────────────────────
 
@@ -200,31 +212,31 @@ export function moveRelations(db: Database.Database, from: string, to: string): 
 }
 
 export interface RelatedFact { fact: Fact; relation: OntologyRelation; relevance: number; hop: number }
-/** Passed by the injection selection and its replay bench only. */
 export interface RelatedFactsOptions {
-  /** Widen the project to its repository family. */
+  hops?: number;
+  /** Facts of other projects are neither shown nor passed through. */
+  project?: string | null;
+  /** Take the repository of the project for the project (default), or its folder alone. */
   scopeFamily?: boolean;
-  /** Which facts and relations existed at the replayed moment. */
+  /** For the bench: which facts and relations there were at the moment it replays. */
   visibleFact?: (id: string) => boolean;
   visibleRelation?: (relation: OntologyRelation) => boolean;
 }
 
+const DECAY = 0.6; // configurable-ok: the established weights
+const IN_CONFLICT = 0.7; // configurable-ok
+
 /**
- * The active facts within `hops` relations of a fact, the most relevant first: relevance falls by `decay` with every
- * hop, and conflicts weigh less than support. Of several relations between two facts the one that most changes what
- * a reader may believe is shown, whichever of the two it starts from. With `scopeProject`, facts of other projects
- * are neither shown nor passed through.
+ * The active facts within `hops` relations of a fact, the most relevant first: relevance falls with every hop, and
+ * conflicts weigh less than support. Of several relations between two facts the one that most changes what a reader
+ * may believe is shown, whichever of the two it starts from.
  */
 export function getRelatedFacts(
   db: Database.Database,
   factId: string,
-  hops = 1,
-  decay = 0.6,
-  minRelevance = 0.2,
-  scopeProject: string | null = null,
-  { scopeFamily = false, visibleFact = () => true, visibleRelation = () => true }: RelatedFactsOptions = {},
+  { hops = 1, project = null, scopeFamily = true, visibleFact = () => true, visibleRelation = () => true }: RelatedFactsOptions = {},
 ): RelatedFact[] {
-  const inScope = scopeMatcher(scopeProject ? canonicalizeProject(db, scopeProject) : null, scopeFamily);
+  const inScope = scopeMatcher(project ? canonicalizeProject(db, project) : null, scopeFamily);
   const neighbours = prepareOnce(db, `
     SELECT r.*, f.*, r.id AS relation_id, r.created_at AS related_at
     FROM (SELECT *, target_fact_id AS neighbour FROM ontology_relations WHERE source_fact_id = :id
@@ -244,8 +256,8 @@ export function getRelatedFacts(
         id: row.relation_id, source_fact_id: row.source_fact_id, relation_type: row.relation_type,
         target_fact_id: row.target_fact_id, reasoning: row.reasoning, created_at: row.related_at,
       } as OntologyRelation;
-      const relevance = decay ** (hop - 1) * (relation.relation_type === 'SUPPORTS' || relation.relation_type === 'INFLUENCES' ? 1 : 0.7);
-      if (relevance < minRelevance || !visibleRelation(relation)) continue;
+      if (!visibleRelation(relation)) continue;
+      const relevance = DECAY ** (hop - 1) * (relation.relation_type === 'SUPPORTS' || relation.relation_type === 'INFLUENCES' ? 1 : IN_CONFLICT);
       seen.add(fact.id);
       next.push(fact.id);
       results.push({ fact, relation, relevance, hop });

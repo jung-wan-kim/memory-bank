@@ -1,9 +1,9 @@
 import type Database from 'better-sqlite3';
 import { insertRow } from './cleanup-backup.js';
-import { factsNaming, sourceList } from './fact-sources.js';
+import { factsNaming } from './fact-sources.js';
 import { getExtractionConfig, isExcludedProjectPath, pendingExtractionCoreQuery } from './pending-extraction.js';
 import { canonicalizeProject } from './project-canon.js';
-import { columnsOf, hasTable } from './sql.js';
+import { columnsOf, hasTable, listOf } from './sql.js';
 import { readUndoFile, withUndoFile } from './undo-file.js';
 
 /**
@@ -55,7 +55,7 @@ export function surveyZeroMarkers(db: Database.Database, only?: readonly string[
   // A turn that was replaced by a longer row is in no session any more, and facts still name it until they are moved.
   const replaced = hasTable(db, 'exchange_repoints') ? db.prepare('SELECT from_id, to_id FROM exchange_repoints').raw().all() as Array<[string, string]> : [];
   for (const [from, to] of replaced) if (sessionOf.has(to) && !sessionOf.has(from)) sessionOf.set(from, sessionOf.get(to)!);
-  const yielded = new Set(factsNaming(db, sessionOf).flatMap(({ sources }) => sourceList(sources).map((id) => sessionOf.get(id))));
+  const yielded = new Set(factsNaming(db, sessionOf).flatMap(({ sources }) => listOf(sources).map((id) => sessionOf.get(id))));
   const targets = allowed.filter(({ sid }) => !yielded.has(sid)).sort((a, b) => (a.ts === b.ts ? Number(a.sid > b.sid) : Number(a.ts < b.ts)) || -1);
   const counts = {
     zeroMarkers, withExchanges: sessions.length, indexedAfterMarker: indexedAfter.length, pendingWithoutMarker: pending.length,

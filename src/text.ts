@@ -12,5 +12,5 @@ export function head(text: string, max: number): string {
 /** At most `max` characters; the last one is "…" when something is left out. */
 export const clip = (text: string, max: number): string => (text.length <= max ? text : `${head(text, max - 1)}…`);
 
-/** Two sentences are the same sentence when this is the same. */
-export const sentenceKey = (sentence: string): string => oneLine(sentence).toLowerCase();
+/** Two sentences are the same sentence when this is the same: case, white space and the Unicode form do not count. */
+export const sentenceKey = (sentence: string): string => oneLine(sentence.normalize('NFC')).toLowerCase();

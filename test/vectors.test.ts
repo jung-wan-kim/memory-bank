@@ -18,7 +18,7 @@ import { BASELINE_MARGIN } from '../src/inject-select.js';
 import { compactSparseVecTables, convertVecTable, vecTableFill } from '../src/vec-compact.js';
 import { judgeProcess, VEC_SCALE_MIN_VERSION } from '../src/vec-migrate-guard.js';
 import {
-  dropVector, embeddingToVecBlob, FACT_VEC_INT8_SCALE, factVecTableDdl, floatsOf, getVecQuant, nearest, putVector, VEC_INT8_SCALE, type VecQuant,
+  distanceTo, dropVector, embeddingToVecBlob, FACT_VEC_INT8_SCALE, factVecTableDdl, floatsOf, getVecQuant, nearest, putVector, storedVector, VEC_INT8_SCALE, type VecQuant,
 } from '../src/vectors.js';
 import { vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
@@ -53,6 +53,30 @@ forAll('and sqlite-vec is right about the distance of bytes that differ by no mo
   const measured = one(emptyDb(), 'SELECT vec_distance_l2(vec_int8(?), vec_int8(?))', ...[near, far].map((v) => Buffer.from(Int8Array.from(v))));
   expect(measured).toBeCloseTo(Math.hypot(...near.map((x, i) => x - far[i])), 2);
 }, { runs: 60 });
+it('what the vectors are asked has an empty answer only when there is no such table: a failure is tried once more, and then told', () => {
+  const failing = (db: Db, times: number): void => {
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => { if (times-- > 0) throw new Error('disk I/O error'); return prepare(sql); }) as typeof db.prepare;
+  };
+  const FAULTS: Array<[string, (db: Db) => unknown, 'nothing' | 'as ever' | RegExp]> = [
+    ['no table', (db) => db.exec('DROP TABLE vec_facts'), 'nothing'], ['it is closed', (db) => db.close(), /not open/],
+    ['a scale that cannot be', (db) => db.exec(`CREATE TABLE IF NOT EXISTS vec_int8_scale (table_name TEXT, scale REAL); INSERT INTO vec_int8_scale VALUES ('vec_facts', -1)`), /invalid scale/],
+    ['it fails once', (db) => failing(db, 1), 'as ever'], ['it fails', (db) => failing(db, 99), /disk/],
+  ];
+  const vector = vectorOf('another fact');
+  for (const [what, fault, expected] of FAULTS) {
+    for (const ask of [nearest, distanceTo, storedVector] as Array<(...args: unknown[]) => unknown>) {
+      const db = emptyDb();
+      const id = addFact(db, { fact: 'a fact' });
+      const args = ask === nearest ? [db, 'vec_facts', vector, 3] : [db, 'vec_facts', id, vector];
+      const right = ask(...args);
+      expect(right).toBeTruthy();
+      fault(db);
+      if (expected instanceof RegExp) expect(() => ask(...args), `${ask.name}: ${what}`).toThrow(expected);
+      else expect(ask(...args), `${ask.name}: ${what}`).toEqual(expected === 'as ever' ? right : ask === nearest ? [] : null);
+    }
+  }
+});
 proves('rounding cannot move a similarity across the margin of the injection', ({ Real, And, Implies }) => {
   // Two rounded vectors differ from the exact ones by 1/scale at most in each of 384 numbers, so their distance does by the root of that.
   const [exact, rounded, off] = [Real.const('exact'), Real.const('rounded'), String(Math.sqrt(384) / FACT_VEC_INT8_SCALE)];

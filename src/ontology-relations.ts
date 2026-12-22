@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
-import { orderFacts } from './fact-chronology.js';
-import { getActiveFact, searchSimilarFacts } from './fact-db.js';
+import { isExchangeId, orderFacts } from './fact-chronology.js';
+import { getActiveFact } from './fact-db.js';
+import { searchFactsFiltered } from './fact-search.js';
 import { categoryLabel } from './fact-validity.js';
 import { callHaiku, parseJsonResponse } from './llm.js';
 import { LlmCallError, LlmRefusalError } from './llm-error-class.js';
@@ -36,7 +37,7 @@ const FACT_CHARS = 1000; // configurable-ok: 98.8% of the facts fit whole
 /** The memory document a fact is a line of: its mark is `memory-doc:<document>#<line>:<hash>`. */
 const documentOf = (fact: Fact): string | undefined => fact.source_exchange_ids.map((id) => /^memory-doc:(.+)#/.exec(id)?.[1]).find(Boolean);
 /** The turns a fact came from. Importers leave marks of their own among them, which facts of any time share. */
-const turnsOf = (fact: Fact): string => [...new Set(fact.source_exchange_ids.filter((id) => /^[0-9a-f]{32}$/.test(id)))].sort().join();
+const turnsOf = (fact: Fact): string => [...new Set(fact.source_exchange_ids.filter(isExchangeId))].sort().join();
 
 /** Facts whose times say nothing about which is the later one: lines of one memory document, or what one extraction saved. */
 function areSiblings(a: Fact, b: Fact, savedTogether: ReadonlySet<string>): boolean {
@@ -53,7 +54,8 @@ function areSiblings(a: Fact, b: Fact, savedTogether: ReadonlySet<string>): bool
 async function judgeNearest(db: Database.Database, fact: Fact, savedTogether: ReadonlySet<string>): Promise<void> {
   if (!fact.embedding) return;
   // Two: the nearest is the fact itself.
-  const neighbour = searchSimilarFacts(db, Array.from(fact.embedding), fact.scope_project, 2, NEAR).find((hit) => hit.fact.id !== fact.id)?.fact;
+  const { results } = searchFactsFiltered(db, fact.embedding, { project: fact.scope_project, scopeFamily: false, limit: 2, threshold: NEAR, maxCandidates: 50 });
+  const neighbour = results.find((hit) => hit.fact.id !== fact.id)?.fact;
   if (!neighbour) return;
   const { newer, older } = orderFacts(db, fact, neighbour);
   const quoted = (text: string): string => JSON.stringify(clip(oneLine(text), FACT_CHARS));

@@ -8,7 +8,8 @@ import { EMBEDDING_VERSION } from './embedding-version.js';
 import { moveSources } from './fact-sources.js';
 import { getArchiveDir } from './paths.js';
 import { takeLock } from './pid-lock.js';
-import { copiesOfExchanges, deleteBackedUp, IN_LIST, inBatches, newBackupPath, writeRowBackup, type Progress } from './row-backup.js';
+import { copiesOfExchanges, deleteBackedUp, IN_LIST, newBackupPath, writeRowBackup, type Progress } from './row-backup.js';
+import { inBatches } from './sql.js';
 import { archiveOf, ensureTextIndex, readConversations, repair, verify, type Conversation } from './verify.js';
 
 /**

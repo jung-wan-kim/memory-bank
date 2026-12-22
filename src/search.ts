@@ -3,9 +3,9 @@ import type Database from 'better-sqlite3';
 import { readArchiveFile, summaryPathFor } from './archive-io.js';
 import { initDatabase } from './db.js';
 import { EMBEDDING_VERSION, generateEmbedding } from './embeddings.js';
-import { searchFactsForQuery } from './fact-ranking.js';
+import { searchFactsForQuery } from './fact-search.js';
 import { OBSERVER_PROMPT_PREFIX, WARMUP_MESSAGE } from './noise.js';
-import { getRelatedFacts } from './ontology-db.js';
+import { getRelatedFacts, placesOf } from './ontology-db.js';
 import {
   analyzeQuery, bestTexts, choosePassages, fileOf, KEYWORD_POOL, keywordTurns, lineToRead, lookUpTheRest, matchTurn, MAX_QUERY_TERMS,
   openingPassage, outlineTurns, partsOf, passagesPending, rarity, SEMANTIC_POOL, statement, TEXTS_MAX, TURN,
@@ -585,18 +585,15 @@ export async function getKnowledgeContext(query: string, project?: string | null
     const { results } = searchFactsForQuery(db, query, embedding, {
       project: project ?? null, limit, threshold: 0.6, maxCandidates: 50, foldSameText: true,
     });
-    const placeOf = statement(db, `
-      SELECT COALESCE(d.name, 'Unclassified') AS domain, c.name AS categoryName
-      FROM ontology_categories c LEFT JOIN ontology_domains d ON d.id = c.domain_id WHERE c.id = ?
-    `);
+    const places = placesOf(db, results.map(({ fact }) => fact));
     return {
       facts: results.map(({ fact, distance }) => {
-        const place = placeOf.get(fact.ontology_category_id ?? null) as { domain: string; categoryName: string } | undefined;
-        const related = summarizeRelated(getRelatedFacts(db, fact.id, 1, undefined, undefined, project));
+        const { domain, category: categoryName } = places.get(fact.id) ?? { domain: 'Unclassified', category: 'Unclassified' };
+        const related = summarizeRelated(getRelatedFacts(db, fact.id, { project }));
         return {
           fact: clipLine(fact.fact, KNOWLEDGE_FACT_CHARS),
           category: fact.category,
-          ...(place ?? { domain: 'Unclassified', categoryName: 'Unclassified' }),
+          domain, categoryName,
           similarity: Number(l2DistanceToSimilarity(distance).toFixed(3)),
           relatedFacts: related.shown.map(({ text, relationType }) => ({ fact: text, relationType })),
           relatedOmitted: related.omitted,

@@ -39,7 +39,6 @@ const RULES: Rule[] = [
   ['asks for the working directory of its process', /\bprocess\.(cwd|chdir)\s*\(/, ['const here = process.cwd();', 'process.chdir(dir)'], ['ctx.cwd']],
   ['resolves a path against that directory', /\bpath\.resolve\((?:[^(),]|\([^()]*\))*\)/, ['path.resolve(file)', 'path.resolve(os.homedir())'],
     ['path.resolve(base, file)'], {
-    'src/project-family.ts': 'the home directory, and the directory of a session, which is absolute',
     'src/read-guard.ts': 'an absolute path, or one that was made absolute',
     'src/test-guard.ts': 'settings of the server: a relative one was made absolute before the server started',
   }],
@@ -133,6 +132,14 @@ describe('in the whole source', () => {
     const isText = (bytes: Buffer): boolean => isUtf8(bytes) && !bytes.includes(0);
     expect(names.length).toBeGreaterThan(200);
     expect(names.filter((name) => !isText(fs.readFileSync(path.join(REPO, name))))).toEqual([]);
+  });
+
+  it('a fact gets another sentence in one place, which puts the old one into its history, and another category or label does not make it a recent one', () => {
+    const writes = ['src', 'scripts', 'cli', 'ui'].flatMap(under).flatMap((file) =>
+      [...linesOf(file).join('\n').matchAll(/UPDATE facts\s+SET ([^;]*?)\bWHERE\b/g)].map(([, columns]) => ({ file, columns })));
+    expect(writes.length).toBeGreaterThan(20);
+    expect(writes.filter(({ columns }) => /\bfact = /.test(columns)).map(({ file }) => file)).toEqual(['src/fact-db.ts']);
+    expect(writes.filter(({ columns }) => /\b(ontology_category_id|tags) = [?:]/.test(columns) && /\bupdated_at\b/.test(columns))).toEqual([]);
   });
 
   it('what a session was shown is noted only after it was shown, and forgotten only after a compaction', () => {

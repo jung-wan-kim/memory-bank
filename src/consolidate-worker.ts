@@ -22,9 +22,6 @@ function report(run: ConsolidationRun, log: Log): void {
   if (run.cappedSearches > 0) {
     log(`worker: WARN knn_cap_reached=${run.cappedSearches} — that many searches stopped at the KNN limit with neighbours possibly unread`);
   }
-  if (run.withoutContentTime > 0) {
-    log(`worker: WARN no_content_time=${run.withoutContentTime} — facts.content_at was not there and could not be added, so that many pairs were ordered by creation time`);
-  }
   if (run.lastError) {
     const { factId, kind, message, held } = run.lastError;
     log(`worker: ERROR fact=${factId} kind=${kind} msg=${inLine(message)}${held ? '' : ' (skipped past after repeated rejections)'}`);

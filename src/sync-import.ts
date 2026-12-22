@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -7,10 +6,10 @@ import { EMBEDDING_VERSION } from './embedding-version.js';
 import { deactivateFact, updateFact } from './fact-db.js';
 import { normalizeCategory, ontologyNameRejectReason } from './fact-validity.js';
 import { appendJsonLog } from './files.js';
-import { instructionLikeReason, recordImportedFact, type SyncFactRefusal } from './import-guard.js';
+import { instructionLikeReason, type SyncFactRefusal } from './import-guard.js';
 import { createRelation, ontologyNameKey, RelationRefusedError } from './ontology-db.js';
 import { canonicalizeProject } from './project-canon.js';
-import { ensureColumns, hasTable } from './sql.js';
+import { hasTable, putRows } from './sql.js';
 import { ownExportStillInDb } from './sync-export.js';
 import { CATEGORIES, DOMAINS, FACTS, getSyncDir, refusalOf, RELATIONS, rowOf, syncFilesNotMatchingMeta, type Row, type SyncFile } from './sync-files.js';
 import { messageOf, sentenceKey } from './text.js';
@@ -221,17 +220,17 @@ class Intake {
     } else if (found.is === 'reworded') {
       const twin = facts.twinOf(line);
       if (twin?.is_active) deactivateFact(db, twin.id);
-      updateFact(db, id, { fact: line.fact as string, embedding, fact_kr: line.fact_kr as string | null, embedding_kr: embeddingKr });
       // As where it was changed: at that moment, and with no category and no relation that was judged for the old sentence.
-      insert(db, 'fact_revisions', {
-        id: randomUUID(), fact_id: id, previous_fact: facts.get(id)!.fact, new_fact: line.fact, reason: 'reworded on another device',
-        source_exchange_id: null, created_at: reworded_at,
+      updateFact(db, id, {
+        fact: line.fact as string, reason: 'reworded on another device', at: reworded_at as string,
+        embedding, fact_kr: line.fact_kr as string | null, embedding_kr: embeddingKr,
       });
       db.prepare(`UPDATE facts SET updated_at = :updated_at, content_at = :content_at, statement_window = :statement_window,
                   ontology_category_id = NULL, ontology_attempts = 0 WHERE id = :id`).run(line);
       db.prepare(`DELETE FROM ontology_relations WHERE (source_fact_id = :id OR target_fact_id = :id) AND relation_type <> 'SUPERSEDES'`).run(line);
     }
-    if (found.is === 'new' || found.is === 'reworded') recordImportedFact(db, id);
+    // Its sentence is from elsewhere, and so are the turns it names.
+    if (found.is === 'new' || found.is === 'reworded') putRows(db, 'fact_origins', { fact_id: id, origin: 'sync-import', recorded_at: this.now });
     return { found, rows, seen: this.state() };
   }
 
@@ -259,7 +258,6 @@ class Intake {
         if (!model) { // loaded when there is something to embed: that takes longer than all the rest
           model = await import('./embeddings.js');
           await model.initEmbeddings();
-          ensureColumns(db, 'facts', { content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT' });
         }
         const category = categories.get(line.ontology_category_id as string) ?? null;
         try {

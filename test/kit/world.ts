@@ -10,6 +10,21 @@ export const REPO = path.resolve(__dirname, '..', '..');
 /** A new folder, gone after the test file (test/setup.ts). */
 export const tempDir = (name = 'dir'): string => fs.mkdtempSync(path.join(process.env.MEMORY_BANK_TEST_ROOT!, `${name}-`));
 
+export function putFile(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+export const GIT_HEAD = 'ref: refs/heads/main\n';
+let worktrees = 0;
+/** As `git worktree add` leaves it: the folder names one in the repository (`by`: another path of that), which names the folder (`back`). */
+export function makeWorktree(dir: string, repository: string, { back = dir, by = repository } = {}): string {
+  const admin = `/.git/worktrees/w${++worktrees}`;
+  putFile(`${repository}${admin}/HEAD`, GIT_HEAD);
+  putFile(`${repository}${admin}/gitdir`, `${back}/.git\n`);
+  putFile(`${dir}/.git`, `gitdir: ${by}${admin}\n`);
+  return repository + admin;
+}
+
 export interface Machine {
   /** The config dir; the index and the archive are in it. */
   dir: string;

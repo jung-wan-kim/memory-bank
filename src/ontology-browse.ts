@@ -35,7 +35,7 @@ function factLines(db: Database.Database, fact: ShownFact, withRelations: boolea
   let lines = `- **[${fact.category}]** ${clipLine(fact.fact, FACT_CHARS)}\n`
     + `  - ID: ${fact.id} | Consolidated count: ${fact.consolidated_count} | ${fact.created_at.slice(0, 10)}\n`;
   if (!withRelations) return lines;
-  const { shown, omitted } = summarizeRelated(getRelatedFacts(db, fact.id, 1));
+  const { shown, omitted } = summarizeRelated(getRelatedFacts(db, fact.id));
   for (const { relationType, text } of shown) lines += `  - ↔ [${relationType}] "${text}"\n`;
   return omitted > 0 ? `${lines}  - _…and ${omitted} more related facts (explore_graph lists them)._\n` : lines;
 }

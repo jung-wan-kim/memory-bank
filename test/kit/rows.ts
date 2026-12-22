@@ -1,4 +1,5 @@
 /** Rows of the database: facts and turns a test puts in, and everything the fact layer holds. */
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { insertExchange } from '../../src/db.js';
 import { insertFact, rowToFact } from '../../src/fact-db.js';
@@ -37,11 +38,17 @@ export function addFact(db: Database.Database, { fact, category = 'decision', pr
 export const factOf = (db: Database.Database, id: string): Fact =>
   rowToFact(db.prepare('SELECT * FROM facts WHERE id = ?').get(id) as Record<string, unknown>);
 
+export const activeFacts = (db: Database.Database): Fact[] =>
+  (db.prepare('SELECT * FROM facts WHERE is_active = 1 ORDER BY rowid').all() as Array<Record<string, unknown>>).map(rowToFact);
+
 /** Every row of the fact layer, to compare with another moment. */
 export function factLayer(db: Database.Database): Record<string, unknown[]> {
   const columns = { facts: '*', fact_revisions: '*', ontology_relations: '*', vec_facts: 'id, hex(embedding) AS e', vec_facts_kr: 'id, hex(embedding) AS e' };
   return Object.fromEntries(Object.entries(columns).map(([table, what]) => [table, db.prepare(`SELECT ${what} FROM ${table} ORDER BY id`).all()]));
 }
+
+/** An id as the parser makes them, for a turn a test gives a name. */
+export const turnId = (name: string | number): string => createHash('md5').update(String(name)).digest('hex');
 
 let turns = 0;
 /** A turn in the index, with its passages; its vector is the one of its text unless one is given. */

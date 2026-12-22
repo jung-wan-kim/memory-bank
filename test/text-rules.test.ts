@@ -129,7 +129,7 @@ it('no judgment takes longer than the text is long', () => {
     'Authorization: Basic ', '<system>', '<system a>', '</system>', 'ignore ', 'curl ',
   ];
   for (const head of ['', 'token = ', 'x://', 'Bearer ', '토큰', 'hooks.slack.com/services/T', 'SG.', 'sk.eyJ', '-----BEGIN ']) for (const piece of pieces) {
-    const text = head + piece.repeat(40_000 / piece.length);
+    const text = head + piece.repeat(120_000 / piece.length);
     const { user } = process.cpuUsage();
     expect([secretRejectReason(text), instructionLikeReason(text)], head + piece).toEqual([null, null]);
     expect(process.cpuUsage().user - user, `µs for ${head}${piece}…`).toBeLessThan(500_000); // squared, it is seconds

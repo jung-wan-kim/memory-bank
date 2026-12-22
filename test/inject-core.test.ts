@@ -9,9 +9,9 @@ import path from 'node:path';
 let db: Database.Database;
 vi.mock('../src/search.js', () => ({ getSearchDb: () => db }));
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
-vi.mock('../src/fact-db.js', { spy: true });
+vi.mock('../src/fact-search.js', { spy: true });
 import { parseDecisionsBlock } from '../bench/inject-bench-lib.mjs';
-import { factVectorDistance } from '../src/fact-db.js';
+import { factVectorDistance } from '../src/fact-search.js';
 import { factTextKey } from '../src/fact-text.js';
 import { computeInjectResult } from '../src/inject-core.js';
 import { appendLedger, loadLedger, resetLedger } from '../src/inject-ledger.js';
@@ -24,7 +24,7 @@ import {
 } from '../src/inject-select.js';
 import { createRelation } from '../src/ontology-db.js';
 import { ownVersion } from '../src/proc.js';
-import { slugifyPath } from '../src/project-canon.js';
+import { exchangeProjectKeys } from '../src/project-canon.js';
 import { injectionQuery } from '../src/prompt-gate.js';
 import type { Fact, RelationType } from '../src/types.js';
 import { putVector } from '../src/vectors.js';
@@ -269,7 +269,7 @@ describe('the block of a prompt', () => {
 
   it('an earlier prompt like this one is named behind the facts when that is switched on, and nobody has waited 700 ms by then', async () => {
     put([ONE]);
-    addTurn(db, { project: slugifyPath(SCOPES.folder), userMessage: 'Which decision held back then?', vector: vecAt(0) });
+    addTurn(db, { project: exchangeProjectKeys(SCOPES.folder)[0], userMessage: 'Which decision held back then?', vector: vecAt(0) });
     const { context: facts } = await ask('');
     vi.useFakeTimers({ toFake: ['Date'] });
     for (const [isOn, elapsed] of [undefined, '0', '1'].flatMap((value) => [0, 699, 700, 5000].map((ms) => [value, ms] as const))) {

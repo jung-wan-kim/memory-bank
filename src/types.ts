@@ -158,9 +158,10 @@ export interface AvatarResponse {
     relevance: number;
   }>;
   confidence: number;
+  /** `relation`: what the fact is to the one it was found through (related-format.ts). */
   relatedDecisions: Array<{
     fact: Fact;
-    relation: RelationType;
+    relation: string;
   }>;
 }
 

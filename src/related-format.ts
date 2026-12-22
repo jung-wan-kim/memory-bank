@@ -1,4 +1,5 @@
 import { clip, oneLine } from './text.js';
+import type { Fact, OntologyRelation } from './types.js';
 
 /**
  * How the neighbours of a fact are listed in what a tool answers: a few of them and short, since they are context and
@@ -10,10 +11,14 @@ export const RELATED_MAX_ITEMS = 5;
 export const RELATED_MAX_CHARS = 160;
 const FIRST: Record<string, number> = { CONTRADICTS: 0, SUPERSEDES: 1 };
 
-interface Related { relation: { relation_type: string } }
+interface Related { fact: Pick<Fact, 'id' | 'fact'>; relation: Pick<OntologyRelation, 'relation_type' | 'source_fact_id'> }
 
 /** `text` on one line of at most `max` characters. */
 export const clipLine = (text: string, max: number): string => clip(oneLine(text), max);
+
+/** What a neighbour is to the fact it is listed under: one that replaces it is not to be taken for one it replaced. */
+export const relationOf = ({ fact, relation }: Related): string =>
+  (relation.relation_type === 'SUPERSEDES' && relation.source_fact_id !== fact.id ? 'SUPERSEDED' : relation.relation_type);
 
 /** The neighbours that are listed, otherwise in the order given, and how many are not. */
 export function pickRelated<T extends Related>(related: readonly T[]): { picked: T[]; omitted: number } {
@@ -22,10 +27,7 @@ export function pickRelated<T extends Related>(related: readonly T[]): { picked:
   return { picked, omitted: related.length - picked.length };
 }
 
-export function summarizeRelated(related: ReadonlyArray<Related & { fact: { fact: string } }>): {
-  shown: Array<{ relationType: string; text: string }>;
-  omitted: number;
-} {
+export function summarizeRelated(related: readonly Related[]): { shown: Array<{ relationType: string; text: string }>; omitted: number } {
   const { picked, omitted } = pickRelated(related);
-  return { shown: picked.map(({ fact, relation }) => ({ relationType: relation.relation_type, text: clipLine(fact.fact, RELATED_MAX_CHARS) })), omitted };
+  return { shown: picked.map((one) => ({ relationType: relationOf(one), text: clipLine(one.fact.fact, RELATED_MAX_CHARS) })), omitted };
 }

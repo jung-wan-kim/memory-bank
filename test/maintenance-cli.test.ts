@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { initDatabase } from '../src/db.js';
 import { applyExactDedupe, findExactDuplicateGroups, restoreExactDedupe } from '../src/dedupe-exact-facts.js';
 import { orderFacts } from '../src/fact-chronology.js';
-import { ensureFactContentAtColumn } from '../src/fact-db.js';
 import {
   KOREAN_RESTORE_MAX_FAILED_PASSES, koreanRestoreStatePath, restoreKoreanFromMergedFacts, restoreKoreanOncePerVersion,
 } from '../src/fact-kr-restore.js';
@@ -73,8 +72,6 @@ describe('facts that say the same sentence', () => {
   function seeded(seeds: Made<typeof anyFacts>): { db: Database.Database; ids: string[] } {
     const db = emptyDb();
     for (const i of [0, 1, 2, 3]) addTurn(db, { id: `t${i}`, timestamp: day(2 * i) });
-    ensureFactContentAtColumn(db);
-    ensureColumns(db, 'facts', { statement_window: 'TEXT' });
     const ids = seeds.map(({ at, contentAt, isOff, sources, isNewest, ...seed }) => {
       const id = addFact(db, { ...seed, at: day(at), sources: sources.map((n) => `t${n}`) });
       // A fact that has taken in an older statement knows when the newer one was said.

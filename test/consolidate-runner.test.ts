@@ -12,12 +12,13 @@ import {
 import { runConsolidation } from '../src/consolidate-worker.js';
 import { initDatabase } from '../src/db.js';
 import { EMBEDDING_VERSION } from '../src/embedding-version.js';
-import { getTopFacts, setFactTags } from '../src/fact-db.js';
+import { setFactTags } from '../src/fact-tags.js';
 import { factTextKey } from '../src/fact-text.js';
 import { predictIntent } from '../src/intent-predictor.js';
 import { ownVersion } from '../src/proc.js';
 import { detectRepeat } from '../src/repeat-detector.js';
 import { getLastSessionContext } from '../src/session-continuity.js';
+import { getTopFacts } from '../src/top-facts.js';
 import { model } from './kit/llm.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn, day, vecAt } from './kit/rows.js';

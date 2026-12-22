@@ -19,7 +19,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { reasonToSkipConsolidation } from '../dist/consolidate-health.js';
-import { getTopFacts, topFactsGlobalMax } from '../dist/fact-db.js';
 import { factTextKey, truncateFact } from '../dist/fact-text.js';
 import { categoryLabel } from '../dist/fact-validity.js';
 import { readHookInput } from '../dist/hook-stdin.js';
@@ -28,6 +27,7 @@ import { appendInjectLog, pluginVersion, sessionKey, shortId } from '../dist/inj
 import { ensureNativeAbi } from '../dist/node-abi.js';
 import { getDbPath } from '../dist/paths.js';
 import { head, messageOf } from '../dist/text.js';
+import { getTopFacts, topFactsGlobalMax } from '../dist/top-facts.js';
 
 const FACTS = 10;
 const BLOCK_CHAR_BUDGET = 1500; // configurable-ok: the established size of the block

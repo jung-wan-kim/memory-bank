@@ -15,6 +15,7 @@ import {
 } from '../src/fact-extractor.js';
 import { LlmRefusalError } from '../src/llm-error-class.js';
 import { getExtractionConfig, isExcludedProjectPath, pendingExtractionCoreQuery, type ExtractionConfig } from '../src/pending-extraction.js';
+import { exchangeProjectKeys } from '../src/project-canon.js';
 import { markSessionExcluded } from '../src/session-exclusion.js';
 import { during } from './kit/embeddings.js';
 import { explore, note, sharedDb, type Exploration, type View } from './kit/interleave.js';
@@ -609,12 +610,11 @@ describe('where the facts of a session belong', () => {
     const places = { app: 'app', 'app/docs': 'app/docs', 'of-app': 'app', 'of-app/src': 'app', 'of-hidden': 'of-hidden', gone: 'gone' };
     belongs = Object.fromEntries(Object.entries(places).map((names) => names.map((name) => path.join(home, name))));
   });
-  let projects = 0;
   forAll('to the folder most of its turns were in, of equal ones the last; a turn that does not say was where the session ended or its project is', [
     fc.array(fc.nat(7), { minLength: 1, maxLength: 7 }), fc.nat(5), fc.constantFrom('plain', 'hidden/sub'),
   ], async (folders, end, others) => {
     vi.stubEnv('BACKFILL_EXCLUDE_PROJECTS', path.join(home, 'hidden'));
-    const slug = `-project-${++projects}`; // the folder of a project is looked up once
+    const [slug] = exchangeProjectKeys(path.join(home, others));
     const excluded = path.join(home, 'hidden/sub');
     const cwds = folders.map((i) => [...Object.keys(belongs), null, excluded][i]);
     const known = cwds.filter((cwd): cwd is string => cwd !== null && cwd !== excluded).reverse();
