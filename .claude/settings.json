@@ -1,54 +1,23 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x \"$HOME/.claude/hx/bin/hx\" ] || echo '[하네스 경고] 이 기기에 훅 엔진(hx)이 없어 이 프로젝트의 QA 게이트가 돌지 않는다. cc-sync 저장소의 apply.sh 를 먼저 돌린다'"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/ai-commit-msg-ban.sh"
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/codex-review-gate.sh"
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/no-env-commit.sh"
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/qa-gate-before-push.sh"
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/secret-content-scan.sh"
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/validate-before-commit.sh"
-          }
-        ]
-      }
-    ],
-    "TaskCompleted": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/claim-done-gate.sh"
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook-run.sh $CLAUDE_PROJECT_DIR/.claude/hooks/deploy-verify-marker.sh"
+            "if": "Bash(git *push*)",
+            "command": "[ -x \"$HOME/.claude/hx/bin/hx\" ] || ! grep -q 'git.*push' || { echo '🛑 이 기기에 훅 엔진(hx)이 없어 이 프로젝트의 QA 게이트가 돌지 않는다. cc-sync 저장소의 apply.sh 를 먼저 돌린다' >&2; exit 2; }"
           }
         ]
       }

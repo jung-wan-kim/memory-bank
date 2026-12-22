@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "gates": [
+    "ai-commit-msg-ban.sh",
+    "claim-done-gate.sh",
+    "codex-review-gate.sh",
+    "deploy-verify-marker.sh",
+    "no-env-commit.sh",
+    "qa-gate-before-push.sh",
+    "secret-content-scan.sh",
+    "validate-before-commit.sh"
+  ],
+  "stack": [
+    "web-ts"
+  ]
+}
