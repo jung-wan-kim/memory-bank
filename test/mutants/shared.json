@@ -1,0 +1,8 @@
+[
+  { "id": "kept-number-stamped-too-late", "bugs": [], "test": "test/shared.test.ts", "source": "src/unchanged.ts",
+    "from": "  if (!entry.values.has(key)) entry.values.set(key, make());\n",
+    "to": "  if (!entry.values.has(key)) {\n    entry.values.set(key, make());\n    entry.state = `${db.pragma('data_version', { simple: true })}/${db.prepare('SELECT total_changes()').pluck().get()}`;\n  }\n" },
+  { "id": "own-writes-not-noticed", "bugs": [], "test": "test/shared.test.ts", "source": "src/unchanged.ts",
+    "from": "/${db.prepare('SELECT total_changes()').pluck().get()}`;",
+    "to": "`;" }
+]

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { explore, sharedDb } from './kit/interleave.js';
@@ -12,6 +13,7 @@ import { listConversations } from '../src/conversations.js';
 import { appendJsonLog, readJson, replaceFile } from '../src/files.js';
 import { columnsOf, containing, ensureColumns, isLocked } from '../src/sql.js';
 import { clip, head, oneLine, sentenceKey } from '../src/text.js';
+import { whileUnchanged } from '../src/unchanged.js';
 import { factVecTableDdl, nearest, putVector, storedVector, VEC_INT8_SCALE_TABLE, VEC0_KNN_K_MAX } from '../src/vectors.js';
 
 describe('text', () => {
@@ -48,6 +50,38 @@ describe('SQL', () => {
     expect(() => ensureColumns(start, 'missing', { b: 'TEXT' })).toThrow(/no such table/);
     expect([new Error('database is locked'), 'database table is locked', new Error('SQLITE_BUSY_SNAPSHOT'), new Error('no such table')].map(isLocked)).toEqual([true, true, true, false]);
   });
+});
+
+describe('numbers kept while nothing changes', () => {
+  const step = fc.constantFrom('ask', 'ask', 'own', 'own undone', 'other', 'other undone', 'other while asked');
+  forAll('they are what the database holds now, and are not worked out again for nothing', [fc.array(step, { maxLength: 25 })], (steps) => {
+    const file = path.join(tempDir(), 'n.sqlite');
+    const [own, other] = [new Database(file), new Database(file)];
+    own.exec('PRAGMA journal_mode = WAL; CREATE TABLE t (n)');
+    let [held, changed, walks] = [0, true, 0];
+    const add = (db: Database.Database, undo = false): void => {
+      db.exec(`BEGIN; INSERT INTO t VALUES (1); ${undo ? 'ROLLBACK' : 'COMMIT'}`);
+      held += undo ? 0 : 1;
+      changed ||= !undo || db === own; // SQLite counts what this connection wrote, undone or not
+    };
+    const count = (whileAsked = (): void => {}): number => whileUnchanged(own, 'count', () => {
+      walks++;
+      const n = own.prepare('SELECT count(*) FROM t').pluck().get() as number;
+      whileAsked();
+      return n;
+    });
+    for (const what of steps) {
+      if (what === 'ask') {
+        const before = walks;
+        expect(count()).toBe(held);
+        if (!changed) expect(walks).toBe(before);
+        changed = false;
+      } else if (what === 'other while asked') count(() => add(other));
+      else add(what.startsWith('own') ? own : other, what.endsWith('undone'));
+    }
+    own.close();
+    other.close();
+  }, { runs: 60 });
 });
 
 describe('vectors', () => {
