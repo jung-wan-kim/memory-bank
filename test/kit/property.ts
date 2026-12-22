@@ -15,7 +15,7 @@ export function forAll<T extends [unknown, ...unknown[]]>(
   name: string,
   arbitraries: Arbitraries<T>,
   holds: (...input: T) => boolean | void | Promise<boolean | void>,
-  { runs = 100, timeout, examples }: { runs?: number; timeout?: number; examples?: T[] } = {},
+  { runs = 100, timeout, examples }: { runs?: number; timeout?: number; examples?: NoInfer<T>[] } = {},
 ): void {
   const property = fc.property(...arbitraries as Arbitraries<T>, ((...input: T) => holds(...input)) as never);
   // With a mistake put back (scripts/mutants.mjs) it is enough that it fails: no smaller input is looked for.

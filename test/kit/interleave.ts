@@ -12,8 +12,9 @@
  * and what it awaits (stand-ins for the models) does not depend on anything else.
  *
  * Use: vi.mock('node:fs', async () => (await import('./kit/interleave.js')).fsModule), the same for
- * 'node:child_process' with `processModule` and 'node:crypto' (or 'crypto') with `cryptoModule`, as far as the code
- * needs them; give the processes `sharedDb()` as their database and `explore` the database they start from.
+ * 'node:child_process' with `processModule`, 'node:net' with `netModule` and 'node:crypto' (or 'crypto') with
+ * `cryptoModule`, as far as the code needs them; give the processes `sharedDb()` as their database and `explore` the
+ * database they start from.
  */
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -104,13 +105,47 @@ function entry(file: string, op: string): FileEntry {
   if (!found) throw new FsError('ENOENT', op, file);
   return found;
 }
-const put = (file: string, text: string | null, ino = ++inodes): void => { state.files.set(file, { text, ino, mtimeMs: now }); };
+/** The number of a file that a process makes at this point: the same one, whatever the others did before, or no two schedules would meet again. */
+const numbers = new Map<string, number>();
+function numberOf(file: string): number {
+  const key = `${self} ${state.told[self].id} ${file}`;
+  if (!numbers.has(key)) numbers.set(key, ++inodes);
+  return numbers.get(key)!;
+}
+const put = (file: string, text: string | null, ino = numberOf(file)): void => { state.files.set(file, { text, ino, mtimeMs: now }); };
 const under = (dir: string): string[] => [...state.files.keys()].filter((f) => f.startsWith(`${dir}/`));
 
-/** The part of node:fs that lock code uses. test/pid-lock-real.test.ts compares it with the real one. */
+/** The process that listens on a socket, when it is alive; a socket file is one that says `socket <pid>`. */
+const listenerOf = (file: FileEntry | undefined): number | undefined => {
+  const pid = Number(/^socket (\d+)$/.exec(file?.text ?? '')?.[1]);
+  const at = actors.findIndex((a) => a.pid === pid);
+  return (at < 0 ? pid in others : !state.dead[at]) ? pid : undefined;
+};
+const remember = (value: unknown): void => { state.notes = [...state.notes, [actors[self].pid, value]]; };
+/** Take a file away. Taking the socket of another process that listens on it is noted: nobody can reach that one any more. */
+function takeAway(file: string): void {
+  const listener = listenerOf(state.files.get(file));
+  if (listener !== undefined && listener !== actors[self].pid) remember(`took the socket of ${listener}`);
+  state.files.delete(file);
+}
+
+/** The part of node:fs that lock, log and socket code uses. test/pid-lock-real.test.ts compares it with the real one. */
 const operations: Record<string, (...args: never[]) => unknown> = {
   existsSync: (file: string) => { try { return look(file, 'access') !== undefined; } catch { return false; } },
-  statSync: (file: string) => { const { mtimeMs, text } = entry(file, 'stat'); return { mtimeMs, directory: text === null }; },
+  statSync: (file: string, options?: { throwIfNoEntry?: boolean }) => {
+    const found = options?.throwIfNoEntry === false ? look(file, 'stat') : entry(file, 'stat');
+    return found && { ino: found.ino, mtimeMs: found.mtimeMs, size: found.text?.length ?? 0, directory: found.text === null };
+  },
+  lstatSync: (file: string, options?: { throwIfNoEntry?: boolean }) => {
+    const found = options?.throwIfNoEntry === false ? look(file, 'lstat') : entry(file, 'lstat');
+    return found && { ino: found.ino, mtimeMs: found.mtimeMs, ctimeMs: found.mtimeMs, socket: found.text?.startsWith('socket ') ?? false };
+  },
+  readdirSync: (dir: string) => { entry(dir, 'scandir'); return under(dir).map((f) => f.slice(dir.length + 1)).filter((f) => !f.includes('/')); },
+  appendFileSync: (file: string, text: string) => {
+    const found = look(file, 'open');
+    if (found?.text === null) throw new FsError('EISDIR', 'open', file);
+    put(file, (found?.text ?? '') + text, found?.ino);
+  },
   readFileSync: (file: string) => {
     const { text } = entry(file, 'open');
     if (text === null) throw new FsError('EISDIR', 'read', file);
@@ -143,7 +178,7 @@ const operations: Record<string, (...args: never[]) => unknown> = {
   },
   unlinkSync: (file: string) => {
     if (entry(file, 'unlink').text === null) throw new FsError('EPERM', 'unlink', file);
-    state.files.delete(file);
+    takeAway(file);
   },
   rmSync: (file: string, options?: { force?: boolean; recursive?: boolean }) => {
     if (!options?.force) entry(file, 'rm');
@@ -160,9 +195,67 @@ const virtualFs = Object.fromEntries(Object.entries(operations).map(([name, run]
   const given = args.map((a) => (typeof a === 'string' && a.startsWith('/') ? named(a) : a));
   const own = given.every((a) => typeof a !== 'string' || !a.startsWith('/') || a.includes(`.${actors[self].pid}#`));
   const answer = step(() => run(...given as never[]), own);
-  return name === 'statSync' ? { ...answer as object, isDirectory: () => (answer as { directory: boolean }).directory } : answer;
+  const { directory, socket, mtimeMs } = (answer ?? {}) as { directory?: boolean; socket?: boolean; mtimeMs?: number };
+  if (directory === undefined && socket === undefined) return answer;
+  const more = { dev: 1, mtimeNs: mtimeMs, ctimeNs: mtimeMs, isDirectory: () => directory, isFile: () => !directory, isSocket: () => socket };
+  return { ...answer as object, ...more };
 }]));
 export const fsModule = { default: virtualFs, ...virtualFs };
+
+/**
+ * node:net on the same files. A process listens on a socket until it closes it or dies, and closing removes whatever
+ * has the name by then, as libuv does. It has the name (`socket <pid> bound`) before it takes connections.
+ */
+type Listeners = Record<string, (error?: Error) => void>;
+const virtualNet = {
+  connect: (file: string) => {
+    const on: Listeners = {};
+    const outcome = step(() => {
+      const found = look(file, 'connect');
+      return listenerOf(found) !== undefined ? 'connect' : found ? 'ECONNREFUSED' : 'ENOENT';
+    });
+    queueMicrotask(() => (outcome === 'connect' ? on.connect?.() : on.error?.(Object.assign(new Error(outcome), { code: outcome }))));
+    const listen = (event: string, run: () => void): void => { on[event] = run; };
+    return { on: listen, once: listen, setTimeout: () => {}, destroy: () => {} };
+  },
+  createServer: () => {
+    let name = '';
+    const on: Listeners = {};
+    const listen = (event: string, run: (error?: Error) => void) => { on[event] = run; return server; };
+    const server = {
+      listening: false,
+      on: listen,
+      once: listen,
+      off: (event: string) => { delete on[event]; return server; },
+      unref: () => {},
+      listen: (file: string, done?: () => void) => {
+        name = file;
+        const { pid } = actors[self];
+        const ino = pid * 1000 + used; // the same number when the code runs again
+        server.listening = step(() => {
+          if (look(file, 'bind')) return false;
+          put(file, `socket ${pid} bound`, ino);
+          return true;
+        });
+        if (server.listening) step(() => { if (state.files.get(file)?.ino === ino) put(file, `socket ${pid}`, ino); });
+        queueMicrotask(() => (server.listening ? done?.() : on.error?.(new FsError('EADDRINUSE', 'listen', file))));
+      },
+      close: (closed?: () => void) => {
+        step(() => takeAway(name));
+        server.listening = false;
+        closed?.();
+      },
+    };
+    return server;
+  },
+};
+export const netModule = { default: virtualNet, ...virtualNet };
+/** That process takes connections on its socket again, after its queue was full: nothing else about the file changes. */
+export const takesConnections = (file: string, pid: number): void => {
+  step(() => { state.files.set(file, { ...state.files.get(file)!, text: `socket ${pid}` }); });
+};
+/** The process is killed here. */
+export const die = (): void => { step(() => { remember('dead'); state.dead = state.dead.map((d, i) => d || i === self); }); };
 
 /** `ps -o lstart= -p <pid>`: when that process began. */
 export const processModule = {
@@ -173,11 +266,15 @@ export const processModule = {
   }) }),
 };
 
-/** node:crypto with ids that are the same when the code runs again. */
+/**
+ * node:crypto with ids that are the same when the code runs again. The number of the step is in them: what a
+ * transaction makes is not made again in later runs, so counting alone would give its ids out a second time.
+ */
 let ids = 0;
 export const cryptoModule = { ...crypto, default: { ...crypto, randomUUID }, randomUUID };
 function randomUUID(): string {
-  return `00000000-0000-4000-8000-${String(actors[self]?.pid ?? 0).padStart(6, '0')}${String(++ids).padStart(6, '0')}`; // outside explore() too
+  const digits = (n: number, width: number): string => String(n).padStart(width, '0');
+  return `00000000-0000-4000-8000-${digits(actors[self]?.pid ?? 0, 4)}${digits(used, 3)}${digits(++ids, 5)}`; // outside explore() too
 }
 
 /** Runs `use` on a copy of the shared database, which then takes its place if anything in it changed. */
@@ -217,8 +314,9 @@ function databaseFrom(bytes: Buffer): Database.Database {
 /** The database of the processes `explore` runs. A statement outside a transaction is a step, and a transaction is one. */
 export function sharedDb(): Database.Database {
   const statement = (sql: string, how: Array<'pluck' | 'raw'> = []): unknown => Object.fromEntries([
+    // Every step has a connection of its own, which cannot tell that another one has written: its content does.
     ...(['run', 'get', 'all'] as const).map((method) => [method, (...args: unknown[]) =>
-      onDb((db) => how.reduce((s, h) => s[h](), db.prepare(sql))[method](...args))]),
+      onDb((db) => (sql.includes('data_version') ? contentOf(state.db!) : how.reduce((s, h) => s[h](), db.prepare(sql))[method](...args)))]),
     ['iterate', (...args: unknown[]) => onDb((db) => how.reduce((s, h) => s[h](), db.prepare(sql)).all(...args))[Symbol.iterator]()],
     ...(['pluck', 'raw'] as const).map((h) => [h, () => statement(sql, [...how, h])]),
   ]);
@@ -229,13 +327,13 @@ export function sharedDb(): Database.Database {
   return {
     prepare: statement, transaction, open: true, name: ':memory:', memory: true, readonly: false,
     exec: (sql: string) => onDb((db) => { db.exec(sql); }),
-    pragma: (sql: string, options?: Database.PragmaOptions) => onDb((db) => db.pragma(sql, options)),
+    pragma: (sql: string, options?: Database.PragmaOptions) => onDb((db) => (sql === 'data_version' ? contentOf(state.db!) : db.pragma(sql, options))),
     close: () => {}, get inTransaction() { return open?.inTransaction ?? false; },
   } as unknown as Database.Database;
 }
 
 /** Something the check looks at (a lock is held, work begins). It is a step like a file operation. */
-export const note = (value: unknown): void => { step(() => { state.notes = [...state.notes, [actors[self].pid, value]]; }); };
+export const note = (value: unknown): void => { step(() => remember(value)); };
 
 export interface View {
   notes: Array<[number, unknown]>;
@@ -273,6 +371,9 @@ function contentOf(db: Buffer): string {
   }
   return contents.get(db)!;
 }
+
+/** The tests here may put something else in its place. */
+const { setImmediate } = globalThis;
 
 /** Search all schedules. Returns how many states there are; throws what a check throws, with the schedule that led there. */
 export async function explore({ processes, files = {}, writtenAt = 0, db = null as never, alive = {}, crashes = 0, nowMs = 1_000_000_000, check, atEnd }: Exploration): Promise<{ states: number; ends: number }> {
@@ -319,6 +420,7 @@ export async function explore({ processes, files = {}, writtenAt = 0, db = null 
     while (stack.length > 0) {
       const { s, way } = stack.pop()!;
       if (!isNew(s)) continue;
+      if (seen.size % 1_000 === 0) await new Promise((resolve) => { setImmediate(resolve); }); // the test runner wants to hear from us
       const able = actors.map((_, i) => i).filter((i) => !s.dead[i] && !s.done[i]);
       if (able.length === 0) ends++;
       try {
