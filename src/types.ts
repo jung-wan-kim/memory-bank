@@ -17,32 +17,18 @@ export interface ConversationExchange {
   archivePath: string;
   lineStart: number;
   lineEnd: number;
-
-  // Conversation structure
   parentUuid?: string;
   isSidechain?: boolean;
-
-  // Session context
   sessionId?: string;
   cwd?: string;
   gitBranch?: string;
   claudeVersion?: string;
-
-  // Thinking metadata
   thinkingLevel?: string;
   thinkingDisabled?: boolean;
   thinkingTriggers?: string; // JSON array
-
-  // Coding agent that generated this exchange
-  codingAgent?: string; // e.g., 'claude-code', 'codex', 'opencode', 'custom-agent'
-
-  // Tool calls (populated separately)
+  codingAgent?: string; // 'claude-code', 'codex', 'opencode', …
   toolCalls?: ToolCall[];
-
-  /**
-   * Set by the parser only (not stored on the row): where each assistant message starts inside
-   * `assistantMessage`, and the physical line of the transcript it came from, in order.
-   */
+  /** From the parser, not stored: where each message of the answer starts in `assistantMessage`, and its line in the transcript. */
   assistantLines?: Array<{ start: number; line: number }>;
 }
 
@@ -52,7 +38,7 @@ export interface MatchedPassage {
   /** Character range in the turn's stored message of that role. */
   start: number;
   end: number;
-  /** Physical line of the transcript message that holds it — null when it was never recorded. */
+  /** The line of the transcript that holds it, null when it is not known. */
   line: number | null;
   text: string;
 }
@@ -87,8 +73,6 @@ export interface MultiConceptResult {
   readLine?: number | null;
 }
 
-// === Fact Types ===
-
 export type FactCategory = 'decision' | 'preference' | 'pattern' | 'knowledge' | 'constraint';
 export type FactScopeType = 'global' | 'project';
 export type FactRelation = 'DUPLICATE' | 'CONTRADICTION' | 'EVOLUTION' | 'INDEPENDENT';
@@ -110,7 +94,7 @@ export interface Fact {
   consolidated_count: number;
   is_active: boolean;
   ontology_category_id?: string | null;
-  coding_agent?: string | null; // e.g., 'claude-code', 'codex', 'opencode'
+  coding_agent?: string | null;
   /** User labels. The verified marker belongs to the reviewed sentence. */
   tags?: string[];
 }
@@ -123,11 +107,6 @@ export interface FactRevision {
   reason: string | null;
   source_exchange_id: string | null;
   created_at: string;
-}
-
-export interface FactSearchResult {
-  fact: Fact;
-  similarity: number;
 }
 
 export interface ExtractedFact {
@@ -143,8 +122,6 @@ export interface ConsolidationResult {
   merged_fact: string;
   reason: string;
 }
-
-// === Ontology Types ===
 
 export interface OntologyDomain {
   id: string;

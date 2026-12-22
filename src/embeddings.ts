@@ -1,125 +1,71 @@
-import { pipeline, FeatureExtractionPipeline } from '@xenova/transformers';
-
-import { EMBEDDING_MODEL, EMBEDDING_VERSION } from './embedding-version.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { env as library, pipeline, type FeatureExtractionPipeline } from '@xenova/transformers';
+import ort from 'onnxruntime-node';
+import { EMBEDDED_CHARS, EMBEDDING_MODEL, EMBEDDING_VERSION, exchangeText } from './embedding-version.js';
 
 export { EMBEDDING_MODEL, EMBEDDING_VERSION };
-
 export type EmbeddingMode = 'query' | 'passage';
 
-let embeddingPipeline: FeatureExtractionPipeline | null = null;
-let embeddingLoad: Promise<FeatureExtractionPipeline> | null = null;
-
 /**
- * Load the model once. Concurrent callers share the one load in flight — the
- * daemon pre-warms on bind, and a prompt arriving meanwhile used to start a
- * second load of the same model (2026-10-03: daemon embed 7.0s vs 5.3s cold).
- * A failed load is forgotten so the next call retries.
+ * One thread. The runtime starts one for every core, which spend four to nine times the processor time of one on texts
+ * this short, waiting for each other. The pipeline below hands over the bytes of the model, and with bytes this version
+ * of the runtime ignores all options; so it gets the file they were read from.
  */
-export async function initEmbeddings(): Promise<void> {
-  if (embeddingPipeline) return;
-  if (!embeddingLoad) {
-    // stderr: stdout of hook scripts is injected into the session as context,
-    // so progress logs must never go to stdout.
-    console.error(`Loading embedding model ${EMBEDDING_MODEL} (first run may take time)...`);
-    embeddingLoad = pipeline('feature-extraction', EMBEDDING_MODEL).then(
-      (loaded) => {
-        embeddingPipeline = loaded;
-        console.error('Embedding model loaded');
-        return loaded;
-      },
-      (error) => {
-        embeddingLoad = null;
-        throw error;
-      },
-    );
-  }
-  await embeddingLoad;
-}
+const createSession = ort.InferenceSession.create.bind(ort.InferenceSession) as (model: string | Buffer, options: object) => Promise<ort.InferenceSession>;
+ort.InferenceSession.create = ((model: Buffer) => {
+  const file = path.join(library.cacheDir, EMBEDDING_MODEL, 'onnx', 'model_quantized.onnx');
+  const isThere = fs.statSync(file, { throwIfNoEntry: false })?.size === model.byteLength; // not when the folder cannot be written to
+  return createSession(isThere ? file : model, { executionProviders: ['cpu'], intraOpNumThreads: 1, interOpNumThreads: 1 });
+}) as typeof ort.InferenceSession.create;
 
-/** Whether the model is loaded (the daemon tells a waiting client it is still warming). */
-export function embeddingsReady(): boolean {
-  return embeddingPipeline !== null;
-}
-
-function applyModePrefix(text: string, mode: EmbeddingMode): string {
-  // e5-family models require asymmetric prefixes; other models take raw text.
-  if (EMBEDDING_MODEL.toLowerCase().includes('e5')) {
-    return `${mode}: ${text}`;
-  }
-  return text;
-}
-
-// Small LRU memo for query embeddings. One MCP search embeds the SAME query
-// text twice (searchConversations + getKnowledgeContext), each costing a full
-// model inference (~35ms measured) — the memo collapses that to one. Also
-// covers a user re-running the same query. 'query' mode only: passage-mode
-// callers embed unique content (indexing), where a memo is pure overhead.
-const QUERY_EMBED_MEMO_MAX = 32;
-const queryEmbedMemo = new Map<string, number[]>();
-
-/**
- * @param mode 'passage' for stored/indexed content (facts, exchanges),
- *             'query' for search queries. Defaults to 'passage' because most
- *             call sites embed content; search paths must pass 'query'.
- */
-export async function generateEmbedding(text: string, mode: EmbeddingMode = 'passage'): Promise<number[]> {
-  if (mode === 'query') {
-    const hit = queryEmbedMemo.get(text);
-    if (hit) {
-      // refresh LRU position
-      queryEmbedMemo.delete(text);
-      queryEmbedMemo.set(text, hit);
-      return hit.slice();
-    }
-  }
-
-  if (!embeddingPipeline) {
-    await initEmbeddings();
-  }
-
-  // Truncate text to avoid token limits (512 tokens max for this model)
-  const truncated = applyModePrefix(text.substring(0, 2000), mode);
-
-  const output = await embeddingPipeline!(truncated, {
-    pooling: 'mean',
-    normalize: true
+/** `make` at the first call; whoever calls meanwhile or later gets the same result, and a failure is tried again. */
+function once<T>(make: () => Promise<T>): () => Promise<T> {
+  let made: Promise<T> | undefined;
+  return () => made ??= make().catch((error) => {
+    made = undefined;
+    throw error;
   });
+}
 
-  const embedding = Array.from(output.data) as number[];
+let ready = false;
+const model = once(async (): Promise<FeatureExtractionPipeline> => {
+  // To stderr: what a hook prints on stdout goes into the session.
+  console.error(`Loading embedding model ${EMBEDDING_MODEL} (first run may take time)...`);
+  const loaded = await pipeline('feature-extraction', EMBEDDING_MODEL);
+  console.error('Embedding model loaded');
+  ready = true;
+  return loaded;
+});
+
+export const initEmbeddings = async (): Promise<void> => { await model(); };
+export const embeddingsReady = (): boolean => ready;
+/** Vectors of the last queries: a search asks for the same one twice. */
+const QUERIES_KEPT = 32; // configurable-ok
+const queries = new Map<string, number[]>();
+
+/** The vector of a stored text or of what someone looks for: the e5 models tell the two apart by a word in front. */
+export async function generateEmbedding(text: string, mode: EmbeddingMode = 'passage'): Promise<number[]> {
+  const known = mode === 'query' ? queries.get(text) : undefined;
+  const embedding = known ?? await embed(EMBEDDING_MODEL.toLowerCase().includes('e5') ? `${mode}: ` : '', text);
   if (mode === 'query') {
-    queryEmbedMemo.set(text, embedding.slice());
-    if (queryEmbedMemo.size > QUERY_EMBED_MEMO_MAX) {
-      queryEmbedMemo.delete(queryEmbedMemo.keys().next().value as string);
-    }
+    queries.delete(text);
+    queries.set(text, embedding);
+    if (queries.size > QUERIES_KEPT) queries.delete(queries.keys().next().value as string);
   }
-  return embedding;
+  return embedding.slice();
+}
+async function embed(prefix: string, text: string): Promise<number[]> {
+  const output = await (await model())(prefix + text.slice(0, EMBEDDED_CHARS), { pooling: 'mean', normalize: true });
+  return Array.from(output.data as Float32Array);
 }
 
-export async function generateExchangeEmbedding(
-  userMessage: string,
-  assistantMessage: string,
-  toolNames?: string[]
-): Promise<number[]> {
-  // Combine user question, assistant answer, and tools used for better searchability
-  let combined = `User: ${userMessage}\n\nAssistant: ${assistantMessage}`;
-
-  // Include tool names in embedding for tool-based searches
-  if (toolNames && toolNames.length > 0) {
-    combined += `\n\nTools: ${toolNames.join(', ')}`;
-  }
-
-  return generateEmbedding(combined, 'passage');
-}
+export const generateExchangeEmbedding = (userMessage: string, assistantMessage: string, toolNames?: string[]): Promise<number[]> =>
+  generateEmbedding(exchangeText(userMessage, assistantMessage, toolNames));
 
 /**
- * Query-side anisotropy normalization (probe baseline).
- *
- * e5 similarity scores sit in a compressed band (~0.72-0.9 even for unrelated
- * pairs), so a fixed absolute threshold cannot separate relevant from
- * irrelevant. Instead, compare each query↔fact score against the query's own
- * baseline: its best similarity to a fixed set of neutral "background probe"
- * sentences. A fact is relevant only if it beats that baseline by a margin
- * (measured: related pairs +0.047~+0.123, unrelated pairs -0.028~-0.091).
+ * Texts about nothing in particular. This model finds any two texts 0.72 to 0.9 alike, so no fixed limit tells what is
+ * relevant; what is nearer to a query than each of these by a margin is.
  */
 export const BACKGROUND_PROBES = [
   '오늘 날씨가 참 좋네요',
@@ -131,46 +77,13 @@ export const BACKGROUND_PROBES = [
   '새로운 취미를 시작해볼까 생각 중',
   'Let me think about what to do next',
 ];
+const probes = once(async () => {
+  const vectors: number[][] = [];
+  for (const probe of BACKGROUND_PROBES) vectors.push(await generateEmbedding(probe));
+  return vectors;
+});
 
-let probeEmbeddings: number[][] | null = null;
-let probeLoad: Promise<number[][]> | null = null;
-
-/**
- * The probe embeddings, computed once and published only when complete.
- * Filling a shared array in place let a concurrent caller see it empty (or
- * half-filled) and get baseline -1, which passes every fact through the
- * relevance gate; a failed fill stayed partial for the process lifetime.
- * Concurrent callers now share the one computation; a failure is forgotten.
- */
-function backgroundProbes(): Promise<number[][]> {
-  if (probeEmbeddings) return Promise.resolve(probeEmbeddings);
-  if (!probeLoad) {
-    probeLoad = (async () => {
-      const out: number[][] = [];
-      for (const p of BACKGROUND_PROBES) out.push(await generateEmbedding(p, 'passage'));
-      return out;
-    })().then(
-      (done) => {
-        probeEmbeddings = done;
-        return done;
-      },
-      (error) => {
-        probeLoad = null;
-        throw error;
-      },
-    );
-  }
-  return probeLoad;
-}
-
-/** Max cosine similarity between the query embedding and the background probes. */
+/** The similarity of a query to the probe that is nearest to it. */
 export async function queryBaseline(queryEmbedding: number[]): Promise<number> {
-  const probes = await backgroundProbes();
-  let max = -1;
-  for (const probe of probes) {
-    let dot = 0;
-    for (let i = 0; i < probe.length; i++) dot += probe[i] * queryEmbedding[i];
-    if (dot > max) max = dot;
-  }
-  return max;
+  return Math.max(...(await probes()).map((probe) => probe.reduce((dot, x, i) => dot + x * queryEmbedding[i], 0)));
 }

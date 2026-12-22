@@ -5,7 +5,7 @@
  * the vector of a text is always the same. Every pair has the similarity the model gives unrelated texts at least.
  */
 import { createHash } from 'node:crypto';
-import { EMBEDDING_MODEL, EMBEDDING_VERSION } from '../../src/embedding-version.js';
+import { EMBEDDING_MODEL, EMBEDDING_VERSION, exchangeText } from '../../src/embedding-version.js';
 
 export { EMBEDDING_MODEL, EMBEDDING_VERSION };
 const DIMENSIONS = 384;
@@ -40,7 +40,7 @@ export async function generateEmbedding(text: string, _mode?: 'query' | 'passage
   return placed.get(text) ?? vectorOf(text);
 }
 export const generateExchangeEmbedding = (user: string, assistant: string, tools: string[] = []): Promise<number[]> =>
-  generateEmbedding(`User: ${user}\n\nAssistant: ${assistant}${tools.length > 0 ? `\n\nTools: ${tools.join(', ')}` : ''}`);
+  generateEmbedding(exchangeText(user, assistant, tools));
 export const BACKGROUND_PROBES = ['the weather is nice today'];
 export async function queryBaseline(query: number[]): Promise<number> {
   return Math.max(...BACKGROUND_PROBES.map((probe) => vectorOf(probe).reduce((dot, x, i) => dot + x * query[i], 0)));

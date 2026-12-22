@@ -3,27 +3,28 @@ import { hasTable } from './sql.js';
 import { messageOf } from './text.js';
 
 /**
- * How vectors are stored: vec0 tables of 384 numbers each, as 32-bit floats (databases made before 1.4) or as
- * bytes, `round(x * scale)`. The scale belongs to the table. 127 is what a table without a record has - every table
- * a new database gets, so older builds that share it read it right; 600 is what the fact tables get when they are
- * converted from floats (no component of this model's vectors is beyond 127/600, and it orders neighbours like the
- * floats do). Distances come back multiplied by the scale.
+ * How vectors are stored: vec0 tables of 384 numbers each, as 32-bit floats (databases made before 1.3.4) or as bytes,
+ * `round(x * scale)`. A table without a record of its scale has 127: every table of a new database, so that older
+ * builds read it right. Tables of facts that are converted from floats get the finer one below.
  */
 export type VecDtype = 'float32' | 'int8';
 export interface VecQuant { dtype: VecDtype; scale: number }
 
 export const VEC_INT8_SCALE = 127; // configurable-ok: on-disk format
-export const FACT_VEC_INT8_SCALE = 600; // configurable-ok: on-disk format
-/** Table of the recorded scales. Written in the transaction that swaps a table, so the two change together. */
+/**
+ * As fine as the distances allow: sqlite-vec squares the difference of two bytes in 16 bits, so it must not be over
+ * 181, and no component of this model's vectors is beyond 0.21 on either side. Until 1.10 it was 600.
+ */
+export const FACT_VEC_INT8_SCALE = 430; // configurable-ok: on-disk format
+/** The scales, written in the transaction that swaps a table. */
 export const VEC_INT8_SCALE_TABLE = 'vec_int8_scale';
 export const FACT_VEC_TABLES = ['vec_facts', 'vec_facts_kr', 'vec_categories'] as const;
-const VEC_TABLES: readonly string[] = ['vec_exchanges', ...FACT_VEC_TABLES];
-
-/** The largest k a vec0 search takes; one more and it throws, so a caller that wants more has to stop here. */
+export const VEC_TABLES: readonly string[] = ['vec_exchanges', ...FACT_VEC_TABLES];
+/** The largest k a vec0 search takes: one more and it throws. */
 export const VEC0_KNN_K_MAX = 4096;
 
-export const factVecTableDdl = (table: string, type: 'int8' | 'FLOAT', { ifNotExists = false } = {}): string =>
-  `CREATE VIRTUAL TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${table} USING vec0(id TEXT PRIMARY KEY, embedding ${type}[384])`;
+export const factVecTableDdl = (table: string, type: 'int8' | 'FLOAT'): string =>
+  `CREATE VIRTUAL TABLE ${table} USING vec0(id TEXT PRIMARY KEY, embedding ${type}[384])`;
 
 /** From the table itself, never from a flag. A table that is not there yet will be made with bytes. */
 export function getVecTableDtype(db: Database.Database, table: string): VecDtype {
@@ -43,6 +44,9 @@ export function getVecQuant(db: Database.Database, table: string): VecQuant {
   return { dtype, scale: scale ?? VEC_INT8_SCALE };
 }
 
+/** The numbers of a vector that is stored as floats. (The bytes are copied: they may begin at any address.) */
+export const floatsOf = (stored: Uint8Array): Float32Array => new Float32Array(new Uint8Array(stored).buffer);
+
 export function embeddingToVecBlob(embedding: ArrayLike<number>, { dtype, scale }: VecQuant): Buffer {
   const stored = dtype === 'int8'
     ? Int8Array.from(embedding, (x) => Math.max(-127, Math.min(127, Math.round(x * scale))))
@@ -52,10 +56,9 @@ export function embeddingToVecBlob(embedding: ArrayLike<number>, { dtype, scale 
 
 /** The placeholder for a vector in a statement on such a table. */
 export const vecParamSql = ({ dtype }: VecQuant): string => (dtype === 'int8' ? 'vec_int8(?)' : '?');
-
+/** Distances of stored bytes come back multiplied by the scale. */
 export const normalizeVecDistance = (distance: number, { scale }: VecQuant): number => distance / scale;
-
-/** Cosine similarity of two vectors of length 1 with this distance (normalized first when the table holds bytes). */
+/** Cosine similarity of two vectors of length 1 with this distance. */
 export const l2DistanceToSimilarity = (distance: number): number => 1 - (distance * distance) / 2;
 
 /**
@@ -96,16 +99,18 @@ export function storedVector(db: Database.Database, table: string, id: string): 
     const { dtype, scale } = getVecQuant(db, table);
     const blob = db.prepare(`SELECT embedding FROM ${table} WHERE id = ?`).pluck().get(id) as Buffer | undefined;
     if (!blob) return null;
-    const bytes = new Uint8Array(blob).buffer;
-    return dtype === 'int8' ? Array.from(new Int8Array(bytes), (x) => x / scale) : Array.from(new Float32Array(bytes));
+    return dtype === 'int8' ? Array.from(new Int8Array(new Uint8Array(blob).buffer), (x) => x / scale) : Array.from(floatsOf(blob));
   });
 }
 
-/** vec0 has no REPLACE. */
-export function putVector(db: Database.Database, table: string, id: string, embedding: ArrayLike<number>): void {
-  const quant = getVecQuant(db, table);
+/** In a transaction that has the write lock: the format it reads must be the one the table has when it writes. */
+export const putVector = (db: Database.Database, table: string, id: string, embedding: ArrayLike<number>): void =>
+  putBytes(db, table, id, embeddingToVecBlob(embedding, getVecQuant(db, table)));
+
+/** The same for bytes that are in the format of the table. vec0 has no REPLACE. */
+export function putBytes(db: Database.Database, table: string, id: string, bytes: Uint8Array): void {
   dropVector(db, table, id);
-  db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(quant)})`).run(id, embeddingToVecBlob(embedding, quant));
+  db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(getVecQuant(db, table))})`).run(id, bytes);
 }
 
 export function dropVector(db: Database.Database, table: string, id: string): void {

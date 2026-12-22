@@ -1,150 +1,109 @@
 import type Database from 'better-sqlite3';
-import { pauseForOtherWriters } from './db.js';
 import { isNoiseExchange } from './noise.js';
 import { parseConversation } from './parser.js';
-import {
-  collectUnusedPassageTexts, hasUnusedPassageTexts, LINES_PENDING, LINES_UNAVAILABLE, PASSAGE_VERSION, passagesOfTurn, writePassages,
-} from './passages.js';
+import { asStored, LINES_NONE, LINES_PENDING, LINES_UNAVAILABLE, PASSAGE_VERSION, passagesOfTurn, writePassages } from './passages.js';
+import { type Batches, inBatches } from './sql.js';
+import { messageOf } from './text.js';
 import type { ConversationExchange } from './types.js';
 
 /**
- * Bring the passage index (passages.ts) up to the indexed turns: turns indexed before it existed, by an older
- * version, or cut by an older splitter.
- *
- * Two steps, because the first makes the index complete in seconds and the second has to read every transcript:
- *  1. cutPendingTurns - cut the stored text of every turn without passages. The search is on the passage index
- *     alone once this is done.
- *  2. recordPassageLines - read the transcripts, newest first, and write down the line each passage is on, so a
- *     result can point at the message instead of the whole turn.
- * Both are resumable (what is done is on the row) and write in short transactions with a pause between them.
+ * What the passage index (passages.ts) lacks of the indexed turns: those an older version has indexed, or cut by older
+ * rules. First all of them are cut, which takes seconds and makes the index complete; then the transcripts are read
+ * for the lines of the passages. Every run goes on where the last one ended.
  */
+/** Turns that are not cut. What a later version has cut stays; one that has lost its passages is cut again. */
+const TO_CUT = `FROM exchanges e LEFT JOIN passage_owners o ON o.exchange_id = e.id WHERE o.n IS NULL OR o.version < ${PASSAGE_VERSION}
+  OR (o.lines <> ${LINES_NONE} AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.owner = o.n))`;
+const WITHOUT_LINES = `FROM passage_owners o JOIN exchanges e ON e.id = o.exchange_id WHERE o.lines = ${LINES_PENDING} AND o.version = ${PASSAGE_VERSION}`;
+/** Their turns were deleted, have grown, or were cut again. */
+const UNUSED_TEXTS = 'FROM passage_texts t WHERE NOT EXISTS (SELECT 1 FROM passages p WHERE p.text_id = t.id)';
 
-/** A batch ends after this long: other processes wait for the write lock (their busy_timeout is 5 s). */
-const BATCH_MAX_MS = 200; // configurable-ok
+/**
+ * Whether one of the tables was emptied, which leaves the others about things that are gone: every text has its terms,
+ * and no passage names a text or a turn beyond the last one.
+ */
+const isDamaged = (db: Database.Database): boolean => db.prepare(`SELECT
+    (SELECT count(*) FROM passage_texts) <> (SELECT count(*) FROM passages_fts_docsize)
+    OR (SELECT max(text_id) FROM passages) > (SELECT coalesce(max(id), 0) FROM passage_texts)
+    OR (SELECT max(owner) FROM passages) > (SELECT coalesce(max(n), 0) FROM passage_owners)`).pluck().get() === 1;
 
-export interface PassageBackfillOptions {
-  /** Asked between two transactions; true ends the run (the rest is done by the next one). */
-  stop?: () => boolean;
-  /** Pause between two transactions (default: pauseForOtherWriters' own). */
-  pauseMs?: number;
-}
+export const passageBackfillPending = (db: Database.Database): boolean =>
+  isDamaged(db) || [TO_CUT, WITHOUT_LINES, UNUSED_TEXTS].some((rows) => db.prepare(`SELECT 1 ${rows} LIMIT 1`).get() !== undefined);
+interface StoredTurn { id: string; line_start: number; user_message: string; assistant_message: string; is_sidechain: number | null }
+const textOf = (turn: StoredTurn): { userMessage: string; assistantMessage: string; userLine: number } =>
+  ({ userMessage: turn.user_message, assistantMessage: turn.assistant_message, userLine: turn.line_start });
 
-interface StoredTurn {
-  id: string;
-  line_start: number;
-  user_message: string;
-  assistant_message: string;
-  is_sidechain: number | null;
-}
-
-const STORED_TURN = 'SELECT id, line_start, user_message, assistant_message, is_sidechain FROM exchanges WHERE id = ?';
-
-/** Whether the worker would find something to do: a turn to cut, lines to look up, or texts no turn holds any more. */
-export function passageBackfillPending(db: Database.Database): boolean {
-  return hasUnusedPassageTexts(db) || db.prepare(`
-    SELECT 1 FROM exchanges e LEFT JOIN passage_owners o ON o.exchange_id = e.id
-    WHERE o.n IS NULL OR o.version <> ? OR o.lines = ? LIMIT 1
-  `).get(PASSAGE_VERSION, LINES_PENDING) !== undefined;
-}
-
-/** Apply `write` to every item, in transactions of at most BATCH_MAX_MS. Returns how many were done. */
-function inBatches<T>(db: Database.Database, items: readonly T[], write: (item: T) => void, opts: PassageBackfillOptions): number {
-  let done = 0;
-  const batch = db.transaction(() => {
-    const started = Date.now();
-    while (done < items.length && Date.now() - started < BATCH_MAX_MS) write(items[done++]);
-  });
-  while (done < items.length && !opts.stop?.()) {
-    batch.immediate();
-    if (done < items.length) pauseForOtherWriters(opts.pauseMs);
-  }
-  return done;
-}
-
-/** Step 1: cut the turns that have no passages of the current version. Returns how many were cut. */
-export function cutPendingTurns(db: Database.Database, opts: PassageBackfillOptions = {}): number {
-  const pending = db.prepare(`
-    SELECT e.id FROM exchanges e
-    WHERE NOT EXISTS (SELECT 1 FROM passage_owners o WHERE o.exchange_id = e.id AND o.version = ?)
-    ORDER BY e.timestamp DESC
-  `).pluck().all(PASSAGE_VERSION) as string[];
-  const read = db.prepare(STORED_TURN);
-  return inBatches(db, pending, (id) => {
+/** `write` for each of the turns that is still there. */
+function forEachTurn(db: Database.Database, ids: string[], write: (turn: StoredTurn) => void, batches: Batches): number {
+  const read = db.prepare('SELECT id, line_start, user_message, assistant_message, is_sidechain FROM exchanges WHERE id = ?');
+  return inBatches(db, ids, (id) => {
     const turn = read.get(id) as StoredTurn | undefined;
-    if (!turn) return; // deleted since it was listed
-    // Machine noise is never an answer: it gets its row and no passages, so it is neither found nor pending.
-    const noise = isNoiseExchange(turn.user_message, turn.is_sidechain);
-    writePassages(db, id, noise ? [] : passagesOfTurn({
-      userMessage: turn.user_message, assistantMessage: turn.assistant_message, userLine: turn.line_start,
-    }));
-  }, opts);
+    if (turn) write(turn);
+  }, batches);
 }
 
-/** The parsed turn a stored one came from: same start line, same question, and an answer that begins with the stored one. */
-function sourceOf(turn: StoredTurn, parsed: ReadonlyMap<number, ConversationExchange>): ConversationExchange | undefined {
-  const source = parsed.get(turn.line_start);
-  return source && source.userMessage === turn.user_message && source.assistantMessage.startsWith(turn.assistant_message)
-    ? source : undefined;
+/** Cut the turns that wait for it, newest first. Returns how many there were. */
+export function cutPendingTurns(db: Database.Database, batches: Batches = {}): number {
+  if (isDamaged(db)) {
+    db.transaction(() => db.exec(`DELETE FROM passages; DELETE FROM passage_owners; DELETE FROM passage_texts;
+      INSERT INTO passages_fts(passages_fts) VALUES('delete-all')`)).immediate();
+  }
+  const waiting = db.prepare(`SELECT e.id ${TO_CUT} ORDER BY e.timestamp DESC`).pluck().all() as string[];
+  // Noise is no answer to anything: it counts as cut and has no passages.
+  return forEachTurn(db, waiting, (turn) => writePassages(db, turn.id,
+    isNoiseExchange(turn.user_message, turn.is_sidechain) ? [] : passagesOfTurn(textOf(turn))), batches);
 }
 
 export interface PassageLinesResult {
   files: number;
-  /** Turns whose passages have their lines now. */
   recorded: number;
-  /** Turns whose transcript is gone, unreadable, or holds another text at that place. */
+  /** Turns whose transcript is gone or has another text in their place. */
   unavailable: number;
-  /** Why transcripts could not be read, one entry per file. */
+  /** One for each transcript that could not be read. */
   errors: string[];
 }
 
-/** Step 2: look up the lines of the passages that have none, one transcript at a time, newest first. */
-export async function recordPassageLines(db: Database.Database, opts: PassageBackfillOptions = {}): Promise<PassageLinesResult> {
+/** Look up the lines of the passages that have none, one transcript at a time, newest first. */
+export async function recordPassageLines(db: Database.Database, batches: Batches = {}): Promise<PassageLinesResult> {
   const result: PassageLinesResult = { files: 0, recorded: 0, unavailable: 0, errors: [] };
-  const files = db.prepare(`
-    SELECT e.archive_path AS path, e.project FROM passage_owners o JOIN exchanges e ON e.id = o.exchange_id
-    WHERE o.lines = ? AND o.version = ? GROUP BY e.archive_path ORDER BY MAX(e.timestamp) DESC
-  `).all(LINES_PENDING, PASSAGE_VERSION) as Array<{ path: string; project: string }>;
-  const waiting = db.prepare(`
-    SELECT e.id FROM exchanges e JOIN passage_owners o ON o.exchange_id = e.id
-    WHERE e.archive_path = ? AND o.lines = ? AND o.version = ?
-  `).pluck();
-  const read = db.prepare(STORED_TURN);
+  const files = db.prepare(`SELECT e.archive_path AS path, e.project ${WITHOUT_LINES} GROUP BY e.archive_path ORDER BY MAX(e.timestamp) DESC`)
+    .all() as Array<{ path: string; project: string }>;
+  const waiting = db.prepare(`SELECT e.id ${WITHOUT_LINES} AND e.archive_path = ?`).pluck();
   const giveUp = db.prepare('UPDATE passage_owners SET lines = ? WHERE exchange_id = ?');
   for (const { path, project } of files) {
-    if (opts.stop?.()) break;
-    let parsed = new Map<number, ConversationExchange>();
-    try {
-      parsed = new Map((await parseConversation(path, project, path)).map((exchange) => [exchange.lineStart, exchange]));
-    } catch (error) {
-      result.errors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    if (batches.stop?.()) break;
     result.files++;
-    inBatches(db, waiting.all(path, LINES_PENDING, PASSAGE_VERSION) as string[], (id) => {
-      const turn = read.get(id) as StoredTurn | undefined;
-      if (!turn) return;
-      const source = sourceOf(turn, parsed);
-      if (!source) {
-        giveUp.run(LINES_UNAVAILABLE, id);
+    let parsed: ConversationExchange[] = [];
+    try {
+      parsed = await parseConversation(path, project, path);
+    } catch (error) {
+      result.errors.push(`${path}: ${messageOf(error)}`);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue; // it can be there the next time
+    }
+    const byLine = new Map(parsed.map((turn) => [turn.lineStart, turn]));
+    forEachTurn(db, waiting.all(path) as string[], (turn) => {
+      const source = byLine.get(turn.line_start);
+      if (source && asStored(source.userMessage) === turn.user_message && asStored(source.assistantMessage).startsWith(turn.assistant_message)) {
+        writePassages(db, turn.id, passagesOfTurn({ ...textOf(turn), assistantLines: source.assistantLines }));
+        result.recorded++;
+      } else {
+        giveUp.run(LINES_UNAVAILABLE, turn.id);
         result.unavailable++;
-        return;
       }
-      writePassages(db, id, passagesOfTurn({
-        userMessage: turn.user_message, assistantMessage: turn.assistant_message,
-        userLine: turn.line_start, assistantLines: source.assistantLines,
-      }));
-      result.recorded++;
-    }, opts);
+    }, batches);
   }
   return result;
 }
 
-/** Drop the index rows of texts no turn holds any more, a batch at a time. Returns how many went. */
-export function dropUnusedPassageTexts(db: Database.Database, opts: PassageBackfillOptions = {}): number {
+/** Take the texts that no turn has any more out of the index. Returns how many. */
+export function dropUnusedPassageTexts(db: Database.Database, batches: Batches = {}): number {
+  const drop = db.prepare('DELETE FROM passage_texts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM passages WHERE text_id = ?)');
+  const dropTerms = db.prepare('DELETE FROM passages_fts WHERE rowid = ?');
   let dropped = 0;
-  for (;;) {
-    const n = opts.stop?.() ? 0 : collectUnusedPassageTexts(db);
-    if (n === 0) return dropped;
-    dropped += n;
-    pauseForOtherWriters(opts.pauseMs);
-  }
+  inBatches(db, db.prepare(`SELECT t.id ${UNUSED_TEXTS}`).pluck().all() as number[], (id) => {
+    if (drop.run(id, id).changes === 0) return; // a turn that came since has it
+    dropTerms.run(id);
+    dropped++;
+  }, batches);
+  return dropped;
 }

@@ -1,557 +1,445 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+/**
+ * The database and the turns in it: src/schema.ts, src/db.ts, src/sql.ts, src/index-exchanges.ts, src/fact-vectors.ts, src/reembed-selector.ts.
+ * monotonicity-ok: the lock, the deletion, the handle for reading and the orders of replacements are looked at in the properties of what uses them now.
+ */
+import { execFile } from 'node:child_process';
+import path from 'node:path';
 import Database from 'better-sqlite3';
-import { initDatabase, insertExchange, deleteExchange, deleteExchanges, isExchangeCurrent, repointQueuedExchangeSources, EXCHANGE_TURN_INDEX, FACTS_ACTIVE_INDEX_REDROP_MS, TOOL_INPUT_MAX_CHARS } from '../src/db.js';
-import { parseConversation } from '../src/parser.js';
-import { EMBEDDING_VERSION } from '../src/embedding-version.js';
-import { suppressConsole } from './test-utils.js';
+import * as sqliteVec from 'sqlite-vec';
+import * as fc from 'fast-check';
+import { afterEach, expect, it, vi } from 'vitest';
+import { deleteExchanges, initDatabase, insertExchange, isExchangeCurrent, openReadOnlyDatabase, TOOL_INPUT_MAX_CHARS } from '../src/db.js';
+import { EMBEDDED_CHARS, EMBEDDING_VERSION, exchangeText, modelVersion } from '../src/embedding-version.js';
+import { fillFactVectors } from '../src/fact-vectors.js';
+import { fillVectors, indexExchanges, repointQueuedExchangeSources } from '../src/index-exchanges.js';
+import { passagesOfTurn } from '../src/passages.js';
+import { WORKER_PROMPT_PREFIXES } from '../src/paths.js';
+import { buildReembedPending } from '../src/reembed-selector.js';
+import { ensureSchema, FACTS_ACTIVE_INDEX_REDROP_MS, rebuildTextIndex } from '../src/schema.js';
+import { DELETE_BATCH_MAX_MS, DELETE_BATCH_PAUSE_MS, inBatches } from '../src/sql.js';
+import type { ConversationExchange } from '../src/types.js';
+import { dropVector, embeddingToVecBlob, getVecQuant } from '../src/vectors.js';
+import { during, embedded, vectorOf } from './kit/embeddings.js';
+import { explore, sharedDb } from './kit/interleave.js';
+import { forAll } from './kit/property.js';
+import { proves } from './kit/prove.js';
+import { addFact, addTurn, day } from './kit/rows.js';
+import { anyText } from './kit/transcript.js';
+import { emptyDb, machine, REPO } from './kit/world.js';
 
-// 저장 계층의 불변식: 한 턴 = 한 행, 재색인해도 tool_calls 가 늘지 않음, 삭제는 전부 아니면 전무.
-// 새로 만든 DB 는 tool_calls FK 에 ON DELETE CASCADE 가 없다(옛 DB 일부에만 있다) — 그 스키마에서 성립해야 한다.
+vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
-const restoreConsole = suppressConsole();
-afterAll(() => restoreConsole());
-const EMB = new Array(384).fill(0.01);
+type Db = Database.Database;
+const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
+const copyOf = (db: Db, options?: Database.Options): Db => {
+  const copy = new Database(db.serialize(), options);
+  sqliteVec.load(copy);
+  return copy;
+};
+/** A copy that writes down what is asked of it. */
+const watched = (db: Db): { db: Db; log: string[] } => {
+  const log: string[] = [];
+  return { db: copyOf(db, { verbose: (sql) => { log.push(String(sql)); } }), log };
+};
 
-const userLine = (text: string, ts: string) =>
-  JSON.stringify({ type: 'user', message: { role: 'user', content: text }, timestamp: ts, sessionId: 's1' });
-const assistantLine = (text: string, ts: string, tools: Array<{ name: string; input: unknown }> = []) =>
-  JSON.stringify({
-    type: 'assistant',
-    message: {
-      role: 'assistant',
-      content: [{ type: 'text', text }, ...tools.map((t) => ({ type: 'tool_use', name: t.name, input: t.input }))],
-    },
-    timestamp: ts,
-    sessionId: 's1',
-  });
-
-describe('exchange storage invariants (fresh DB, no CASCADE)', () => {
-  let dir: string;
-  let file: string;
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-exstore-'));
-    process.env.TEST_DB_PATH = path.join(dir, 'db.sqlite');
-    fs.mkdirSync(path.join(dir, 'archive', 'proj'), { recursive: true });
-    file = path.join(dir, 'archive', 'proj', 'conv.jsonl');
-  });
-
-  afterEach(() => {
-    delete process.env.TEST_DB_PATH;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const count = (db: Database.Database, sql: string, ...params: unknown[]) =>
-    (db.prepare(sql).get(...params) as { n: number }).n;
-
-  async function indexFile(db: Database.Database): Promise<string[]> {
-    const exchanges = await parseConversation(file, 'proj', file);
-    for (const ex of exchanges) insertExchange(db, ex, EMB);
-    return exchanges.map((e) => e.id);
-  }
-
-  it('the schema under test really has no ON DELETE CASCADE and enforces foreign keys', () => {
-    const db = initDatabase();
-    try {
-      const ddl = (db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'tool_calls'`).get() as { sql: string }).sql;
-      expect(ddl).not.toMatch(/ON DELETE CASCADE/i);
-      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('indexing the same conversation twice leaves the tool_calls count unchanged', async () => {
-    fs.writeFileSync(file, [
-      userLine('배포 스크립트 고쳐 줘', '2026-11-01T00:00:00Z'),
-      assistantLine('파일을 읽습니다', '2026-11-01T00:00:01Z', [{ name: 'Read', input: { file_path: '/a' } }, { name: 'Grep', input: { pattern: 'x' } }]),
-      assistantLine('고쳤습니다', '2026-11-01T00:00:02Z', [{ name: 'Edit', input: { file_path: '/a' } }]),
-    ].join('\n'));
-    const db = initDatabase();
-    try {
-      const first = await indexFile(db);
-      expect(first).toHaveLength(1);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(3);
-      const idsAfterFirst = db.prepare('SELECT id FROM tool_calls ORDER BY id').all();
-
-      await indexFile(db);
-      await indexFile(db);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(3);
-      expect(db.prepare('SELECT id FROM tool_calls ORDER BY id').all()).toEqual(idsAfterFirst);
-      expect(count(db, 'SELECT count(*) AS n FROM exchanges')).toBe(1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('tool call ids are <exchangeId>:<position>, the same on every parse', async () => {
-    fs.writeFileSync(file, [
-      userLine('질문', '2026-11-01T00:00:00Z'),
-      assistantLine('답', '2026-11-01T00:00:01Z', [{ name: 'Read', input: {} }, { name: 'Bash', input: {} }]),
-    ].join('\n'));
-    const a = await parseConversation(file, 'proj', file);
-    const b = await parseConversation(file, 'proj', file);
-    expect(a[0].toolCalls!.map((t) => t.id)).toEqual([`${a[0].id}:0`, `${a[0].id}:1`]);
-    expect(b[0].toolCalls!.map((t) => t.id)).toEqual(a[0].toolCalls!.map((t) => t.id));
-    expect(a[0].toolCalls!.map((t) => t.exchangeId)).toEqual([a[0].id, a[0].id]);
-  });
-
-  it('a re-index whose exchange now has fewer tool calls drops the ones that are gone', () => {
-    const db = initDatabase();
-    try {
-      const base = {
-        id: 'ex-1', project: 'proj', timestamp: '2026-11-01T00:00:00Z', userMessage: 'q', assistantMessage: 'a',
-        archivePath: file, lineStart: 1, lineEnd: 3,
-      };
-      const call = (n: number) => ({ id: `ex-1:${n}`, exchangeId: 'ex-1', toolName: `T${n}`, isError: false, timestamp: '2026-11-01T00:00:01Z' });
-      insertExchange(db, { ...base, toolCalls: [call(0), call(1), call(2)] }, EMB);
-      insertExchange(db, { ...base, toolCalls: [call(0)] }, EMB);
-      expect(db.prepare('SELECT tool_name FROM tool_calls ORDER BY id').all()).toEqual([{ tool_name: 'T0' }]);
-      insertExchange(db, { ...base }, EMB);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(0);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('deleteExchange removes an exchange that has tool calls, with its tool calls and vector', async () => {
-    fs.writeFileSync(file, [
-      userLine('질문', '2026-11-01T00:00:00Z'),
-      assistantLine('답', '2026-11-01T00:00:01Z', [{ name: 'Read', input: {} }]),
-    ].join('\n'));
-    const db = initDatabase();
-    try {
-      const [id] = await indexFile(db);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls WHERE exchange_id = ?', id)).toBe(1);
-      deleteExchange(db, id);
-      expect(count(db, 'SELECT count(*) AS n FROM exchanges')).toBe(0);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(0);
-      expect(count(db, 'SELECT count(*) AS n FROM vec_exchanges_rowids')).toBe(0);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('deleteExchange is all-or-nothing: when the exchange row cannot be deleted, its tool calls and vector stay', async () => {
-    fs.writeFileSync(file, [
-      userLine('질문', '2026-11-01T00:00:00Z'),
-      assistantLine('답', '2026-11-01T00:00:01Z', [{ name: 'Read', input: {} }]),
-    ].join('\n'));
-    const db = initDatabase();
-    try {
-      const [id] = await indexFile(db);
-      db.exec(`CREATE TRIGGER block_delete BEFORE DELETE ON exchanges BEGIN SELECT RAISE(ABORT, 'blocked for the test'); END`);
-      expect(() => deleteExchange(db, id)).toThrow(/blocked for the test/);
-      expect(count(db, 'SELECT count(*) AS n FROM exchanges')).toBe(1);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(1);
-      expect(count(db, 'SELECT count(*) AS n FROM vec_exchanges_rowids')).toBe(1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('deleteExchanges deletes across batches and reports how many', () => {
-    const db = initDatabase();
-    try {
-      const ids: string[] = [];
-      for (let i = 0; i < 7; i++) {
-        const id = `ex-${i}`;
-        ids.push(id);
-        insertExchange(db, {
-          id, project: 'proj', timestamp: '2026-11-01T00:00:00Z', userMessage: `q${i}`, assistantMessage: `a${i}`,
-          archivePath: `${file}.${i}`, lineStart: 1, lineEnd: 2,
-          toolCalls: [{ id: `${id}:0`, exchangeId: id, toolName: 'Read', isError: false, timestamp: '2026-11-01T00:00:01Z' }],
-        }, EMB);
-      }
-      expect(deleteExchanges(db, ids.slice(0, 5), 2)).toBe(5);
-      expect(db.prepare('SELECT id FROM exchanges ORDER BY id').all()).toEqual([{ id: 'ex-5' }, { id: 'ex-6' }]);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(2);
-      expect(count(db, 'SELECT count(*) AS n FROM vec_exchanges_rowids')).toBe(2);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('a turn whose answer grew between two syncs stays ONE row (the shorter snapshot is replaced)', async () => {
-    const lines = [
-      userLine('사람의 질문 A', '2026-11-01T00:00:00Z'),
-      assistantLine('답의 앞부분', '2026-11-01T00:00:01Z', [{ name: 'Read', input: {} }]),
-    ];
-    fs.writeFileSync(file, lines.join('\n'));
-    const db = initDatabase();
-    try {
-      const [shortId] = await indexFile(db);
-      lines.push(assistantLine('답의 뒷부분', '2026-11-01T00:00:02Z', [{ name: 'Edit', input: {} }]));
-      fs.writeFileSync(file, lines.join('\n'));
-      const [longId] = await indexFile(db);
-
-      expect(longId).not.toBe(shortId);
-      const rows = db.prepare('SELECT id, line_start, line_end, assistant_message FROM exchanges WHERE archive_path = ?').all(file) as
-        Array<{ id: string; line_start: number; line_end: number; assistant_message: string }>;
-      expect(rows.map((r) => r.id)).toEqual([longId]);
-      expect(rows[0].line_end).toBe(3);
-      expect(rows[0].assistant_message).toContain('답의 뒷부분');
-      // the shorter snapshot's vector and tool calls went with it
-      expect(db.prepare('SELECT id FROM vec_exchanges_rowids').all()).toEqual([{ id: longId }]);
-      expect(db.prepare('SELECT DISTINCT exchange_id FROM tool_calls').all()).toEqual([{ exchange_id: longId }]);
-      expect(count(db, 'SELECT count(*) AS n FROM tool_calls')).toBe(2);
-      // and the FTS index no longer answers for the removed row
-      expect(count(db, `SELECT count(*) AS n FROM exchanges_fts WHERE exchanges_fts MATCH '"사람의"'`)).toBe(1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('facts and revisions that named the replaced snapshot as their source now name the row that replaced it', async () => {
-    const lines = [
-      userLine('사람의 질문 A', '2026-11-01T00:00:00Z'),
-      assistantLine('답의 앞부분', '2026-11-01T00:00:01Z'),
-    ];
-    fs.writeFileSync(file, lines.join('\n'));
-    const db = initDatabase();
-    try {
-      const [shortId] = await indexFile(db);
-      // a fact extracted while only the shorter snapshot existed (facts carry every exchange id of their session);
-      // every extraction leaves a row for its session in extraction_log before it saves a fact
-      db.prepare(`INSERT INTO extraction_log (session_id, processed_at, extracted, saved) VALUES ('s1', '2026-11-01T00:10:00.000Z', 1, 1)`).run();
-      const addFact = (id: string, sources: string | null) => db.prepare(
-        `INSERT INTO facts (id, fact, category, scope_type, source_exchange_ids, created_at, updated_at) VALUES (?, ?, 'decision', 'global', ?, 't', 'u')`
-      ).run(id, `fact ${id}`, sources);
-      addFact('f-from-short', JSON.stringify(['other-exchange', shortId]));
-      addFact('f-unrelated', JSON.stringify(['other-exchange']));
-      addFact('f-no-sources', null);
-      db.prepare(`INSERT INTO fact_revisions (id, fact_id, previous_fact, new_fact, source_exchange_id, created_at) VALUES ('r1', 'f-from-short', 'old', 'new', ?, 't')`).run(shortId);
-      db.prepare(`INSERT INTO fact_revisions (id, fact_id, previous_fact, new_fact, source_exchange_id, created_at) VALUES ('r2', 'f-unrelated', 'old', 'new', 'other-exchange', 't')`).run();
-
-      lines.push(assistantLine('답의 뒷부분', '2026-11-01T00:00:02Z'));
-      fs.writeFileSync(file, lines.join('\n'));
-      const [longId] = await indexFile(db);
-      expect(longId).not.toBe(shortId);
-      // the sources move after the insert, outside its transaction (indexExchanges does this after each file)
-      expect(repointQueuedExchangeSources(db)).toEqual({ pairs: 1, scanned: true, facts: 1, revisions: 1 });
-
-      const sources = Object.fromEntries((db.prepare('SELECT id, source_exchange_ids AS s, updated_at AS u FROM facts ORDER BY id').all() as Array<{ id: string; s: string | null; u: string }>).map((r) => [r.id, r]));
-      expect(sources['f-from-short'].s).toBe(JSON.stringify(['other-exchange', longId]));
-      expect(sources['f-unrelated'].s).toBe(JSON.stringify(['other-exchange']));
-      expect(sources['f-no-sources'].s).toBeNull();
-      expect(sources['f-from-short'].u).toBe('u'); // not a change of the fact itself
-      expect(db.prepare('SELECT id, source_exchange_id AS s FROM fact_revisions ORDER BY id').all())
-        .toEqual([{ id: 'r1', s: longId }, { id: 'r2', s: 'other-exchange' }]);
-      // every exchange a fact names can be looked up (what trace_fact does)
-      expect(db.prepare('SELECT count(*) AS n FROM exchanges WHERE id = ?').get(longId)).toEqual({ n: 1 });
-      expect(db.prepare('SELECT count(*) AS n FROM exchanges WHERE id = ?').get(shortId)).toEqual({ n: 0 });
-    } finally {
-      db.close();
-    }
-  });
-
-  it('other turns of the same file and the same line of another file are left alone', () => {
-    const db = initDatabase();
-    try {
-      const mk = (id: string, archivePath: string, lineStart: number) => insertExchange(db, {
-        id, project: 'proj', timestamp: '2026-11-01T00:00:00Z', userMessage: `q ${id}`, assistantMessage: `a ${id}`,
-        archivePath, lineStart, lineEnd: lineStart + 1,
-      }, EMB);
-      mk('a-1', '/arch/a.jsonl', 1);
-      mk('a-3', '/arch/a.jsonl', 3);
-      mk('b-1', '/arch/b.jsonl', 1);
-      mk('a-1-longer', '/arch/a.jsonl', 1);
-      expect(db.prepare('SELECT id FROM exchanges ORDER BY id').all()).toEqual([{ id: 'a-1-longer' }, { id: 'a-3' }, { id: 'b-1' }]);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('isExchangeCurrent: true only for the same id at the current embedding version with its vector row', () => {
-    const db = initDatabase();
-    try {
-      const ex = {
-        id: 'cur-1', project: 'proj', timestamp: '2026-11-01T00:00:00Z', userMessage: 'q', assistantMessage: 'a',
-        archivePath: '/arch/c.jsonl', lineStart: 1, lineEnd: 2,
-      };
-      expect(isExchangeCurrent(db, 'cur-1')).toBe(false);
-      insertExchange(db, ex, EMB);
-      expect(isExchangeCurrent(db, 'cur-1')).toBe(true);
-      expect(isExchangeCurrent(db, 'other')).toBe(false);
-
-      db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(EMBEDDING_VERSION - 1, 'cur-1');
-      expect(isExchangeCurrent(db, 'cur-1')).toBe(false);
-      db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(EMBEDDING_VERSION, 'cur-1');
-      expect(isExchangeCurrent(db, 'cur-1')).toBe(true);
-
-      db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('cur-1');
-      expect(isExchangeCurrent(db, 'cur-1')).toBe(false);
-    } finally {
-      db.close();
-    }
-  });
+/** All the index says of its turns, without what differs between two ways to the same state (times and inner numbers). */
+const turnsOf = (db: Db): Record<string, unknown[]> => ({
+  turns: db.prepare('SELECT * FROM exchanges ORDER BY id').all().map((row) => ({ ...row as object, last_indexed: 0 })),
+  calls: db.prepare('SELECT * FROM tool_calls ORDER BY id').all(),
+  vectors: db.prepare('SELECT id, hex(embedding) AS bytes FROM vec_exchanges ORDER BY id').all(),
+  passages: db.prepare(`SELECT o.exchange_id, o.version, o.lines, p.seq, p.role, p.char_start, p.char_end, p.line, hex(t.hash) AS text
+    FROM passage_owners o LEFT JOIN passages p ON p.owner = o.n LEFT JOIN passage_texts t ON t.id = p.text_id ORDER BY 1, 4`).all(),
 });
+/** FTS5 compares the text index with the text of the turns. */
+const checkTextIndex = (db: Db): void => { db.exec(`INSERT INTO exchanges_fts(exchanges_fts, rank) VALUES('integrity-check', 1)`); };
 
-describe('stored tool input is capped', () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-toolinput-'));
-    process.env.TEST_DB_PATH = path.join(dir, 'db.sqlite');
-  });
-  afterEach(() => {
-    delete process.env.TEST_DB_PATH;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const store = (toolInput: unknown): string | null => {
-    const db = initDatabase();
-    try {
-      insertExchange(db, {
-        id: 'ex-1', project: 'proj', timestamp: 't', userMessage: 'q', assistantMessage: 'a',
-        archivePath: '/arch/t.jsonl', lineStart: 1, lineEnd: 2,
-        toolCalls: [{ id: 'ex-1:0', exchangeId: 'ex-1', toolName: 'Write', toolInput, isError: false, timestamp: 't' }],
-      }, EMB);
-      return (db.prepare('SELECT tool_input FROM tool_calls').get() as { tool_input: string | null }).tool_input;
-    } finally {
-      db.close();
-    }
+/** A turn as it grows: the index sees it with the first `k` parts of its answer, or in other words when the file was rewritten. */
+interface Turn { question: string; parts: Array<{ text: string; tools: string[] }> }
+interface Seen { turn?: number; k: number; other?: string }
+const LONG = 'long'.repeat(EMBEDDED_CHARS / 4); // what comes after it is not embedded
+const TURN: Turn = { question: 'q', parts: ['one', LONG, 'three'].map((text) => ({ text, tools: ['Bash'] })) };
+const anyWords = fc.oneof(anyText.filter((text) => /\S/.test(text)), fc.constantFrom('half \uD83D', '\uDE00 of a character'));
+const anyTurn: fc.Arbitrary<Turn> = fc.record({
+  question: anyWords,
+  parts: fc.array(fc.record({ text: fc.oneof(anyWords, fc.constant(LONG)), tools: fc.subarray(['Read', 'Bash']) }), { minLength: 3, maxLength: 3 }),
+});
+function stateOf({ question, parts }: Turn, { turn = 0, k, other }: Seen): ConversationExchange {
+  const [lineStart, said] = [10 * turn + 1, parts.slice(0, k)];
+  const id = `a:${lineStart}-${lineStart + k}`;
+  const worded = (what: string, text: string): string => (other === what ? `in other words ${text}` : text);
+  return {
+    id, project: '-proj', timestamp: day(turn), sessionId: 'session-a', archivePath: '/archive/-proj/a.jsonl', lineStart, lineEnd: lineStart + k,
+    userMessage: worded('question', question), assistantMessage: worded('answer', said.map((part) => part.text).join('\n\n')),
+    assistantLines: [{ start: 0, line: lineStart + 1 }],
+    toolCalls: said.flatMap((part) => part.tools)
+      .map((toolName, n) => ({ id: `${id}:${n}`, exchangeId: id, toolName, isError: false, timestamp: day(0) })),
   };
+}
+const put = (db: Db, exchange: ConversationExchange, vector: number[] | null = null): boolean =>
+  insertExchange(db, exchange, vector, undefined, passagesOfTurn({ ...exchange, userLine: exchange.lineStart }));
 
-  // tool_calls was 35.9% of one live DB (1.5GB); the only reader of tool_input shows its first 300 characters.
-  it('a 5KB input is stored at the cap, says how much was cut, and its first 300 characters are unchanged', () => {
-    const input = { file_path: '/a/b.ts', content: 'x'.repeat(5000) };
-    const full = JSON.stringify(input);
-    const stored = store(input)!;
-    expect(stored.length).toBeLessThan(TOOL_INPUT_MAX_CHARS + 60);
-    expect(stored.startsWith(full.slice(0, TOOL_INPUT_MAX_CHARS))).toBe(true);
-    expect(stored.slice(0, 300)).toBe(full.slice(0, 300));
-    expect(stored).toMatch(new RegExp(`…\\[truncated: ${full.length - TOOL_INPUT_MAX_CHARS} more chars\\]$`));
-  });
-
-  it('an input within the cap is stored whole; no input is stored as NULL', () => {
-    const input = { command: 'ls -la', description: '파일 목록' };
-    expect(store(input)).toBe(JSON.stringify(input));
-    expect(store(undefined)).toBeNull();
-  });
-
-  it('the cut never splits a character: the stored text is valid UTF-16 and round-trips through UTF-8', () => {
-    // an astral character (two UTF-16 units) straddling the cap
-    const head = JSON.stringify({ content: '' }).length - 2; // length of `{"content":"`
-    const input = { content: 'a'.repeat(TOOL_INPUT_MAX_CHARS - head - 1) + '😀'.repeat(50) };
-    expect(JSON.stringify(input).charCodeAt(TOOL_INPUT_MAX_CHARS - 1)).toBe(0xd83d); // the cap falls between the two halves
-    const stored = store(input)!;
-    expect(Buffer.from(stored, 'utf8').toString('utf8')).toBe(stored);
-    expect(stored).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
-    expect(stored).toMatch(/…\[truncated: \d+ more chars\]$/);
-  });
+afterEach(() => {
+  delete during.embedding;
+  vi.restoreAllMocks();
 });
 
-describe('schema checks that run on every open', () => {
-  let dir: string;
+const anySeen = fc.record({ turn: fc.nat(2), k: fc.nat(3), other: fc.constantFrom('', '', 'question', 'answer'), late: fc.boolean() });
+forAll('however a conversation is indexed while it grows, the index is that of its last state', [
+  fc.array(anyTurn, { minLength: 1, maxLength: 3 }), fc.array(anySeen, { minLength: 1, maxLength: 7 }),
+], async (turns, steps) => {
+  const [{ db, log }, fresh, began] = [watched(emptyDb()), emptyDb(), Date.now()];
+  const known = new Map<number, Seen & { waits: boolean }>();
+  const state = (turn: number, seen: Seen): ConversationExchange => stateOf(turns[turn], { ...seen, turn });
+  const textOf = ({ userMessage, assistantMessage, toolCalls }: ConversationExchange): string =>
+    exchangeText(userMessage, assistantMessage, toolCalls!.map((call) => call.toolName));
+  for (const { late, ...seen } of steps) {
+    const turn = seen.turn % turns.length;
+    const [before, now, asked] = [known.get(turn), state(turn, seen), embedded.length];
+    if (seen.k === 0) {
+      expect(deleteExchanges(db, [before ? state(turn, before).id : 'nobody', now.id])).toBe(2);
+      known.delete(turn);
+      continue;
+    }
+    const isShorter = before?.other === seen.other && seen.k < before.k; // a transcript only grows: it was read earlier
+    const isSame = before?.other === seen.other && seen.k === before.k && !before.waits;
+    const outcome = isShorter ? 'superseded' : isSame ? 'unchanged' : 'indexed';
+    expect(await indexExchanges(db, [now], { vectorsLater: late, codingAgent: known.size === 0 ? 'codex' : undefined }))
+      .toEqual({ filtered: 0, indexed: 0, unchanged: 0, superseded: 0, [outcome]: 1 });
+    if (isShorter) continue;
+    const hasVector = before && !before.waits && textOf(state(turn, before)) === textOf(now);
+    expect(embedded.length - asked).toBe(hasVector || late ? 0 : 1);
+    known.set(turn, { ...seen, waits: late && !hasVector });
+    expect(isExchangeCurrent(db, now.id, now)).toBe(!known.get(turn)!.waits);
+  }
+  expect(await fillVectors(db)).toBe([...known.values()].filter(({ waits }) => waits).length);
+  const last = [...known].map(([turn, seen]) => state(turn, seen));
+  await indexExchanges(fresh, last, { codingAgent: 'codex' });
+  expect(turnsOf(db)).toEqual(turnsOf(fresh));
+  expect(one(db, 'SELECT count(*) FROM exchanges WHERE last_indexed BETWEEN ? AND ?', began, Date.now())).toBe(last.length);
+  checkTextIndex(db);
+  const written = db.prepare('SELECT * FROM exchanges').all();
+  expect((await indexExchanges(db, last)).unchanged).toBe(last.length);
+  expect(db.prepare('SELECT * FROM exchanges').all()).toEqual(written);
+  expect(log.filter((sql) => /^BEGIN(?! IMMEDIATE)|(FROM|UPDATE) facts\b/.test(sql))).toEqual([]); // the lock before the first look, and not for long
+}, { runs: 100 });
 
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-schema-'));
-    process.env.TEST_DB_PATH = path.join(dir, 'db.sqlite');
+it('a turn is written whole or not at all, and so is a text index in a new format', async () => {
+  const start = emptyDb();
+  start.exec(`DROP TABLE exchanges_fts; CREATE VIRTUAL TABLE exchanges_fts
+    USING fts5(user_message, assistant_message, content='exchanges', content_rowid='rowid', tokenize='porter unicode61')`);
+  put(start, stateOf(TURN, { k: 1 }), vectorOf('one'));
+  const state = (db: Db): unknown => [turnsOf(db), one(db, `SELECT sql LIKE '%detail=column%' FROM sqlite_master WHERE name = 'exchanges_fts'`)];
+  for (const write of [(db: Db) => put(db, stateOf(TURN, { k: 2 }), vectorOf('two')), rebuildTextIndex]) {
+    const whole = copyOf(start);
+    write(whole);
+    const states = [start, whole].map(state);
+    await explore({
+      processes: [{ pid: 1, run: () => write(sharedDb()) }], db: start.serialize(),
+      check: ({ db }) => db((d) => { expect(states).toContainEqual(state(d)); checkTextIndex(d); }),
+    });
+  }
+});
+
+const anyLong = fc.tuple(fc.integer({ min: -20, max: 5 }), fc.constantFrom('😀', '한', 'x'))
+  .map(([more, last]) => ({ text: 'a'.repeat(TOOL_INPUT_MAX_CHARS + more) + last.repeat(9) }));
+forAll('of the input of a tool the beginning is kept, valid, and how much is left out', [
+  fc.oneof(fc.jsonValue(), anyLong).filter(Boolean),
+], (toolInput) => {
+  const [db, turn] = [emptyDb(), stateOf(TURN, { k: 1 })];
+  put(db, { ...turn, toolCalls: [{ id: 't', exchangeId: turn.id, toolName: 'Bash', toolInput, isError: false, timestamp: day(0) }] });
+  const [stored, whole] = [one(db, 'SELECT tool_input FROM tool_calls') as string, JSON.stringify(toolInput)];
+  const [, kept, left = 0] = /^([^]*?)(?:…\[truncated: (\d+) more chars\])?$/.exec(stored)!;
+  expect(whole.startsWith(kept) && kept.isWellFormed() && kept.length + Number(left) === whole.length).toBe(true);
+  expect(kept.length).toBeGreaterThanOrEqual(Math.min(whole.length, TOOL_INPUT_MAX_CHARS - 1));
+  expect(kept.length).toBeLessThanOrEqual(TOOL_INPUT_MAX_CHARS);
+}, { runs: 200 });
+
+const EXTRACTED = 'INSERT OR REPLACE INTO extraction_log (session_id, processed_at, extracted) VALUES (?, ?, ?)';
+const aDayLater = (db: Db): number => {
+  db.prepare('UPDATE exchange_repoints SET queued_at = 0').run();
+  return repointQueuedExchangeSources(db);
+};
+it('whatever becomes of a turn while facts are taken from it, in the end facts name the row that is there, once', async () => {
+  const [first, second] = [1, 2].map((k) => stateOf(TURN, { k }).id);
+  const sources = [[first], ['other', first, 'last', second], [second, 'other']];
+  const extract = (): void => { // in the order of fact-extractor.ts
+    const db = sharedDb();
+    const read = db.prepare('SELECT id FROM exchanges').pluck().all();
+    db.prepare(EXTRACTED).run('session-a', day(0), -3);
+    db.transaction(() => {
+      db.prepare(`INSERT INTO facts (id, fact, source_exchange_ids, created_at, updated_at) VALUES ('f', 'a fact', ?, ?, ?)`)
+        .run(JSON.stringify(read), day(3), day(3));
+      db.prepare(EXTRACTED).run('session-a', day(0), 1);
+    })();
+  };
+  const states = [{ k: 2 }, { k: 3 }, { k: 1, other: 'question' }]; // the first is there already, so these are the shorter ways as well
+  const ways = states.flatMap((a) => states.map((b) => [a, b]));
+  for (const before of [null, -3, 5]) for (const way of ways) { // facts were never taken from the session, are right now, or have been
+    const start = emptyDb();
+    if (before !== null) start.prepare(EXTRACTED).run('session-a', day(0), before);
+    for (const k of [1, 2]) put(start, stateOf(TURN, { k }));
+    const facts = sources.map((list, i) => addFact(start, { fact: `fact ${i}`, sources: list, at: day(i) }));
+    start.prepare(`INSERT INTO fact_revisions VALUES ('r', ?, 'old', 'new', NULL, ?, ?)`).run(facts[0], first, day(0));
+    const index = (): void => way.forEach((seen) => {
+      put(sharedDb(), stateOf(TURN, seen));
+      repointQueuedExchangeSources(sharedDb());
+    });
+    await explore({
+      processes: [{ pid: 1, run: extract }, { pid: 2, run: index }], db: start.serialize(),
+      atEnd: ({ db }) => db((d) => {
+        const there = one(d, 'SELECT id FROM exchanges') as string;
+        const right = [...sources, [first]].map((list) => JSON.stringify([...new Set(list.map((id) => (id.startsWith('a:') ? there : id)))]));
+        const named = (): unknown[] => d.prepare('SELECT source_exchange_ids FROM facts ORDER BY updated_at').pluck().all();
+        repointQueuedExchangeSources(d);
+        if (before === -3) expect(named()).toEqual(right); // the next run is enough when it was known that facts are being taken
+        aDayLater(d);
+        expect([...named(), one(d, 'SELECT source_exchange_id FROM fact_revisions')]).toEqual([...right, there]);
+        expect([aDayLater(d), one(d, 'SELECT count(*) FROM exchange_repoints')]).toEqual([0, 0]);
+      }),
+    });
+  }
+});
+
+forAll('what takes long is done in short transactions with room between them', [
+  fc.nat(12), fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 900 }),
+], (count, maxItems, costOfOne) => {
+  const [db, items, batches, waits] = [emptyDb(), Array.from({ length: count }, (_, i) => i), [[]] as number[][], [] as number[]];
+  let clock = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  vi.spyOn(Atomics, 'wait').mockImplementation(((...[, , , ms]: number[]) => { waits.push(ms); return 'timed-out'; }) as never);
+  const write = (item: number): void => {
+    clock += costOfOne;
+    if (db.inTransaction) batches.at(-1)!.push(item);
+  };
+  expect(inBatches(db, items, write, { maxItems, onBatch: () => { if (!db.inTransaction) batches.push([]); } })).toBe(count);
+  expect(batches.flat()).toEqual(items);
+  const most = Math.min(maxItems, Math.ceil(DELETE_BATCH_MAX_MS / costOfOne));
+  expect(batches.slice(0, -1).filter(({ length }) => length < 1 || length > most)).toEqual([]);
+  expect(waits).toEqual(batches.slice(2).map(() => DELETE_BATCH_PAUSE_MS));
+}, { runs: 100 });
+proves('a process that waits for the lock finds it free between two of them, long before it gives up', ({ Int, And, Or, Implies }) => {
+  // SQLite looks again at most 100 ms after the last time (sqliteDefaultBusyCallback), and gives up after 5 s.
+  const [batch, look] = [Int.const('batch'), Int.const('look')];
+  const looks = Array.from({ length: Math.ceil((DELETE_BATCH_MAX_MS + DELETE_BATCH_PAUSE_MS) / 100) + 1 }, (_, n) => look.add(100 * n));
+  const isFree = (at: typeof look) => And(at.ge(batch), at.lt(batch.add(DELETE_BATCH_PAUSE_MS)), at.lt(5000));
+  return Implies(And(batch.ge(0), batch.le(DELETE_BATCH_MAX_MS), look.ge(0), look.le(100)), Or(...looks.map(isFree)));
+});
+
+const anyStatement = fc.constantFrom(
+  `INSERT OR REPLACE INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end)
+    VALUES (@id, '-p', 't', @text, @text, '/f', 1, 2)`,
+  'UPDATE exchanges SET assistant_message = @text WHERE id = @id', 'DELETE FROM exchanges WHERE id = @id AND length(@text) > 0',
+  'UPDATE exchanges SET embedding = NULL, embedding_version = 7, session_id = @text WHERE id = @id',
+);
+forAll('whatever other programs do to the turns, the text index and the passages follow, whether the index had been built or not', [
+  fc.boolean(), fc.array(fc.tuple(anyStatement, fc.constantFrom('x', 'y', 'z'), anyWords), { maxLength: 8 }),
+], (built, steps) => {
+  const db = emptyDb();
+  for (const id of ['x', 'y']) addTurn(db, { id, userMessage: `question ${id}` });
+  if (!built) db.exec(`INSERT INTO exchanges_fts(exchanges_fts) VALUES('delete-all')`); // as it is when the turns are older than it
+  db.pragma('recursive_triggers = ON');
+  const inside = (): unknown => db.prepare('SELECT * FROM exchanges_fts_data').all();
+  for (const [sql, id, text] of steps) {
+    const before = inside();
+    const { changes } = db.prepare(sql).run({ id, text });
+    if (/session_id/.test(sql)) expect(inside()).toEqual(before);
+    if (changes > 0 && /^(INSERT|DELETE)/.test(sql)) expect(one(db, 'SELECT 1 FROM passage_owners WHERE exchange_id = ?', id)).toBeUndefined();
+    expect(one(db, 'SELECT count(*) FROM passages WHERE owner NOT IN (SELECT n FROM passage_owners)')).toBe(0);
+  }
+  if (built) checkTextIndex(db);
+  expect(rebuildTextIndex(db)).toBe(one(db, 'SELECT count(*) FROM exchanges'));
+  checkTextIndex(db);
+}, { runs: 120 });
+
+const V = EMBEDDING_VERSION;
+const isStale = (version: number): boolean => version < V || (version > V && version > 999); // one of a later release stays
+const anyRow = fc.record({
+  text: fc.constantFrom('one', 'two', '하나 둘', `${WORKER_PROMPT_PREFIXES[0]} x`), kr: fc.constantFrom(null, '', '사실 하나'),
+  version: fc.constantFrom(0, V - 1, V, V + 1, 999, 1000, 700_000), vector: fc.boolean(), krVector: fc.boolean(), exact: fc.boolean(), active: fc.boolean(),
+});
+/** What another process does while the model works on the `at`-th text: to the row it is of, or to another one. */
+const anyChange = fc.option(fc.record({
+  at: fc.nat(4), row: fc.option(fc.nat(5), { nil: undefined }), how: fc.constantFrom(...(['text', 'gone', 'later'] as const)),
+}), { nil: undefined, freq: 4 });
+interface Row { embedding_version: number; embedding: Buffer | null; is_active: number; [text: string]: unknown }
+
+forAll('a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else', [
+  fc.constantFrom('exchanges', 'facts'), fc.array(anyRow, { maxLength: 6 }), anyChange,
+], async (kind, rows, change) => {
+  const [{ db, log }, isTurns] = [watched(emptyDb()), kind === 'exchanges'];
+  const [tables, fill] = isTurns ? [['vec_exchanges'], fillVectors] : [['vec_facts', 'vec_facts_kr'], fillFactVectors];
+  const update = (id: string, what: string): void => { db.prepare(`UPDATE ${kind} SET ${what} WHERE id = ?`).run(id); };
+  const write = (n: number, userMessage: string): string => addTurn(db, {
+    id: `t${n}`, userMessage, archivePath: '/f', lineStart: n, timestamp: day(n), vector: vectorOf('something else'),
+    toolCalls: ['Write', 'Bash'].map((toolName, i) => ({ id: `t${n}:${1 - i}`, exchangeId: `t${n}`, toolName, isError: false, timestamp: day(0) })),
+  });
+  const ids = rows.map(({ text, kr, version, vector, krVector, exact, active }, n) => {
+    const id = isTurns ? write(n, text) : addFact(db, { fact: `${text} ${n}`, kr, near: 'something else', krVector });
+    update(id, `embedding_version = ${version}, ${isTurns ? 'last_indexed = 5' : `is_active = ${active}${exact ? '' : ', embedding = NULL'}`}`);
+    if (!vector) dropVector(db, tables[0], id);
+    return id;
   });
 
-  afterEach(() => {
-    delete process.env.TEST_DB_PATH;
-    fs.rmSync(dir, { recursive: true, force: true });
+  const vectorsOf = (id: string): unknown[] => tables.map((table) => one(db, `SELECT embedding FROM ${table} WHERE id = ?`, id));
+  const rowOf = (id: string): Row | undefined => db.prepare(`SELECT * FROM ${kind} WHERE id = ?`).get(id) as Row | undefined;
+  const textsOf = (row: Row): string[] =>
+    (isTurns ? [exchangeText(`${row.user_message}`, `${row.assistant_message}`, ['Write', 'Bash'])] : [row.fact, row.fact_kr]) as string[];
+  const needed: string[] = [];
+  /** What a row has to have in the end, going by what it has now. */
+  const goal = (id: string): unknown[] => {
+    const [now, row] = [vectorsOf(id), rowOf(id)];
+    if (!row || (isTurns ? String(row.user_message).startsWith(WORKER_PROMPT_PREFIXES[0]) : !row.is_active)) return now;
+    const isWhole = now[0] && (isTurns || (row.embedding && (!row.fact_kr || now[1])));
+    if (isWhole && !isStale(row.embedding_version)) return now;
+    needed.unshift(textsOf(row)[0]);
+    return textsOf(row).map((text, i) => (text ? embeddingToVecBlob(vectorOf(text), getVecQuant(db, tables[i])) : undefined));
+  };
+  const ways = {
+    text: (id: string) => {
+      if (isTurns) write(ids.indexOf(id), 'changed');
+      update(id, `embedding_version = 1, ${isTurns ? 'last_indexed = 5' : `fact_kr = '바뀐 문장'`}`);
+    },
+    gone: (id: string) => { if (isTurns) deleteExchanges(db, [id]); else update(id, 'is_active = 0'); },
+    later: (id: string) => update(id, `embedding_version = ${V + 1}`),
+  };
+  const goals = new Map(ids.map((id) => [id, goal(id)]));
+  let asked = 0;
+  embedded.length = 0;
+  during.embedding = (text) => {
+    if (!change || asked++ !== change.at) return;
+    const id = change.row === undefined ? ids.find((it) => textsOf(rowOf(it)!).includes(text)) : ids[change.row];
+    if (!id) return;
+    ways[change.how](id);
+    goals.set(id, goal(id));
+  };
+  await fill(db);
+  if (!change && isTurns) expect(embedded).toEqual(needed); // newest first, and as it was first embedded
+  delete during.embedding;
+  await fill(db);
+  expect(await fill(db)).toBe(0);
+  expect(new Map(ids.map((id) => [id, vectorsOf(id)]))).toEqual(goals);
+  if (isTurns) expect(one(db, 'SELECT count(*) FROM exchanges WHERE last_indexed <> 5')).toBe(0);
+  expect(log.filter((sql) => /^BEGIN(?! IMMEDIATE)/.test(sql))).toEqual([]);
+}, { runs: 200 });
+
+forAll('a prompt of a worker is known by its beginning, whatever characters are in it', [
+  fc.string({ unit: 'grapheme', minLength: 1, maxLength: 5 }), fc.string({ unit: 'grapheme', maxLength: 5 }), fc.boolean(),
+], (prefix, rest, isPrompt) => {
+  const db = emptyDb();
+  const text = isPrompt ? prefix + rest : rest;
+  addTurn(db, { userMessage: text });
+  const { clause, params } = buildReembedPending(V + 1, [prefix]);
+  expect(one(db, `SELECT count(*) FROM exchanges e WHERE ${clause}`, ...params)).toBe(text.startsWith(prefix) ? 0 : 1);
+}, { runs: 200, examples: [['😀', 'x', true], ['😀', 'x', false]] });
+
+const anyNames = fc.uniqueArray(fc.string({ maxLength: 40 }), { minLength: 200, maxLength: 200 });
+forAll('every model has a number of its own, and no other one has that of a release', [anyNames], (names) => {
+  const numbers = names.map(modelVersion);
+  expect(new Set(numbers).size).toBe(names.length);
+  expect(numbers.every((n) => Number.isSafeInteger(n) && n >= 1000)).toBe(true);
+  expect(names.map(modelVersion)).toEqual(numbers);
+}, { runs: 20, examples: [[['BAAI/mxbai-embed-large', 'sentence-transformers/arctic-embed-small-multilingual', 'constructor', '__proto__']]] });
+
+const today = emptyDb();
+const schemaOf = (db: Db): unknown => ({
+  made: (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type <> 'table' OR sql LIKE '%VIRTUAL%' OR name LIKE 'passage%' ORDER BY name`)
+    .raw().all() as string[][]).filter(([name]) => name !== 'idx_exchanges_path_line').map(([name, sql]) => [name, sql?.replace(/\s+/g, '')]),
+  columns: db.prepare(`SELECT m.name, c.name, c.type, c."notnull", c.dflt_value, c.pk FROM sqlite_master m, pragma_table_info(m.name) c
+    WHERE m.sql LIKE 'CREATE TABLE%' ORDER BY 1, 2`).raw().all(),
+  version: db.pragma('user_version'),
+});
+const statements = (sql: string): string[] => today.prepare(sql).pluck().all() as string[];
+const DROP_INDEXES = statements(`SELECT 'DROP ' || upper(type) || ' ' || name FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL`);
+const DROP_COLUMNS = statements(`SELECT 'ALTER TABLE ' || m.name || ' DROP COLUMN ' || c.name FROM sqlite_master m, pragma_table_info(m.name) c
+  WHERE m.name IN ('exchanges', 'tool_calls', 'facts', 'extraction_log') AND c.pk = 0 AND (c."notnull" = 0 OR c.dflt_value NOT NULL)`);
+const DROP_TABLES = ['exchanges_fts', 'vec_facts', 'fts_meta', 'exchange_repoints', 'vec_int8_scale',
+  'passages', 'passages_fts', 'passage_owners', 'passage_texts'].map((table) => `DROP TABLE ${table}`);
+/** A database of an older version: without some of the tables, columns, indexes and triggers, or with other ones. */
+const anyOlder = fc.record({
+  indexes: fc.subarray(DROP_INDEXES), columns: fc.subarray(DROP_COLUMNS), tables: fc.subarray(DROP_TABLES),
+  hasOldTrigger: fc.boolean(), turns: fc.nat(2), isRestored: fc.boolean(),
+  relations: fc.array(fc.tuple(fc.constantFrom('SUPPORTS', 'CONTRADICTS', 'INFLUENCES'), fc.boolean()), { maxLength: 6 }),
+}).map(({ indexes, columns, tables, hasOldTrigger, turns, isRestored, relations }) => {
+  const db = emptyDb();
+  for (let i = 0; i < turns; i++) addTurn(db, { userMessage: `question ${i}` });
+  if (isRestored) db.exec('UPDATE exchanges SET rowid = rowid + 1000; UPDATE exchanges SET rowid = rowid - 999'); // a dump numbers them anew
+  const [a, b] = [addFact(db, { fact: 'a' }), addFact(db, { fact: 'b' })];
+  const always = ['DROP INDEX idx_ontology_relations_triple', 'DROP TRIGGER exchanges_fts_au'];
+  for (const statement of new Set([...(columns.length > 0 ? DROP_INDEXES : indexes), ...always, ...columns, ...tables])) db.exec(statement);
+  if (hasOldTrigger) db.exec('CREATE TRIGGER exchanges_fts_au AFTER UPDATE ON exchanges BEGIN SELECT 1; END');
+  const relate = db.prepare('INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id) VALUES (?, ?, ?, ?)');
+  for (const [i, [type, isBack]] of relations.entries()) relate.run(`r${i}`, isBack ? b : a, type, isBack ? a : b);
+  db.pragma('user_version = 0');
+  return db;
+});
+const isWhole = (db: Db): void => {
+  expect(schemaOf(db)).toEqual(schemaOf(today));
+  const missing = one(db, 'SELECT count(*) FROM exchanges WHERE rowid NOT IN (SELECT id FROM exchanges_fts_docsize)');
+  expect(one(db, `SELECT value FROM fts_meta WHERE key = 'exchanges_fts_built'`)).toBe(missing ? '0' : '1');
+  if (!missing) checkTextIndex(db);
+  else expect(one(db, 'SELECT count(*) FROM exchanges_fts_docsize')).toBe(0); // it can be about other rows
+};
+
+forAll('an older database gets all of the schema, keeps its rows, and is only read from then on', [anyOlder], (older) => {
+  const { db, log } = watched(older);
+  const relations = db.prepare('SELECT source_fact_id || relation_type || target_fact_id, id FROM ontology_relations ORDER BY rowid DESC').raw().all();
+  const turns = db.prepare('SELECT id, user_message FROM exchanges').raw().all() as string[][];
+  const hasTurnIndex = (): boolean => one(db, `SELECT 1 FROM sqlite_master WHERE name = 'idx_exchanges_path_line'`) === 1;
+  const isExpected = hasTurnIndex() || turns.length === 0; // it is made while there are no turns: later it takes minutes
+  ensureSchema(db);
+  expect(hasTurnIndex()).toBe(isExpected);
+  expect(log.filter((sql) => /^BEGIN/.test(sql))).toEqual(['BEGIN IMMEDIATE']);
+  isWhole(db);
+  expect(db.prepare('SELECT id, user_message FROM exchanges').raw().all()).toEqual(turns);
+  const first = new Map(relations as Array<[string, string]>); // of each kind between two facts
+  expect(db.prepare('SELECT id FROM ontology_relations ORDER BY id').pluck().all()).toEqual([...first.values()].sort());
+  ensureSchema(copyOf(db, { readonly: true })); // throws when it writes
+  deleteExchanges(db, turns.map(([id]) => id), 1, { pauseMs: 0 }); // throws when the text index is about other rows
+}, { runs: 80 });
+
+forAll('any number of processes can open it at once', [anyOlder], async (db) => {
+  const opener = (pid: number) => ({ pid, run: () => ensureSchema(sharedDb()) });
+  await explore({ processes: [opener(1), opener(2)], db: db.serialize(), crashes: 1, atEnd: (view) => { if (view.done.size > 0) view.db(isWhole); } });
+}, { runs: 5 });
+
+it('a database that is up to date opens at once while another process writes, and what older versions put back waits', () => {
+  const { dbFile } = machine();
+  expect(openReadOnlyDatabase()).toBeNull();
+  const maker = new Database(dbFile);
+  maker.exec('BEGIN IMMEDIATE'); // another process is just making it: SQLite refuses the change to WAL at once then
+  vi.spyOn(Atomics, 'wait').mockImplementation((() => { if (maker.inTransaction) maker.exec('COMMIT'); return 'timed-out'; }) as never);
+  const db = initDatabase();
+  addTurn(db, { project: '-Users-me-app', cwd: '/Users/me/app' });
+  addFact(db, { fact: 'f' });
+  // When this version dropped the index the last time, as far as it is written down, in ms from now.
+  for (const isLocked of [true, false]) for (const dropped of [null, NaN, 3_600_000, -1000, -FACTS_ACTIVE_INDEX_REDROP_MS - 1000]) {
+    db.exec(`DROP INDEX IF EXISTS idx_facts_active; CREATE INDEX idx_facts_active ON facts(is_active); DELETE FROM fts_meta WHERE key LIKE 'idx%';
+      UPDATE facts SET scope_project = '-Users-me-app'`);
+    if (dropped !== null) db.prepare('INSERT INTO fts_meta VALUES (?, ?)').run('idx_facts_active_dropped_at', String(Date.now() + dropped));
+    if (isLocked) db.exec('BEGIN IMMEDIATE');
+    const started = Date.now();
+    const [other, reader] = [initDatabase(), openReadOnlyDatabase()!];
+    expect(one(reader, 'SELECT fact FROM facts')).toBe('f');
+    expect(Date.now() - started).toBeLessThan(2000); // a wait takes 5 s
+    if (isLocked) db.exec('ROLLBACK');
+    expect(() => reader.exec('DELETE FROM facts')).toThrow(/readonly/);
+    const settings = ['busy_timeout', 'journal_size_limit', 'recursive_triggers'].map((what) => other.pragma(what, { simple: true }));
+    expect(settings).toEqual([5000, 64 * 1024 * 1024, 1]);
+    const isIndexed = one(other, `SELECT count(*) FROM sqlite_master WHERE name = 'idx_facts_active'`);
+    expect([dropped, isIndexed]).toEqual([dropped, isLocked || dropped === -1000 ? 1 : 0]);
+    expect(one(other, 'SELECT scope_project FROM facts')).toBe(isLocked ? '-Users-me-app' : '/Users/me/app');
+    for (const handle of [other, reader]) handle.close();
+  }
+  db.close();
+});
+
+it('a database can be made by several processes at once, and nothing that runs the model is loaded for it', async () => {
+  machine();
+  const make = `const { initDatabase } = await import(${JSON.stringify(path.join(REPO, 'dist/db.js'))}); while (Date.now() < ${Date.now() + 1500});
+    initDatabase().close(); console.log('made', process.report.getReport().sharedObjects.filter((file) => /onnx/.test(file)).length);`;
+  const run = (): Promise<string> => new Promise((done) => {
+    execFile(process.execPath, ['--input-type=module', '-e', make], (_, out, err) => done(out + err));
   });
-
-  const indexNames = (db: Database.Database) =>
-    (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map((r) => r.name);
-  const plan = (db: Database.Database, sql: string) =>
-    (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ');
-
-  // The four product query shapes that carried `is_active = 1` next to a selective column.
-  const FACT_QUERIES = [
-    `SELECT * FROM facts WHERE ontology_category_id = 'x' AND is_active = 1`,
-    `SELECT * FROM facts WHERE is_active = 1 AND scope_type = 'project' AND scope_project = 'x' ORDER BY consolidated_count DESC LIMIT 20`,
-    `SELECT * FROM facts WHERE is_active = 1 AND scope_type = 'global' ORDER BY consolidated_count DESC LIMIT 20`,
-    `SELECT * FROM facts WHERE category = 'decision' AND is_active = 1`,
-  ];
-
-  // The statements the product runs now where a selective column stands next to is_active: each carries the
-  // `+is_active` hint, so it stays off idx_facts_active for the hours an older process's copy of that index is
-  // left alone (below). test/facts-active-index-back.test.ts checks the statements the functions really prepare.
-  const FACT_QUERIES_WITH_HINT = [
-    `SELECT COUNT(*) AS n FROM facts WHERE ontology_category_id = 'x' AND +is_active = 1`,
-    `SELECT * FROM facts WHERE ontology_category_id = 'x' AND +is_active = 1 ORDER BY consolidated_count DESC`,
-    `SELECT COUNT(*) AS n FROM facts WHERE +is_active = 1 AND scope_type = 'project' AND scope_project = 'x' AND embedding_version = 3`,
-    `SELECT COUNT(*) AS n FROM facts WHERE +is_active = 1 AND scope_type = 'global' AND embedding_version = 3`,
-    `SELECT * FROM facts WHERE +is_active = 1 AND scope_type = 'project' AND scope_project IN ('x', 'y') ORDER BY updated_at DESC LIMIT 20`,
-    `SELECT * FROM facts WHERE +is_active = 1 AND scope_type = 'global' ORDER BY updated_at DESC LIMIT 20`,
-  ];
-
-  it('a fresh DB has no idx_facts_active and no fact query plans through it', () => {
-    const db = initDatabase();
-    try {
-      expect(indexNames(db)).not.toContain('idx_facts_active');
-      expect(indexNames(db)).toContain('idx_facts_active_created_id');
-      for (const q of FACT_QUERIES) expect(plan(db, q), q).not.toMatch(/idx_facts_active\b(?!_)/);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('an existing DB that has idx_facts_active loses it on open, and opening again changes nothing', () => {
-    const first = initDatabase();
-    first.exec('CREATE INDEX idx_facts_active ON facts(is_active)');
-    expect(plan(first, FACT_QUERIES[0])).toMatch(/idx_facts_active \(/);
-    first.close();
-
-    const db = initDatabase();
-    try {
-      expect(indexNames(db)).not.toContain('idx_facts_active');
-      for (const q of FACT_QUERIES) expect(plan(db, q), q).not.toMatch(/idx_facts_active\b(?!_)/);
-    } finally {
-      db.close();
-    }
-    const again = initDatabase();
-    try {
-      expect(indexNames(again)).not.toContain('idx_facts_active');
-    } finally {
-      again.close();
-    }
-  });
-
-  // A 1.7.x process sharing the DB re-creates the index on its own open — reading the whole fact table under
-  // the write lock (measured 1.6-3.4s at 46,507 facts). Dropping it again on every open of this code made the
-  // two versions rebuild it over and over for as long as both ran.
-  it('an index an older process re-created right after the drop is left alone; it is dropped again once the last drop is old', () => {
-    const first = initDatabase();
-    first.exec('CREATE INDEX idx_facts_active ON facts(is_active)');
-    first.close();
-    initDatabase().close(); // this code drops it
-    const reopened = initDatabase();
-    expect(indexNames(reopened)).not.toContain('idx_facts_active');
-    // an older process opens the DB: CREATE INDEX IF NOT EXISTS
-    reopened.exec('CREATE INDEX IF NOT EXISTS idx_facts_active ON facts(is_active)');
-    reopened.close();
-
-    const soon = initDatabase();
-    try {
-      expect(indexNames(soon)).toContain('idx_facts_active'); // not dropped again: that would only make the older process rebuild it
-      // while it is back: a shape without the hint is planned through it, the product's statements are not
-      expect(plan(soon, FACT_QUERIES[0])).toMatch(/idx_facts_active \(/);
-      for (const q of FACT_QUERIES_WITH_HINT) expect(plan(soon, q), q).not.toMatch(/idx_facts_active\b(?!_)/);
-      // long after the last drop (the older processes have had their time): dropped again
-      soon.prepare(`UPDATE fts_meta SET value = ? WHERE key = 'idx_facts_active_dropped_at'`).run(String(Date.now() - FACTS_ACTIVE_INDEX_REDROP_MS - 1000));
-    } finally {
-      soon.close();
-    }
-    const later = initDatabase();
-    try {
-      expect(indexNames(later)).not.toContain('idx_facts_active');
-      const droppedAt = Number((later.prepare(`SELECT value FROM fts_meta WHERE key = 'idx_facts_active_dropped_at'`).get() as { value: string }).value);
-      expect(Date.now() - droppedAt).toBeLessThan(60_000); // the drop is recorded anew
-    } finally {
-      later.close();
-    }
-  });
-
-  it('a drop time in the future (the clock was set back) does not keep the index forever', () => {
-    const first = initDatabase();
-    first.exec('CREATE INDEX idx_facts_active ON facts(is_active)');
-    first.prepare(`INSERT OR REPLACE INTO fts_meta(key, value) VALUES('idx_facts_active_dropped_at', ?)`).run(String(Date.now() + 86_400_000));
-    first.close();
-    const db = initDatabase();
-    try {
-      expect(indexNames(db)).not.toContain('idx_facts_active');
-    } finally {
-      db.close();
-    }
-  });
-
-  it('the (archive_path, line_start) index exists on a fresh DB and serves the snapshot lookup', () => {
-    const db = initDatabase();
-    try {
-      expect(indexNames(db)).toContain(EXCHANGE_TURN_INDEX);
-      expect(plan(db, `SELECT id FROM exchanges WHERE archive_path = 'p' AND line_start = 1 AND id <> 'x'`))
-        .toMatch(new RegExp(`${EXCHANGE_TURN_INDEX} \\(archive_path=\\? AND line_start=\\?\\)`));
-    } finally {
-      db.close();
-    }
-  });
-
-  it('a DB that already holds exchanges is NOT given the index on open (its build reads the whole table under the write lock)', () => {
-    // An older build's DB: exchanges present, no (archive_path, line_start) index.
-    const old = initDatabase();
-    insertExchange(old, {
-      id: 'old-1', project: 'p', timestamp: 't', userMessage: 'q', assistantMessage: 'a',
-      archivePath: '/arch/a.jsonl', lineStart: 1, lineEnd: 2,
-    }, EMB);
-    old.exec(`DROP INDEX ${EXCHANGE_TURN_INDEX}`);
-    old.close();
-
-    const db = initDatabase();
-    try {
-      expect(indexNames(db)).not.toContain(EXCHANGE_TURN_INDEX);
-      // the lookup still works, through the path index
-      insertExchange(db, {
-        id: 'new-1', project: 'p', timestamp: 't', userMessage: 'q', assistantMessage: 'a longer',
-        archivePath: '/arch/a.jsonl', lineStart: 1, lineEnd: 3,
-      }, EMB);
-      expect(db.prepare('SELECT id FROM exchanges').all()).toEqual([{ id: 'new-1' }]);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('an UPDATE that does not touch the message columns leaves the FTS index untouched; a message UPDATE re-indexes it', () => {
-    const db = initDatabase();
-    try {
-      insertExchange(db, {
-        id: 'fts-1', project: 'p', timestamp: 't', userMessage: 'alpha question', assistantMessage: 'bravo answer',
-        archivePath: '/arch/f.jsonl', lineStart: 1, lineEnd: 2,
-      }, EMB);
-      const ftsState = () => JSON.stringify(db.prepare('SELECT id, hex(block) AS b FROM exchanges_fts_data ORDER BY id').all());
-      const before = ftsState();
-
-      db.prepare('UPDATE exchanges SET embedding = NULL, embedding_version = ?, last_indexed = ? WHERE id = ?').run(EMBEDDING_VERSION, 123, 'fts-1');
-      expect(ftsState()).toBe(before);
-
-      db.prepare('UPDATE exchanges SET assistant_message = ? WHERE id = ?').run('charlie answer', 'fts-1');
-      const hits = (term: string) => (db.prepare(`SELECT count(*) AS n FROM exchanges_fts WHERE exchanges_fts MATCH ?`).get(`"${term}"`) as { n: number }).n;
-      expect(hits('charlie')).toBe(1);
-      expect(hits('bravo')).toBe(0);
-      expect(hits('alpha')).toBe(1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('an older DB whose update trigger has no column list gets the column-limited trigger on open, once', () => {
-    const first = initDatabase();
-    first.exec('DROP TRIGGER exchanges_fts_au');
-    first.exec(`
-      CREATE TRIGGER exchanges_fts_au AFTER UPDATE ON exchanges BEGIN
-        INSERT INTO exchanges_fts(exchanges_fts, rowid, user_message, assistant_message)
-        VALUES('delete', old.rowid, old.user_message, old.assistant_message);
-        INSERT INTO exchanges_fts(rowid, user_message, assistant_message)
-        VALUES (new.rowid, new.user_message, new.assistant_message);
-      END
-    `);
-    first.close();
-
-    const triggerSql = (db: Database.Database) =>
-      (db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'exchanges_fts_au'`).get() as { sql: string }).sql;
-    const db = initDatabase();
-    let sqlAfterFirstOpen: string;
-    try {
-      sqlAfterFirstOpen = triggerSql(db);
-      expect(sqlAfterFirstOpen).toMatch(/AFTER UPDATE OF user_message, assistant_message ON exchanges/);
-    } finally {
-      db.close();
-    }
-    const again = initDatabase();
-    try {
-      expect(triggerSql(again)).toBe(sqlAfterFirstOpen);
-      // an older process's CREATE TRIGGER IF NOT EXISTS does not bring the wide trigger back
-      again.exec(`CREATE TRIGGER IF NOT EXISTS exchanges_fts_au AFTER UPDATE ON exchanges BEGIN SELECT 1; END`);
-      expect(triggerSql(again)).toBe(sqlAfterFirstOpen);
-    } finally {
-      again.close();
-    }
-  });
+  expect(await Promise.all(Array.from({ length: 6 }, run))).toEqual(Array(6).fill('made 0\n'));
+  isWhole(initDatabase());
 });
