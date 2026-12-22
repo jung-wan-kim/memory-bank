@@ -1,14 +1,14 @@
 # QA Test Plan — 공용 서버 기동 잠금 PID 재사용 가드 및 다중 에이전트 동기화 완결 (2026-11-30, /team)
 
 범위: `docs/plans/2026-11-30-shared-lock-and-multi-agent-sync.md` (AC-001~AC-002).
-대상: `src/shared-identity.ts` · `src/indexer.ts` · `src/session-preindex.ts` · `src/sync-cli.ts` · `test/shared-identity.test.ts` · `test/session-preindex.test.ts`.
+대상: `src/pid-lock.ts` · `src/relay.ts` · `src/indexer.ts` · `src/session-preindex.ts` · `src/sync-cli.ts` · `test/pid-lock.test.ts` · `test/shared-server.test.ts` · `test/sync.test.ts`.
 실행 표면: 로컬 Node.js MCP 서버·중계·동기화 CLI(헤드리스, 웹 UI 변경 없음).
 이전 plan(1.9.0 공용 MCP 서버)은 git 이력(`fed0209`)에 있다.
 
 ## 수용 기준 매핑 (AC Coverage)
 
-- AC-001: 살아 있는 비-Node 무관 프로세스(예: `/bin/sleep`)가 물려받은 PID 가 적힌 기동 잠금 파일은 1초 경과 후 `alive: false, orphan: true` 로 판정되어 회수되고, 살아 있는 Node 프로세스(`process.pid`) 잠금은 보존된다 → TC-LOCK-001, TC-NEG-001
-- AC-002: `MEMORY_BANK_AGENT_SOURCES` 에 등록된 보조 코딩 에이전트 루트의 세션 `.jsonl` 을 `findSessionTranscript` 와 `indexSession` 이 탐색·인덱싱하며 전체 빌드·테스트 및 잔존 프로세스 0 검증이 통과한다 → TC-AGENT-001, TC-E2E-001
+- AC-001: 살아 있는 비-Node 무관 프로세스(예: `/bin/sleep`)가 물려받은 PID 가 적힌 기동 잠금 파일은 1초가 지나면 주인이 없는 것으로 판정되어 회수되고, 살아 있는 Node 프로세스(`process.pid`) 잠금은 보존된다 → TC-LOCK-001, TC-NEG-001
+- AC-002: `MEMORY_BANK_AGENT_SOURCES` 에 등록된 보조 코딩 에이전트 루트의 세션 `.jsonl` 을 `indexSession` 이 탐색·인덱싱하며 전체 빌드·테스트 및 잔존 프로세스 0 검증이 통과한다 → TC-AGENT-001, TC-E2E-001
 
 ## 레벨1 시나리오 (TC-*)
 
@@ -17,27 +17,27 @@
 #### TC-LOCK-001: 비-Node 프로세스로 재사용된 PID 잠금의 고아 판정 및 회수
 **심각도**: CRITICAL
 - Given: `/bin/sleep 30` 자식 프로세스를 띄워 살아 있는 비-Node PID 확보 후 `.lock` 파일에 기록(생성 시각 5초 전)
-- When: `startLockHolder(lockPath)` 및 `removeOrphanStartLock(lockPath)` 호출
-- Then: `startLockHolder` 가 `{ alive: false, orphan: true }` 를 반환하고 `removeOrphanStartLock` 가 잠금 파일을 제거하여 46초 대기를 일으키지 않는다. 반면 `String(process.pid)`(살아 있는 Node 프로세스) 잠금은 `{ alive: true, orphan: false }` 로 유지된다
-- verify: `npx vitest run test/shared-identity.test.ts -t "reused"` / evidence: `test/shared-identity.test.ts`
+- When: 다른 중계가 그 잠금을 얻으려 한다(`takeLock`)
+- Then: 주인이 사라진 잠금으로 보고 바로 넘겨받아 46초를 기다리지 않는다. 살아 있는 Node 프로세스(`process.pid`)의 잠금은 넘겨받지 않는다. 두 프로세스가 만나는 모든 순서에서 같다
+- verify: `npx vitest run test/pid-lock.test.ts -t "whose pid was given to another process"` / evidence: `test/pid-lock.test.ts`
 
 ### AGENT: 다중 코딩 에이전트 소스
 
 #### TC-AGENT-001: 보조 에이전트 루트 세션 트랜스크립트 탐색 및 인덱싱
 **심각도**: HIGH
 - Given: 기본 `claude-code` 폴더에는 없고 `MEMORY_BANK_AGENT_SOURCES` 로 추가된 보조 에이전트(`codex`) 폴더에만 존재하는 세션 `.jsonl`
-- When: `findSessionTranscript(sessionId)` 및 `preindexSession(sessionId)` 호출
-- Then: 보조 에이전트 폴더의 `.jsonl` 경로를 정확히 반환하고 정상 프리인덱싱된다
-- verify: `npx vitest run test/session-preindex.test.ts` / evidence: `test/session-preindex.test.ts`
+- When: 세션 번호로 색인한다(`preindexSession(sessionId)`)
+- Then: 보조 에이전트 폴더에서 그 세션의 `.jsonl` 을 찾아 색인하고 무엇을 했는지 답한다
+- verify: `npx vitest run test/sync.test.ts -t "indexing one session finds the file"` / evidence: `test/sync.test.ts`
 
 ### NEG: 음성 검증
 
 #### TC-NEG-001: 막 생성된(1초 미만) 잠금 및 잘못된 PID 문자열 안전 처리
 **심각도**: HIGH
 - Given: 생성 직후(`ageMs = 0`) 비-Node 또는 죽은 PID 잠금 파일과 비정수 문자열(`""`, `"not-a-pid"`, `"0"`, `"1"`) 잠금 파일
-- When: `startLockHolder` 및 `removeOrphanStartLock` 호출
-- Then: 1초 미만 잠금은 아직 PID 기록 중일 수 있으므로 `orphan: false`(제거 안 함), 1초 경과 비정수 잠금은 `orphan: true` 로 처리된다
-- verify: `npx vitest run test/shared-identity.test.ts` / evidence: `test/shared-identity.test.ts`
+- When: 다른 프로세스가 그 잠금을 얻으려 한다
+- Then: 1초가 안 된 잠금은 PID 를 적는 중일 수 있으므로 그대로 둔다. 1초가 지나도록 PID 가 적히지 않은 잠금은 넘겨받는다
+- verify: `npx vitest run test/pid-lock.test.ts -t "older build"` / evidence: `test/pid-lock.test.ts`
 
 ### E2E: 공용 서버 중계 종단 검증
 
@@ -70,7 +70,7 @@
 
 #### H-002: 존재하지 않는 보조 에이전트 디렉터리 무오류 건너뛰기
 - 등급: MEDIUM
-- 확인: `MEMORY_BANK_AGENT_SOURCES` 에 디스크에 없는 경로가 포함되어도 `findSessionTranscript`·`indexSession`·`syncConversations` 가 `ENOENT` 크래시 없이 다음 소스로 넘어가는지 확인
+- 확인: `MEMORY_BANK_AGENT_SOURCES` 에 디스크에 없는 경로가 포함되어도 `indexSession`·`syncConversations` 가 `ENOENT` 크래시 없이 다음 소스로 넘어가는지 확인
 
 ## 레벨3 적대 시나리오 (A-*)
 
@@ -170,3 +170,99 @@
 | TC-E2E-006 | 자동 제공·명시 검색·한도 표시 | 언어별 색인과 사실 ID |
 | TC-E2E-007 | 동일 백업 반복 사용 | 활성 행 수와 누적 수 |
 | TC-E2E-008 | 태그별 조회 결과 | 태그와 사실 ID |
+
+#### 기억 사례를 돌리는 시험 (1.11.0)
+
+위 여덟 사례의 시험은 1.11.0 에서 속성 시험으로 옮겨졌다. 사례의 조건은 그대로다.
+
+| 사례 | 명령 |
+|---|---|
+| TC-NEG-003 | `npx vitest run test/sync.test.ts test/extraction.test.ts -t "stays out for good\|opts out"` |
+| TC-NEG-004 | `npx vitest run test/facts.test.ts -t "a session\|the answer of the avatar"` |
+| TC-E2E-003 | `npx vitest run test/inject-core.test.ts test/facts.test.ts -t "what a session has been shown\|is changed as a whole"` |
+| TC-E2E-004 | `npx vitest run test/consolidate-merge.test.ts -t "which of two facts was said later"` |
+| TC-E2E-005 | `npx vitest run test/extraction.test.ts -t "what is stored of the replies\|over its runs"` |
+| TC-E2E-006 | `npx vitest run test/inject-core.test.ts test/facts.test.ts -t "nearer facts of other projects\|finds the nearest facts"` |
+| TC-E2E-007 | `npx vitest run test/maintenance-cli.test.ts -t "facts that say the same sentence"` |
+| TC-E2E-008 | `npx vitest run test/facts.test.ts -t "the tags people give"` |
+
+## 2026-12-23 1.11.0 — 정확도, 속도, 코드 크기, 버그와 조건
+
+범위는 릴리스 1.11.0 전체(`CHANGELOG.md`)다. 모든 사례는 임시 홈과 DB 사본에서 돌린다. 실제 모델 호출과 외부 요청은 0건이어야 한다. 정확도와 속도는 한 사용자의 실제 색인 사본으로 재므로 측정 도구와 질문을 저장소에 두지 않고 집계 수치만 `docs/bench/` 에 남긴다.
+
+### 수용 기준 매핑 (AC Coverage)
+
+- AC-011: 가중치를 정할 때 쓰지 않은 질의 282건에서 첫 결과가 정답인 비율 0.600, 10위 안 0.862, MRR 0.692, 정답이 답 글에 보이는 비율 0.767 이상이다 → TC-ACC-001
+- AC-012: 1.10.0 과 번갈아 잰 중앙값이 1/100 이하인 일만 100배로 적고 느려진 일도 같은 표에 적는다 → TC-PERF-001
+- AC-013: 코드가 1.10.0 의 절반 이하다. 빈 줄과 주석을 빼면 67,750줄에서 33,875줄 이하, 넣으면 89,459줄에서 44,729줄 이하다 → TC-SIZE-001
+- AC-014: 도구 11개, 명령, 훅, 환경변수가 1.10.0 과 같은 입력에 같은 답을 한다. 다른 답은 `CHANGELOG.md` 에 적힌 것뿐이다 → TC-SAME-001
+- AC-015: 지금 코드에도 해당하는 지난 버그마다 막는 시험이 있고, 고치기 전 코드로 되돌리면 그 시험이 실패한다 → TC-BUG-001
+- AC-016: 찾은 조건마다 증명이나 반례가 있다. 반례가 나온 조건은 고쳤거나 그대로 두는 까닭이 적혀 있다 → TC-BUG-002
+- AC-017: 1.10.0 이 쓰던 DB 를 그대로 열고, 두 판이 같은 DB 를 번갈아 써도 잃는 것이 없다 → TC-UP-001
+- AC-018: 대시보드에서 누를 수 있는 것을 모두 눌러도 오류가 없고 375px 과 1440px 에서 넘치거나 잘리지 않는다 → TC-E2E-009
+- AC-019: 한 세션에서 한 말이 다른 세션에서 찾히고, 낱말로도 뜻으로도 다른 언어로도 그 줄까지 간다 → TC-E2E-010
+
+### 레벨1 사례
+
+#### TC-ACC-001: 정답이 정해진 질문으로 잰 검색 정확도
+**심각도**: CRITICAL
+- 실제 색인 사본에 `docs/bench/2026-12-22-passages.md` 의 질의 282건을 묻고 순위와 보이는 글을 정답 구절과 글자로 대조한다. 1.10.0 에도 같은 질의를 묻는다.
+- 네 값이 모두 AC-011 의 하한 이상이다. 하나라도 낮으면 실패다.
+
+#### TC-PERF-001: 두 판을 번갈아 잰 작업별 시간
+**심각도**: HIGH
+- 도구 11개 가운데 모델을 부르지 않는 10개, 훅, 동기화, 명령, 대시보드를 같은 DB 사본에서 번갈아 재고 중앙값을 견준다.
+- `docs/bench/2026-12-23-speed.md` 의 표에 빨라진 일과 느려진 일이 모두 있고, 100배라고 적은 줄의 배수는 100 이상이다.
+
+#### TC-SIZE-001: 코드 줄 수
+**심각도**: HIGH
+- `src`, `test`, `scripts`, `cli`, `hooks`, `bench`, `ui`, `native`, 루트의 코드를 두 판에서 같은 도구로 센다. `dist`, `docs`, 외부 라이브러리는 뺀다.
+- 두 값이 AC-013 의 상한 이하다.
+
+#### TC-SAME-001: 두 판에 같은 입력을 준 답의 대조
+**심각도**: CRITICAL
+- 명령과 훅, 도구 호출을 두 판에 나란히 주고 출력, 끝 코드, 남긴 파일을 견준다. `.requirements-lock.md` 의 `LOCK` 행이 모두 지금 코드에 있다.
+- 다른 답마다 `CHANGELOG.md` 에 까닭이 있다. 까닭이 없는 차이가 하나라도 있으면 실패다.
+
+#### TC-BUG-001: 되살린 버그를 시험이 잡는다
+**심각도**: CRITICAL
+- `test/mutants/` 의 변경을 하나씩 넣고 그 버그를 막는다는 시험을 돌린다. 변경을 빼면 통과하고 넣으면 실패해야 한다.
+- 전체 시험은 `npm test` 로 통과한다. 살아남은 변경은 0건이다.
+
+#### TC-BUG-002: 조건마다 결론이 있다
+**심각도**: HIGH
+- `docs/verification/invariants.md` 의 모든 줄에 결론과 방법이 있고 적힌 시험이 실제로 있다. 결론이 없는 조건은 0건이다.
+
+#### TC-UP-001: 1.10.0 의 DB 를 이어받아 함께 쓴다
+**심각도**: CRITICAL
+- 1.10.0 이 만든 DB 사본을 새 판으로 열고, 두 판이 번갈아 색인하고 사실을 저장하고 통합한다. 바퀴마다 두 판에서 문답, 사실, 벡터, 근거를 읽는다.
+- 어느 판에서도 읽지 못하는 행, 근거를 잃은 사실, 끝나지 않는 재작업이 없다.
+
+### E2E 여정
+
+#### TC-E2E-009: 대시보드의 모든 화면
+**심각도**: HIGH
+- DB 사본으로 띄운 서버에서 첫 화면(3D 그래프), 대시보드의 탭 셋(프로젝트, 검색, 프롬프트), 관계 화면, Hue OS 대화 화면을 차례로 열고 버튼, 입력 칸, 목록의 줄, 뒤로 가기를 모두 누른다. 375px 과 1440px 두 폭에서 한다.
+- 콘솔 오류, 실패한 요청, 가로 넘침이 0건이다. 화면에 나온 문장과 수가 `/api/*` 의 답, DB 의 행과 같다.
+
+#### TC-E2E-010: 한 말이 다른 세션에서 찾힌다
+**심각도**: CRITICAL
+- 실제 임베딩 모델과 임시 홈에서 세션 하나가 말을 끝낸 뒤 다른 세션이 `search` 와 `read` 를 부른다.
+- 같은 낱말, 다른 말, 다른 언어로 물어도 그 문답이 나오고 안내한 줄에 답이 있다.
+- verify: `npx vitest run test/index-journey.test.ts test/live-index.test.ts`
+
+### 레벨2 휴리스틱
+
+#### H-005: 대시보드의 키보드와 좁은 화면
+- 등급: MEDIUM
+- 확인: 키보드만으로 탭과 목록, 상세를 오가고 포커스가 보인다. 375px 에서 누르는 자리의 높이가 24px 이상이다.
+
+### 레벨3 적대 시나리오
+
+#### A-004: 어느 순간에 끊겨도 다음 실행이 채운다
+- 등급: CRITICAL
+- 확인: 동기화, 추출, 통합을 단계마다 끊고 다음 실행 뒤에 빠진 것과 두 번 된 것이 없는지 본다(`test/sync.test.ts`, `test/extraction.test.ts`, `test/consolidate-drain.test.ts` 의 모든 끼어들기).
+
+#### A-005: 화면에 나오는 글이 코드로 읽히지 않는다
+- 등급: HIGH
+- 확인: 대화, 사실, 프로젝트 이름에 든 태그와 따옴표가 글자 그대로 보인다(`test/ui-pages.test.ts`).

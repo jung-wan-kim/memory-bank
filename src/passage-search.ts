@@ -245,8 +245,8 @@ function lookUpTerms(db: Database.Database, q: SearchQuery, terms: readonly Quer
 
 /**
  * The `want` texts that hold most of the looked-up terms, `among` these or all; of equal ones the newest first. How
- * often a text holds a term and how long it is count for nothing here: that finds no answer more (measured), and FTS5
- * takes ten times as long to rank its matches by it.
+ * often a text holds a term and how long it is count for nothing here: with them (BM25) no more is found, and having
+ * FTS5 rank its matches takes more than twice as long.
  */
 export function bestTexts(scores: Float64Array, want: number, among?: ReadonlySet<number>): number[] {
   let best: number[] = [];

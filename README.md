@@ -7,7 +7,7 @@
 ## What's New in v1.11.0
 
 - **Search answers with the passage and its line.** Every turn is cut into ~200-character passages that are searched by their words (Korean words with any particle), and one score combines them with the vector of the turn. On 282 queries made from a real index the right turn comes first in 61% (was 29%), and the answer itself is in the text of the reply in 78% (was 4%): [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md)
-- **What one session says is found by the others seconds later.** The shared server follows the transcript of every session that sends a prompt and indexes its words in about 7 ms per turn, 133-286 times faster than the sync that did it before. The vectors follow when it has been quiet
+- **What one session says is found by the others seconds later.** The shared server follows the transcript of every session that sends a prompt and indexes its words in about 7 ms per turn, 110-272 times faster than the sync that did it before. The vectors follow when it has been quiet
 - **Less to wait for and to run.** Seven programs at session start became two (CPU 855 -> 181 ms), the embedding model loads in a fifth of the time and with 500 MB less memory. Operation by operation, with what did not get faster: [docs/bench/2026-12-23-speed.md](docs/bench/2026-12-23-speed.md)
 - **Half the code, the same tools.** 67,750 lines of code became 33,900. Each of the 606 past bugs whose code is still there has a test that fails when the bug is put back (`node scripts/mutants.mjs`), and 388 conditions the code silently relied on have a verdict each: [docs/verification/](docs/verification/)
 - What changed in behaviour and what was removed: [CHANGELOG](CHANGELOG.md)
@@ -26,7 +26,7 @@
 
 - **Knowledge Graph** -- Ontology classification (Domain → Category) + typed relations (INFLUENCES, SUPPORTS, SUPERSEDES, CONTRADICTS)
 - **RAG Search** -- Search results auto-enriched with related facts and ontology context
-- **Conversation Search** -- One ranking over semantic vector search and a passage index (every turn cut into ~200-character passages, FTS5 BM25, Korean words found with any particle) across all past conversations; a result shows the passage that answers and the line it is on
+- **Conversation Search** -- One ranking over semantic vector search and a passage index (every turn cut into ~200-character passages, Korean words found with any particle) across all past conversations; a result shows the passage that answers and the line it is on
 - **Full-History Analysis** -- `memory-bank analyze` + `analyzing-all-conversations` skill: coverage-checked report over the entire conversation *index* (projects, facts, domains, timeline, backfill gaps) — run `memory-bank sync` first so new conversations are indexed
 - **Context Injection** -- Related past decisions are automatically prepended to every prompt (UserPromptSubmit hook): baseline-margin relevance gate + 1-hop ontology expansion + per-session dedup ledger and token budget (v1.4.0), with fail-loud JSONL observability logs
 - **Fact Extraction** -- Automatic extraction of decisions, preferences, patterns from conversations (trivial-exchange filtering, in-session dedup, confidence gating, LLM call budgeting)

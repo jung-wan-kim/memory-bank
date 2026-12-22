@@ -8,7 +8,7 @@ description: Memory Bank 프로젝트 QA 시나리오 맵
 ## 프로젝트 테스트 컨텍스트
 - 프레임워크: Vitest 3.x (Node.js 환경)
 - 실행 명령: `npm test`
-- 브라우저 테스트: 없음 (Node.js CLI + MCP 서버)
+- 브라우저: 대시보드(`ui/`)는 `test/kit/browser.ts` 로 시험하고, 화면을 바꿨으면 실제 브라우저로도 본다
 
 ## 기능별 시나리오 맵
 
@@ -21,9 +21,9 @@ description: Memory Bank 프로젝트 QA 시나리오 맵
 | 멀티 개념 검색 | `search.ts` | 3 | MEDIUM |
 | Fact 추출 | `fact-extractor.ts` | 4 | MEDIUM |
 | Fact 통합 | `consolidator.ts` | 5 | MEDIUM |
-| MCP search 도구 | `mcp-server.ts` | 4 | HIGH |
-| MCP read 도구 | `mcp-server.ts` | 3 | HIGH |
-| MCP search_facts 도구 | `mcp-server.ts` | 3 | MEDIUM |
+| MCP search 도구 | `server-core.ts` | 4 | HIGH |
+| MCP read 도구 | `server-core.ts` | 3 | HIGH |
+| MCP search_facts 도구 | `server-core.ts` | 3 | MEDIUM |
 | 파일 싱크 | `sync.ts` | 4 | HIGH |
 | 대화 표시 | `show.ts` | 3 | LOW |
 | 온톨로지 | `ontology-*.ts` | 3 | LOW |
@@ -38,11 +38,11 @@ description: Memory Bank 프로젝트 QA 시나리오 맵
 4. 결과에 project, timestamp, snippet, similarity 포함
 
 ### Flow 2: Fact Lifecycle
-1. 세션 종료 시 `extractFactsFromExchanges()` 호출
+1. 세션이 끝나면 `runFactExtraction()` 이 그 세션의 문답을 모델에 준다
 2. LLM이 JSON 배열로 fact 추출 (confidence >= 0.7)
 3. `saveExtractedFacts()` → embedding 생성 + DB 저장
-4. `consolidateFacts()` → 중복/모순/진화 판정
-5. `searchSimilarFacts()` → 벡터 검색으로 조회
+4. `consolidateAllPending()` → 중복/모순/진화 판정
+5. `searchFactsForQuery()` → 벡터와 낱말로 조회
 
 ### Flow 3: MCP Tool Call
 1. Claude Code가 `search` 도구 호출
