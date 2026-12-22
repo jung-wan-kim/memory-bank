@@ -135,9 +135,19 @@ describe('in the whole source', () => {
     expect(loads('scripts/fact-consolidate-hook.js')).toEqual(['better-sqlite3']); // it reads the facts of the project
   });
 
-  it('nothing is loaded with require, which a bundle of modules does not have, except the native module that may not fit', () => {
-    const uses = under('src').filter((file) => linesOf(file).some((line) => /\brequire\s*\(|\bcreateRequire\b/.test(line)));
-    expect(uses).toEqual(['src/node-abi.ts']);
+  it('every file is the kind of module that its name says, and nothing is loaded with require but the native module that may not fit', () => {
+    const files = ['src', 'scripts', 'cli', 'ui', 'bench'].flatMap(under);
+    const has = (file: string, what: RegExp): boolean => linesOf(file).some((line) => what.test(line));
+    const [common, modules] = [true, false].map((isCommon) => files.filter((file) => file.endsWith('.cjs') === isCommon && !file.endsWith('.min.js')));
+    expect(modules.filter((file) => has(file, /\brequire\s*\(|\bcreateRequire\b|\bmodule\.exports\b|\b__(?:dir|file)name\b/))).toEqual(['src/node-abi.ts']);
+    expect(common).toEqual(['ui/server.cjs']);
+    expect(common.filter((file) => has(file, /^(?:import\s+[\w{*'"]|export\s)/))).toEqual([]);
+  });
+
+  it('where the index is, is worked out in one place, whichever program asks', () => {
+    const files = ['src', 'scripts', 'cli', 'ui'].flatMap(under);
+    const names = /\benv(?:\.|\[')(?:MEMORY_BANK_CONFIG_DIR|PERSONAL_SUPERPOWERS_DIR|XDG_CONFIG_HOME|MEMORY_BANK_DB_PATH|TEST_DB_PATH)\b/;
+    expect(files.filter((file) => linesOf(file).some((line) => names.test(line)))).toEqual(['src/inject-daemon.ts' /* is it asked of the index it has? */, 'src/paths.ts']);
   });
 
   it('what goes on after the program that started it is started in one place, and shows no window; none needs a tool of the workshop', () => {

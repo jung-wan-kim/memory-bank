@@ -139,7 +139,7 @@ describe('the package', () => {
         reached.add(path.join(name.startsWith('.') ? path.dirname(file) : '', name));
       }
     }
-    for (const file of ['dist/shared-server.js', 'dist/stdio-server.js', 'dist/inject-daemon.js', 'scripts/reembed-worker.js', 'scripts/build-native-client.sh', 'ui/server-guards.cjs']) expect(reached).toContain(file);
+    for (const file of ['dist/shared-server.js', 'dist/stdio-server.js', 'dist/inject-daemon.js', 'scripts/reembed-worker.js', 'scripts/build-native-client.sh', 'ui/access.mjs', 'docs/graph-3d.html']) expect(reached).toContain(file);
     expect([...reached].filter((file) => !contents.includes(file)), 'not in the package').toEqual([]);
     expect(spawnSync('git', ['-C', REPO, 'check-ignore', '--no-index', '--stdin'], { input: [...reached].join('\n'), encoding: 'utf8' }).stdout, 'ignored by git').toBe('');
     const crate = fs.readdirSync(path.join(REPO, 'native/inject-client/src'), { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.rs')).map((file) => `src/${file}`);
@@ -147,7 +147,7 @@ describe('the package', () => {
   });
 
   it('has nothing of the workshop in it, nor what the dashboard has made of the memory of its user', () => {
-    expect(contents.filter((file) => !new RegExp(`^(?:${FOLDERS})/|^\\.claude-plugin/plugin\\.json$|^package\\.json$|^(?:README|README-KR|CHANGELOG)\\.md$|^LICENSE$`).test(file))).toEqual([]);
+    expect(contents.filter((file) => !new RegExp(`^(?:${FOLDERS})/|^docs/graph-3d\\.html$|^\\.claude-plugin/plugin\\.json$|^package\\.json$|^(?:README|README-KR|CHANGELOG)\\.md$|^LICENSE$`).test(file))).toEqual([]);
     const copy = path.join(tempDir('package'), 'copy');
     for (const file of contents) putFile(path.join(copy, file), read(file));
     const names = ['data.json', 'data-2.json', 'export.html', 'notes.md', '.env', 'db.sqlite', 'cookies.txt'];

@@ -1,255 +1,110 @@
 #!/usr/bin/env node
 /**
- * generate-data.mjs — Memory Bank Knowledge Galaxy 데이터 생성기
- *
- * memory-bank의 conversation-index DB(READ-ONLY)에서 온톨로지 그래프를 읽어
- * 3D galaxy 시각화용 data.json 을 만든다.
- *
- *   ontology_domains    → galaxy 클러스터 (색상 구분)
- *   ontology_categories → 도메인 내 서브클러스터
- *   facts (active)      → 파티클 노드 + 한/영 원문 + 유형(kind) + 프로젝트 + 날짜 + 태그
- *   ontology_relations  → 타입별 관계 엣지 (SUPPORTS/INFLUENCES/SUPERSEDES/CONTRADICTS)
+ * Writes data.json for the Knowledge Galaxy (index.html) beside this file, from the index, which it only reads: its active
+ * facts, the domains and categories they are in, their projects, and the relations between them.
  */
-import Database from 'better-sqlite3';
-import { writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-import os from 'os';
+import { openReadOnlyDatabase } from '../../dist/db.js';
+import { ensureNativeAbi } from '../../dist/node-abi.js';
+import { getDbPath } from '../../dist/paths.js';
+import { isProgram } from '../../dist/proc.js';
+import { WORKTREE_CONTAINERS } from '../../dist/project-family.js';
+import { listOf } from '../../dist/sql.js';
+import { clip, oneLine } from '../../dist/text.js';
 
-const DB_PATH =
-  process.env.MEMORY_BANK_DB_PATH ||
-  path.join(os.homedir(), '.config/superpowers/conversation-index/db.sqlite');
-const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data.json');
+const RELATIONS = ['SUPPORTS', 'INFLUENCES', 'SUPERSEDES', 'CONTRADICTS'];
+const KINDS = ['decision', 'pattern', 'constraint', 'preference', 'knowledge'];
+const GLOBAL = 'Global (전역)';
+const NONE = 'Uncategorized';
+/** Colors that are told apart easily, for the largest domains. */
+const HUES = ['#52d8e8', '#7c9cba', '#8fb47a', '#b48fc7', '#ff8fa8', '#e8d27a', '#c8956c', '#5fd3a3', '#e89b6c', '#9b8fe0', '#6cc8e8', '#e8c86c'];
 
-const REL_TYPES = ['SUPPORTS', 'INFLUENCES', 'SUPERSEDES', 'CONTRADICTS'];
-const REL_IDX = Object.fromEntries(REL_TYPES.map((t, i) => [t, i]));
-const BASE_KINDS = ['decision', 'pattern', 'constraint', 'preference', 'knowledge'];
-
-// 상위 도메인 큐레이션 색상(구분성 우선) + 나머지는 HSL 자동 배정.
-const CURATED = [
-  '#52d8e8', '#7c9cba', '#8fb47a', '#b48fc7', '#ff8fa8', '#e8d27a',
-  '#c8956c', '#5fd3a3', '#e89b6c', '#9b8fe0', '#6cc8e8', '#e8c86c',
-];
-function hslHex(h, s, l) {
-  s /= 100; l /= 100;
-  const k = (n) => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  const to = (x) => Math.round(255 * x).toString(16).padStart(2, '0');
-  return '#' + to(f(0)) + to(f(8)) + to(f(4));
+/** A color of the hue `h`, 45% saturated and 62% light, as the page can add an opacity to: #rrggbb. */
+function hueOf(h) {
+  const amount = 0.45 * 0.38;
+  const channel = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (0.62 - amount * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); };
+  return `#${channel(0)}${channel(8)}${channel(4)}`;
 }
 
-function clean(s, n) {
-  if (!s) return '';
-  const t = String(s).replace(/\s+/g, ' ').trim();
-  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+/** The name of a project: that of its folder, or for a worktree of the repository it is in, with the folder above when it says little by itself. */
+export function projectName(folder) {
+  const parts = WORKTREE_CONTAINERS.reduce((path, container) => path.split(container)[0], (folder ?? '').trim().replaceAll('\\', '/')).split('/').filter(Boolean);
+  const isPlace = ['Project', 'Claude'].includes(parts.at(-1)) || (parts.length === 2 && ['Users', 'home'].includes(parts[0]));
+  return parts.slice(isPlace ? -2 : -1).join('/') || GLOBAL;
 }
 
-function normalizeProjectName(scopeType, scopeProject) {
-  if (scopeType === 'global' || !scopeProject) return 'Global (전역)';
-  let p = String(scopeProject).trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!p) return 'Global (전역)';
-  // worktree 하위 경로는 상위 저장소 기준으로 병합
-  for (const marker of ['/.auto-issue-worktrees/', '/.worktrees/', '/.claude/worktrees/']) {
-    const idx = p.indexOf(marker);
-    if (idx > 0) p = p.slice(0, idx);
+const tagsOf = (stored) => (stored?.startsWith('[') ? listOf(stored).map((tag) => String(tag).trim()).filter(Boolean).join(', ') : clip(oneLine(stored ?? ''), 160));
+
+/** Names in the order they came in, each with the number of facts that have it. */
+class Names {
+  list = [];
+  #known = new Map();
+  add(name, more = {}, key = name) {
+    let item = this.#known.get(key);
+    if (!item) {
+      item = { name, ...more, facts: 0 };
+      this.#known.set(key, item);
+      this.list.push(item);
+    }
+    item.facts++;
+    return item;
   }
-  const parts = p.split('/').filter(Boolean);
-  if (!parts.length) return 'Global (전역)';
-  const last = parts[parts.length - 1];
-  if ((last === 'Project' || last === 'Claude' || last === 'jung-wankim' || last === 'hue-kim') && parts.length >= 2) {
-    return parts.slice(-2).join('/');
-  }
-  return last;
 }
 
-function normalizeTags(raw) {
-  if (!raw) return '';
-  const s = String(raw).trim();
-  if (!s || s === '[]') return '';
-  if (s.startsWith('[')) {
-    try {
-      const arr = JSON.parse(s);
-      if (Array.isArray(arr)) return arr.map((x) => String(x).trim()).filter(Boolean).join(', ');
-    } catch (_) {}
-  }
-  return clean(s, 160);
-}
-
-function main() {
-  const db = new Database(DB_PATH, { readonly: true });
-  db.pragma('busy_timeout = 8000');
-
-  const cols = new Set(db.prepare('PRAGMA table_info(facts)').all().map((c) => c.name));
-  const selectCols = [
-    'id',
-    'category',
-    'ontology_category_id AS cat',
-    'fact',
-    cols.has('fact_kr') ? 'fact_kr' : 'NULL AS fact_kr',
-    cols.has('scope_type') ? 'scope_type' : "'project' AS scope_type",
-    cols.has('scope_project') ? 'scope_project' : 'NULL AS scope_project',
-    cols.has('content_at') ? 'COALESCE(content_at, created_at) AS dt' : (cols.has('created_at') ? 'created_at AS dt' : "'' AS dt"),
-    cols.has('tags') ? 'tags' : "'' AS tags",
-  ].join(', ');
-
-  // 1) domains: id→{name}. category→domain 매핑.
-  const domainRows = db.prepare('SELECT id, name FROM ontology_domains').all();
-  const domainName = new Map(domainRows.map((d) => [d.id, d.name]));
-
-  const catRows = db.prepare('SELECT id, domain_id, name FROM ontology_categories').all();
-  const catInfo = new Map(catRows.map((c) => [c.id, { dom: c.domain_id, name: c.name }]));
-
-  // 2) active facts (한글 + 영문 원문 모두 보존해 한/영 키워드 검색 지원)
-  const factRows = db.prepare(`SELECT ${selectCols} FROM facts WHERE is_active = 1`).all();
-
-  const domIndex = new Map();
-  const domFacts = [];
-  const catIndex = new Map();
-  const cats = [];
-
-  const kinds = [...BASE_KINDS];
-  const kindCounts = BASE_KINDS.map(() => 0);
-  const kindIndex = new Map(BASE_KINDS.map((k, i) => [k, i]));
-
-  const projIndex = new Map();
-  const projFacts = [];
-
-  const UNCAT = 'Uncategorized';
-  function domIdxOf(name) {
-    if (!domIndex.has(name)) { domIndex.set(name, domFacts.length); domFacts.push(0); }
-    return domIndex.get(name);
-  }
-  function catIdxOf(domIdx, catName) {
-    const key = domIdx + ' ' + catName;
-    if (!catIndex.has(key)) { catIndex.set(key, cats.length); cats.push({ name: catName, dom: domIdx, facts: 0 }); }
-    return catIndex.get(key);
-  }
-  function kindIdxOf(rawKind) {
-    const k = String(rawKind || 'knowledge').trim().toLowerCase() || 'knowledge';
-    if (!kindIndex.has(k)) { kindIndex.set(k, kinds.length); kinds.push(k); kindCounts.push(0); }
-    const ki = kindIndex.get(k);
-    kindCounts[ki]++;
-    return ki;
-  }
-  function projIdxOf(scopeType, scopeProject) {
-    const name = normalizeProjectName(scopeType, scopeProject);
-    if (!projIndex.has(name)) { projIndex.set(name, projFacts.length); projFacts.push(0); }
-    const pi = projIndex.get(name);
-    projFacts[pi]++;
-    return pi;
-  }
-
-  const factIndex = new Map();
-  // [domIdx, catIdx, primaryText, relDeg, altEnText, kindIdx, projIdx, dateStr, tagsStr]
-  const facts = [];
-  for (const f of factRows) {
-    const ci = f.cat ? catInfo.get(f.cat) : null;
-    const dName = ci ? (domainName.get(ci.dom) || UNCAT) : UNCAT;
-    const cName = ci ? ci.name : UNCAT;
-    const di = domIdxOf(dName);
-    const cx = catIdxOf(di, cName);
-    const ki = kindIdxOf(f.category);
-    const pi = projIdxOf(f.scope_type, f.scope_project);
-    domFacts[di]++;
-    cats[cx].facts++;
-    const kr = clean(f.fact_kr, 600);
-    const en = clean(f.fact, 600);
-    const primary = kr || en;
-    const alt = kr && en && kr !== en ? en : '';
-    const dt = f.dt ? String(f.dt).slice(0, 10) : '';
-    const tags = normalizeTags(f.tags);
-    const idx = facts.length;
-    factIndex.set(f.id, idx);
-    facts.push([di, cx, primary, 0, alt, ki, pi, dt, tags]);
-  }
-
-  // 3) relations: 양 엔드포인트가 active fact 인 것만.
-  const relRows = db
-    .prepare('SELECT source_fact_id AS s, target_fact_id AS t, relation_type AS ty FROM ontology_relations')
-    .all();
-  const rel = [];
-  const relByType = { SUPPORTS: 0, INFLUENCES: 0, SUPERSEDES: 0, CONTRADICTS: 0 };
-  let dangling = 0, unknownType = 0;
-  for (const r of relRows) {
-    const si = factIndex.get(r.s);
-    const ti = factIndex.get(r.t);
-    if (si === undefined || ti === undefined) { dangling++; continue; }
-    const tyi = REL_IDX[r.ty];
-    if (tyi === undefined) { unknownType++; continue; }
-    if (si === ti) continue;
-    rel.push([si, ti, tyi]);
-    relByType[r.ty]++;
-    facts[si][3]++; facts[ti][3]++;
-  }
-
-  db.close();
-
-  // 4) 도메인 재정렬 (fact 수 내림차순)
-  const domOrder = domFacts.map((_, i) => i).sort((a, b) => domFacts[b] - domFacts[a]);
-  const remap = new Array(domFacts.length);
-  domOrder.forEach((oldIdx, newIdx) => { remap[oldIdx] = newIdx; });
-  const nameByOld = new Map([...domIndex.entries()].map(([n, i]) => [i, n]));
-
-  const domains = domOrder.map((oldIdx, newIdx) => ({
-    name: nameByOld.get(oldIdx),
-    facts: domFacts[oldIdx],
-    hue: newIdx < CURATED.length ? CURATED[newIdx] : hslHex((newIdx * 47) % 360, 45, 62),
-  }));
-
-  // 5) 프로젝트 재정렬 (Global 최상단 후 fact 수 내림차순)
-  const projNameByOld = new Map([...projIndex.entries()].map(([n, i]) => [i, n]));
-  const projOrder = projFacts.map((_, i) => i).sort((a, b) => {
-    const na = projNameByOld.get(a), nb = projNameByOld.get(b);
-    if (na === 'Global (전역)') return -1;
-    if (nb === 'Global (전역)') return 1;
-    return projFacts[b] - projFacts[a];
+/** What the page draws. A fact is [domain, category, text, relations, English text, kind, project, date, tags], a relation [from, to, type], all by number. */
+export function dataOf(db) {
+  const [domains, cats, kinds, projects] = Array.from({ length: 4 }, () => new Names());
+  for (const name of KINDS) kinds.add(name).facts = 0; // the page has a button for each of these
+  const facts = db.prepare(`
+    SELECT f.id, f.fact, f.fact_kr, f.category, f.scope_type, f.scope_project, f.tags, COALESCE(f.content_at, f.created_at) AS date, c.name AS cat, d.name AS domain
+    FROM facts f LEFT JOIN ontology_categories c ON c.id = f.ontology_category_id LEFT JOIN ontology_domains d ON d.id = c.domain_id
+    WHERE f.is_active = 1 ORDER BY f.rowid`).all().map((row) => {
+    const domain = domains.add(row.domain ?? NONE);
+    const [korean, english] = [row.fact_kr, row.fact].map((text) => clip(oneLine(text ?? ''), 600));
+    return {
+      id: row.id, domain, cat: cats.add(row.cat ?? NONE, { dom: domain }, `${domain.name}\n${row.cat ?? NONE}`), kind: kinds.add(row.category?.trim().toLowerCase() || 'knowledge'),
+      project: projects.add(row.scope_type === 'global' ? GLOBAL : projectName(row.scope_project)), text: korean || english, english: korean && korean !== english ? english : '',
+      links: 0, date: String(row.date ?? '').slice(0, 10), tags: tagsOf(row.tags),
+    };
   });
-  const projRemap = new Array(projFacts.length);
-  projOrder.forEach((oldIdx, newIdx) => { projRemap[oldIdx] = newIdx; });
-  const projects = projOrder.map((oldIdx) => ({
-    name: projNameByOld.get(oldIdx),
-    facts: projFacts[oldIdx],
-  }));
+  const byId = new Map(facts.map((fact, i) => [fact.id, i]));
+  const relations = db.prepare('SELECT source_fact_id AS source, target_fact_id AS target, relation_type AS type FROM ontology_relations').all();
+  const isThere = ({ source, target }) => byId.has(source) && byId.has(target);
+  const rel = relations.filter((relation) => isThere(relation) && relation.source !== relation.target)
+    .map(({ source, target, type }) => [byId.get(source), byId.get(target), RELATIONS.indexOf(type)]);
+  for (const [from, to] of rel) for (const end of [from, to]) facts[end].links++;
 
-  for (const f of facts) {
-    f[0] = remap[f[0]];
-    f[6] = projRemap[f[6]];
-  }
-  for (const c of cats) c.dom = remap[c.dom];
-
-  const kindList = kinds.map((name, i) => ({ name, facts: kindCounts[i] }));
-
-  const out = {
+  domains.list.sort((a, b) => b.facts - a.facts);
+  projects.list.sort((a, b) => (b.name === GLOBAL) - (a.name === GLOBAL) || b.facts - a.facts);
+  const [domainAt, catAt, kindAt, projectAt] = [domains, cats, kinds, projects].map(({ list }) => new Map(list.map((item, i) => [item, i])));
+  return {
     meta: {
-      generated: new Date().toISOString(),
-      source: 'memory-bank',
-      domains: domains.length,
-      categories: cats.length,
-      projects: projects.length,
-      facts: facts.length,
-      relations: rel.length,
-      relByType,
-      danglingSkipped: dangling,
-      unknownTypeSkipped: unknownType,
+      generated: new Date().toISOString(), source: 'memory-bank',
+      domains: domains.list.length, categories: cats.list.length, projects: projects.list.length, facts: facts.length, relations: rel.length,
+      relByType: Object.fromEntries(RELATIONS.map((name, type) => [name, rel.filter((relation) => relation[2] === type).length])),
+      danglingSkipped: relations.filter((relation) => !isThere(relation)).length,
     },
-    relTypes: REL_TYPES,
-    kinds: kindList,
-    projects,
-    domains,
-    cats,
-    facts,
+    relTypes: RELATIONS,
+    kinds: kinds.list,
+    projects: projects.list,
+    domains: domains.list.map((domain, i) => ({ ...domain, hue: HUES[i] ?? hueOf((i * 47) % 360) })),
+    cats: cats.list.map((cat) => ({ ...cat, dom: domainAt.get(cat.dom) })),
+    facts: facts.map((f) => [domainAt.get(f.domain), catAt.get(f.cat), f.text, f.links, f.english, kindAt.get(f.kind), projectAt.get(f.project), f.date, f.tags]),
     rel,
   };
-
-  const rawJson = JSON.stringify(out);
-  writeFileSync(OUT, rawJson);
-  const mb = (Buffer.byteLength(rawJson, 'utf8') / 1048576).toFixed(2);
-  console.log(`✅ data.json 생성: ${OUT} (${mb} MB)`);
-  console.log(`   도메인 ${domains.length} · 카테고리 ${cats.length} · 프로젝트 ${projects.length} · facts ${facts.length} · relations ${rel.length}`);
-  console.log(`   유형 분포: ${kindList.map((k) => `${k.name}(${k.facts})`).join(' · ')}`);
-  console.log(`   관계 타입: ${JSON.stringify(relByType)}`);
-  console.log(`   상위 프로젝트: ${projects.slice(0, 6).map((p) => `${p.name}(${p.facts})`).join(' · ')}`);
 }
 
-main();
+if (isProgram(import.meta.url)) {
+  ensureNativeAbi('generate-data');
+  const db = openReadOnlyDatabase();
+  if (!db) throw new Error(`there is no index at ${getDbPath()} yet: run \`memory-bank sync\` first`);
+  const data = dataOf(db);
+  db.close();
+  const file = fileURLToPath(new URL('data.json', import.meta.url));
+  fs.writeFileSync(file, JSON.stringify(data));
+  const { domains, categories, projects, facts, relations, relByType } = data.meta;
+  console.log(`✅ ${file} (${(fs.statSync(file).size / 1048576).toFixed(2)} MB)`);
+  console.log(`   도메인 ${domains} · 카테고리 ${categories} · 프로젝트 ${projects} · facts ${facts} · relations ${relations} ${JSON.stringify(relByType)}`);
+  console.log(`   유형: ${data.kinds.map(({ name, facts: count }) => `${name}(${count})`).join(' · ')}`);
+}

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hue OS Login</title>
+<style>
+:root{--bg:#05060a;--panel:#11131a;--line:rgba(255,255,255,.1);--text:#edf0f7;--dim:#8c93a6;--cyan:#66e6ff;--blue:#8b8cff;--red:#ff6b6b}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% -20%,rgba(102,230,255,.18),transparent 30%),var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:grid;place-items:center}.login{width:min(420px,calc(100vw - 32px));background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.03));border:1px solid var(--line);border-radius:28px;padding:28px;box-shadow:0 30px 100px rgba(0,0,0,.5)}h1{font-size:28px;letter-spacing:-.04em;margin:0 0 8px}.sub{color:var(--dim);font-size:14px;margin-bottom:22px}input{width:100%;height:54px;border-radius:18px;border:1px solid var(--line);background:rgba(0,0,0,.28);color:var(--text);font:inherit;font-size:20px;letter-spacing:.16em;text-align:center;outline:none}input:focus{border-color:var(--cyan)}button{width:100%;height:52px;margin-top:12px;border:0;border-radius:18px;background:linear-gradient(135deg,var(--cyan),var(--blue));color:#071018;font-weight:800;font-size:15px;cursor:pointer}.err{min-height:20px;margin-top:12px;color:var(--red);font-size:13px}.foot{margin-top:18px;color:var(--dim);font-size:12px;line-height:1.5}
+#notConfigured p{color:var(--dim);font-size:14px;line-height:1.6;margin:0 0 10px}#notConfigured code{color:var(--cyan);overflow-wrap:anywhere}
+[data-login=off] #login,body:not([data-login=off]) #notConfigured,[data-login=pin] .any,body:not([data-login=pin]) .pin{display:none}
+</style>
+</head>
+<body data-login="">
+<form class="login" id="login">
+  <h1>Hue OS</h1>
+  <div class="sub pin">4자리 접속 비밀번호를 입력하면 자동 로그인됩니다.</div>
+  <div class="sub any">접속 비밀번호를 입력하세요.</div>
+  <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••" autofocus>
+  <button id="loginBtn" type="submit">Enter</button>
+  <div class="err" id="err"></div>
+  <div class="foot">접속 후 IP별 하루 200회 대화 제한이 적용됩니다. 매일 00:00에 초기화됩니다.</div>
+</form>
+<div class="login" id="notConfigured">
+  <h1>Hue OS</h1>
+  <p>접속 비밀번호가 설정되지 않아 Hue OS가 꺼져 있습니다.</p>
+  <p>서버를 실행하는 쪽에서 <code>REPLACEMENT_OS_ACCESS_PASSWORD</code> 를 정한 뒤 다시 시작해야 로그인할 수 있습니다. 기본 비밀번호는 없습니다.</p>
+</div>
+<script>
+const isPin = document.body.dataset.login === 'pin';
+const [field, button, said] = ['password', 'loginBtn', 'err'].map((id) => document.getElementById(id));
+if (isPin) Object.assign(field, { inputMode: 'numeric', maxLength: 4 });
+const REFUSED = { 429: '시도가 너무 많습니다. 잠시 후 다시 시도하세요.', 503: '접속 비밀번호가 설정되지 않아 Hue OS가 꺼져 있습니다.' };
+
+async function login(event) {
+  event?.preventDefault();
+  if (button.disabled || !field.value) return;
+  button.disabled = true;
+  button.textContent = '로그인중...';
+  said.textContent = '로그인 중...';
+  try {
+    const reply = await fetch('/api/hue-os/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: field.value }) });
+    if ((await reply.json()).ok) return location.reload();
+    said.textContent = REFUSED[reply.status] ?? '비밀번호가 맞지 않습니다.';
+    field.select();
+  } catch (error) {
+    said.textContent = `로그인 실패: ${error.message}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Enter';
+  }
+}
+document.getElementById('login').addEventListener('submit', login);
+field.addEventListener('input', () => {
+  said.textContent = '';
+  if (!isPin) return;
+  field.value = field.value.replace(/\D/g, '').slice(0, 4);
+  if (field.value.length === 4) login();
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Bank</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#08090c;--bg-card:rgba(14,16,22,0.85);--bg-glass:rgba(20,24,36,0.6);--bg-hover:rgba(30,36,52,0.7);
+  --border:rgba(255,255,255,0.06);--border-hover:rgba(255,255,255,0.12);
+  --text:#d4d8e8;--text-dim:#6b7394;--text-bright:#f0f2fa;
+  --accent:#6c8aff;--accent-glow:rgba(108,138,255,0.15);--accent2:#34d399;--warn:#f59e0b;
+  --mono:'JetBrains Mono',monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box;font-family:inherit}
+html{font-size:15px}
+body{font-family:'Outfit',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;
+  background-image:radial-gradient(ellipse 80% 60% at 50% -20%, rgba(108,138,255,0.06), transparent),
+    radial-gradient(ellipse 60% 40% at 80% 100%, rgba(52,211,153,0.04), transparent)}
+::selection{background:var(--accent);color:#fff}
+::placeholder{color:var(--text-dim)}
+::-webkit-scrollbar{width:6px}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.1);border-radius:3px}
+
+.header{padding:20px 32px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);
+  backdrop-filter:blur(20px);position:sticky;top:0;z-index:100;background:rgba(8,9,12,0.8)}
+.logo{display:flex;align-items:center;gap:12px}
+.logo-icon{width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#a78bfa);
+  display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;color:#fff}
+.logo h1{font-size:20px;font-weight:600;color:var(--text-bright);letter-spacing:-0.5px}
+.header-stats{display:flex;gap:20px}
+.stat{text-align:right}
+.stat-value{font-family:var(--mono);font-size:18px;font-weight:500;color:var(--text-bright)}
+.stat-label{font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.5px}
+
+.tabs{display:flex;gap:4px;padding:12px 32px;border-bottom:1px solid var(--border);background:rgba(8,9,12,0.5)}
+.tab{padding:8px 20px;cursor:pointer;border-radius:20px;color:var(--text-dim);font-size:13px;font-weight:500;transition:all 0.2s;letter-spacing:0.2px}
+.tab:hover{color:var(--text);background:var(--bg-glass)}
+.tab.active{color:var(--accent);background:var(--accent-glow);font-weight:600}
+#content{padding:24px 32px;animation:fadeIn 0.3s ease}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+.controls{display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap}
+.search-input,.ss-trigger{background:var(--bg-glass);border:1px solid var(--border);border-radius:20px;backdrop-filter:blur(10px);transition:all 0.2s}
+.search-input{flex:1;min-width:240px;color:var(--text-bright);padding:10px 16px;font-size:14px}
+.search-input:focus,details[open] .ss-trigger{border-color:var(--accent);outline:none;box-shadow:0 0 0 3px var(--accent-glow)}
+.btn{background:linear-gradient(135deg,var(--accent),#818cf8);color:#fff;border:none;padding:10px 24px;border-radius:20px;cursor:pointer;
+  font-size:13px;font-weight:600;transition:all 0.2s;letter-spacing:0.3px}
+.btn:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(108,138,255,0.3)}
+.btn-ghost{background:var(--bg-glass);color:var(--text);border:1px solid var(--border);font-weight:500}
+.btn-ghost:hover{border-color:var(--border-hover);box-shadow:0 2px 8px rgba(0,0,0,0.3)}
+.back{margin-bottom:16px}
+h2{font-size:18px;font-weight:600;color:var(--text-bright);margin-bottom:16px;overflow-wrap:anywhere}
+
+.sort-bar{display:flex;align-items:center;gap:4px;margin-bottom:20px;background:var(--bg-glass);border:1px solid var(--border);border-radius:20px;padding:3px;width:fit-content}
+.sort-btn{padding:6px 16px;border-radius:17px;border:none;background:transparent;color:var(--text-dim);font-size:12px;font-weight:500;cursor:pointer;transition:all 0.2s;letter-spacing:0.2px}
+.sort-btn:hover{color:var(--text)}
+.sort-btn.active{background:var(--accent-glow);color:var(--accent);font-weight:600}
+.group{margin-bottom:28px}
+.group-title{font-size:12px;font-weight:600;color:var(--text-dim);text-transform:uppercase;letter-spacing:1.5px;margin-bottom:12px;display:flex;align-items:center;gap:10px}
+.group-title::after{content:'';flex:1;height:1px;background:var(--border)}
+.group-count{font-family:var(--mono);font-size:11px;background:var(--bg-glass);padding:2px 10px;border-radius:10px;font-weight:400}
+
+.project-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
+.project-card{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:16px 18px;cursor:pointer;transition:all 0.25s;
+  position:relative;overflow:hidden;display:flex;flex-direction:column}
+.project-card::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--accent),var(--accent2));opacity:0;transition:opacity 0.25s}
+.project-card:hover{border-color:var(--border-hover);transform:translateY(-2px);box-shadow:0 8px 32px rgba(0,0,0,0.4)}
+.project-card:hover::before{opacity:1}
+.project-name{font-size:14px;font-weight:600;color:var(--text-bright);margin-bottom:2px;word-break:break-all;line-height:1.4}
+.project-path{font-size:11px;color:var(--text-dim);margin-bottom:8px;font-family:var(--mono);opacity:0.7;word-break:break-all}
+.project-prompt{flex:1;font-size:12px;color:var(--text-dim);margin-bottom:10px;line-height:1.5;max-height:36px;overflow:hidden;font-style:italic;opacity:0.8}
+.project-meta{display:flex;justify-content:space-between;align-items:center;margin-top:auto}
+.project-stat{font-family:var(--mono);font-size:12px;color:var(--accent);font-weight:500}
+.project-date{font-size:11px;color:var(--text-dim)}
+
+.result-count{font-family:var(--mono);font-size:13px;color:var(--text-dim);margin-bottom:16px}
+.exchange-list{display:flex;flex-direction:column;gap:6px}
+.exchange-item{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:14px 18px;cursor:pointer;transition:all 0.2s}
+.exchange-item:hover{border-color:var(--border-hover);background:var(--bg-hover)}
+.exchange-msg{font-size:13px;color:var(--text-bright);margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:72px;overflow:hidden;line-height:1.5}
+.exchange-meta{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:11px;color:var(--text-dim);overflow-wrap:anywhere}
+.project-tag{color:var(--accent);font-weight:500}
+.pagination{display:flex;gap:10px;padding:20px 0;justify-content:center;align-items:center}
+.page-info{color:var(--text-dim);font-size:13px;font-family:var(--mono)}
+
+.detail-view{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:24px}
+.detail-header{display:flex;gap:16px;margin-bottom:20px;flex-wrap:wrap;font-size:12px;color:var(--text-dim)}
+.detail-header span{background:var(--bg-glass);padding:4px 12px;border-radius:16px;overflow-wrap:anywhere}
+.msg-block{padding:16px;border-radius:8px;margin-bottom:10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.7;max-height:500px;overflow-y:auto}
+.msg-user{background:rgba(108,138,255,0.06);border-left:3px solid var(--accent)}
+.msg-assistant{background:rgba(52,211,153,0.05);border-left:3px solid var(--accent2)}
+.msg-tool{background:rgba(245,158,11,0.05);border-left:3px solid var(--warn);font-family:var(--mono);font-size:12px;padding:10px 14px;margin:4px 0}
+.msg-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;display:block;color:var(--warn)}
+.msg-user .msg-label{color:var(--accent)}
+.msg-assistant .msg-label{color:var(--accent2)}
+
+details{position:relative;width:260px;min-width:0}
+.ss-trigger{display:block;position:relative;color:var(--text);padding:10px 36px 10px 16px;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-trigger:hover{border-color:var(--border-hover)}
+.ss-trigger::after{content:'';position:absolute;right:14px;top:50%;transform:translateY(-25%);border:5px solid transparent;border-top-color:var(--text-dim);transition:transform 0.2s}
+details[open] .ss-trigger{border-radius:20px 20px 0 0}
+details[open] .ss-trigger::after{transform:translateY(-75%) rotate(180deg)}
+.ss-dropdown{position:absolute;top:100%;left:0;right:0;background:#0e1016;border:1px solid var(--accent);border-top:none;border-radius:0 0 12px 12px;
+  overflow:hidden;z-index:200;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,0.5)}
+.ss-search{background:var(--bg-glass);border:none;border-bottom:1px solid var(--border);color:var(--text-bright);padding:10px 14px;font-size:13px;outline:none}
+.ss-list{overflow-y:auto;max-height:264px}
+.ss-option{padding:8px 14px;cursor:pointer;font-size:13px;color:var(--text);transition:background 0.15s;display:flex;justify-content:space-between;align-items:center;overflow-wrap:anywhere}
+.ss-option:hover{background:var(--bg-hover);color:var(--text-bright)}
+.ss-option.selected{color:var(--accent);font-weight:500}
+.ss-count{flex:none;margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--text-dim)}
+.ss-empty{padding:12px 14px;font-size:12px;color:var(--text-dim);text-align:center;font-style:italic}
+
+@media(max-width:768px){
+  .header{padding:14px 16px;flex-direction:column;gap:12px;align-items:flex-start}
+  .header-stats{flex-wrap:wrap;gap:10px 16px}
+  .stat{text-align:left}
+  .stat-value{font-size:15px}
+  .tabs{padding:8px 16px;overflow-x:auto}
+  #content{padding:16px}
+  .project-grid{grid-template-columns:1fr}
+  .controls{flex-direction:column}
+  .search-input,details{width:100%;min-width:0}
+}
+</style>
+</head>
+<body>
+<div class="header">
+  <div class="logo"><div class="logo-icon">M</div><h1>Memory Bank</h1></div>
+  <div class="header-stats" id="stats"></div>
+</div>
+<div class="tabs">
+  <div class="tab active" data-tab="projects">Projects</div>
+  <div class="tab" data-tab="search">Search</div>
+  <div class="tab" data-tab="prompts">User Prompts</div>
+</div>
+<div id="content"></div>
+
+<script>
+const $ = (selector, root = document) => root.querySelector(selector);
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => `&#${character.charCodeAt()};`);
+const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max)}...` : text);
+const content = $('#content');
+
+async function api(name, params) {
+  const reply = await fetch(`/api/${name}?${new URLSearchParams(params)}`);
+  const body = await reply.json();
+  if (!reply.ok) throw new Error(body.message ?? body.error);
+  return body;
+}
+/** What is to be shown next. When something else has been asked for before it is there, it never comes. */
+let asked = 0;
+async function view(name, params) {
+  const mine = ++asked;
+  const body = await api(name, params);
+  return mine === asked ? body : new Promise(() => {});
+}
+addEventListener('unhandledrejection', ({ reason }) => { content.innerHTML = `<div class="result-count">${esc(reason?.message ?? reason)}</div>`; });
+
+// A project is named by a slug of its folder. The path of that is known when a turn says where it was.
+let projects = [];
+const folders = new Map();
+async function loadProjects() {
+  projects = await view('projects');
+  for (const { project, real_path: folder } of projects) folders.set(project, folder ?? project);
+}
+const folderOf = (project) => folders.get(project) ?? project;
+const shortPath = (project) => folderOf(project).replace(/^\/(?:Users|home)\/[^/]+\//, '~/');
+const GROUPS = { 'bs-hanyang': 'BS Hanyang', bs: 'BS Hanyang', 'hugh-soft': 'Hugh Soft', hugh: 'Hugh Soft' };
+function groupOf(project) {
+  const name = /\/Project\/([^/]+)/.exec(folderOf(project))?.[1];
+  return name ? GROUPS[name] ?? name : /plugins|\.claude/.test(folderOf(project)) ? 'Plugins' : 'Other';
+}
+
+const dateOf = (time) => { const date = new Date(time); return `${date.toLocaleDateString('ko-KR')} ${date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`; };
+function since(time) {
+  const minutes = Math.floor((Date.now() - new Date(time)) / 60_000);
+  const [hours, days] = [Math.floor(minutes / 60), Math.floor(minutes / 1440)];
+  return minutes < 60 ? `${minutes}m ago` : hours < 24 ? `${hours}h ago` : days < 7 ? `${days}d ago` : dateOf(time);
+}
+
+const ORDERS = {
+  last_seen: ['Latest', (a, b) => new Date(b.last_seen) - new Date(a.last_seen)],
+  count: ['Most', (a, b) => b.count - a.count],
+  name: ['A-Z', (a, b) => shortPath(a.project).localeCompare(shortPath(b.project))],
+};
+let order = 'last_seen';
+const card = ({ project, last_prompt: said, count, last_seen: seen }) => `
+  <div class="project-card" data-project="${esc(project)}">
+    <div class="project-name">${esc(folderOf(project).split('/').filter(Boolean).at(-1) ?? project)}</div>
+    <div class="project-path">${esc(shortPath(project))}</div>
+    ${said ? `<div class="project-prompt">${esc(clip(said, 120))}</div>` : ''}
+    <div class="project-meta"><span class="project-stat">${count.toLocaleString()} exchanges</span><span class="project-date">${since(seen)}</span></div>
+  </div>`;
+async function showProjects() {
+  await loadProjects();
+  const groups = Map.groupBy(projects.toSorted(ORDERS[order][1]), ({ project }) => groupOf(project));
+  content.innerHTML = `<div class="sort-bar">${Object.entries(ORDERS).map(([name, [label]]) =>
+    `<button class="sort-btn${name === order ? ' active' : ''}" data-sort="${name}">${label}</button>`).join('')}</div>${[...groups].map(([group, items]) => `
+    <div class="group">
+      <div class="group-title">${esc(group)}<span class="group-count">${items.length} projects &middot; ${items.reduce((sum, { count }) => sum + count, 0).toLocaleString()} exchanges</span></div>
+      <div class="project-grid">${items.map(card).join('')}</div>
+    </div>`).join('')}`;
+}
+
+/** The list that is shown, to which the page of a turn leads back: where it is put, what is asked for, and what stands above it. */
+let list;
+async function showList(changes) {
+  list = { ...list, ...changes };
+  const { place, name, q, project, offset, head } = list;
+  const { total, limit, results } = await view(name === 'prompts' ? 'user-prompts' : 'search', { q, project, limit: 50, offset });
+  const step = (label, by, isThere) => (isThere ? `<button class="btn btn-ghost" data-offset="${offset + by}">${label}</button>` : '');
+  $(place).innerHTML = `${head}
+    <div class="result-count">${total.toLocaleString()} ${name} &middot; ${total > 0 ? `${offset + 1}-${Math.min(offset + limit, total)}` : 0}</div>
+    <div class="exchange-list">${results.map((turn) => `
+      <div class="exchange-item" data-id="${esc(turn.id)}">
+        <div class="exchange-msg">${esc(clip(turn.user_message, 300))}</div>
+        <div class="exchange-meta"><span class="project-tag">${esc(shortPath(turn.project))}</span><span>${since(turn.timestamp)}</span></div>
+      </div>`).join('')}</div>
+    <div class="pagination">${step('Prev', -limit, offset > 0)}
+      <span class="page-info">Page ${Math.floor(offset / limit) + 1}/${Math.max(1, Math.ceil(total / limit))}</span>${step('Next', limit, offset + limit < total)}</div>`;
+}
+
+async function showTurn(id) {
+  const { exchange: turn, tools } = await view('exchange', { id });
+  const block = (kind, text) => `<div class="msg-block msg-${kind}">${text}</div>`;
+  $(list.place).innerHTML = `<button class="btn btn-ghost back" id="detailBack">Back</button>
+    <div class="detail-view">
+      <div class="detail-header">${[shortPath(turn.project), dateOf(turn.timestamp), turn.git_branch].filter(Boolean).map((text) => `<span>${esc(text)}</span>`).join('')}</div>
+      ${block('user', `<span class="msg-label">User</span>${esc(turn.user_message)}`)}
+      ${block('assistant', `<span class="msg-label">Assistant</span>${esc(clip(turn.assistant_message, 4000))}`)}
+      ${tools.length > 0 ? `<span class="msg-label">Tool Calls (${tools.length})</span>` : ''}
+      ${tools.map((tool) => block('tool', `<strong>${esc(tool.tool_name)}</strong>${tool.is_error ? ' [ERROR]' : ''}\n${esc(clip(tool.tool_input, 300))}`)).join('')}
+    </div>`;
+}
+
+async function showSearch(name) {
+  content.innerHTML = `<div class="controls">
+      <input type="search" class="search-input" placeholder="Search ${name === 'prompts' ? 'user prompts' : 'all conversations'}...">
+      <details><summary class="ss-trigger">All Projects</summary>
+        <div class="ss-dropdown"><input type="text" class="ss-search" placeholder="Search projects..."><div class="ss-list"></div></div></details>
+      <button class="btn" id="searchBtn">Search</button></div>
+    <div id="results"></div>`;
+  $('.search-input').focus();
+  $('details').ontoggle = () => { if ($('details').open) { $('.ss-search').value = ''; showOptions(); $('.ss-search').focus(); } };
+  await showList({ place: '#results', name, q: '', project: '', offset: 0, head: '' });
+}
+const search = () => showList({ q: $('.search-input').value, offset: 0 });
+function showOptions() {
+  const wanted = $('.ss-search').value.toLowerCase();
+  const options = [{ project: '', label: 'All Projects' }, ...projects.map(({ project, count }) => ({ project, count, label: shortPath(project) }))];
+  $('.ss-list').innerHTML = options.filter(({ label }) => label.toLowerCase().includes(wanted)).map(({ project, count, label }) => `
+    <div class="ss-option${project === list.project ? ' selected' : ''}" data-choose="${esc(project)}"><span>${esc(label)}</span>${count ? `<span class="ss-count">${count.toLocaleString()}</span>` : ''}</div>`)
+    .join('') || '<div class="ss-empty">No projects found</div>';
+}
+
+const TABS = { projects: showProjects, search: () => showSearch('results'), prompts: () => showSearch('prompts') };
+/** What a click on an element with such data does. */
+const CLICKS = {
+  tab(name) {
+    document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
+    return TABS[name]();
+  },
+  sort(name) { order = name; return showProjects(); },
+  project: (project) => showList({
+    place: '#content', name: 'results', q: '', project, offset: 0, head: `<button class="btn btn-ghost back" data-tab="projects" id="backBtn">Back to Projects</button><h2>${esc(shortPath(project))}</h2>`,
+  }),
+  offset: (offset) => showList({ offset: Number(offset) }),
+  id: showTurn,
+  choose(project) {
+    $('.ss-trigger').textContent = project ? shortPath(project) : 'All Projects';
+    $('details').open = false;
+    return showList({ q: $('.search-input').value, project, offset: 0 });
+  },
+};
+document.addEventListener('click', ({ target }) => {
+  if ($('details')?.contains(target) === false) $('details').open = false;
+  if (target.id === 'searchBtn') return search();
+  if (target.id === 'detailBack') return showList();
+  const element = target.closest(Object.keys(CLICKS).map((name) => `[data-${name}]`).join());
+  const name = element && Object.keys(CLICKS).find((data) => data in element.dataset);
+  if (name) return CLICKS[name](element.dataset[name]);
+});
+document.addEventListener('keydown', ({ target, key }) => {
+  if (target.matches('.search-input') && key === 'Enter') return search();
+  if (target.matches('.ss-search') && key === 'Escape') $('details').open = false;
+  if (target.matches('.ss-search') && key === 'Enter') $('.ss-option')?.click();
+});
+document.addEventListener('input', ({ target }) => { if (target.matches('.ss-search')) showOptions(); });
+
+api('stats').then((stats) => {
+  $('#stats').innerHTML = [[stats.total, 'exchanges'], [stats.projects, 'projects'], [stats.tools, 'tool calls']]
+    .map(([count, label]) => `<div class="stat"><div class="stat-value">${count.toLocaleString()}</div><div class="stat-label">${label}</div></div>`).join('');
+});
+showProjects();
+</script>
+</body>
+</html>

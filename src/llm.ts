@@ -100,11 +100,13 @@ interface Question {
   maxTokens: number;
   /** The settings of the session a shared server asks for. A process of its own has them in its environment. */
   childEnv?: Readonly<Record<string, string>> | null;
+  /** Instead of MEMORY_BANK_FACT_MODEL. */
+  model?: string;
 }
 
 /** Ask through the Agent SDK (the subscription of the user's Claude Code) or, when that fails and there is a key, the API. */
-async function askOnce({ system, text, maxTokens, childEnv }: Question, stop: AbortController): Promise<string> {
-  const model = process.env.MEMORY_BANK_FACT_MODEL?.trim() || DEFAULT_LLM_MODEL;
+async function askOnce({ system, text, maxTokens, childEnv, model: wanted }: Question, stop: AbortController): Promise<string> {
+  const model = wanted || process.env.MEMORY_BANK_FACT_MODEL?.trim() || DEFAULT_LLM_MODEL;
   const own: Record<string, string | undefined> = process.env;
   const llmEnv = childEnv ? { ...own, ...childEnv } : own;
   let result: SDKResultMessage | undefined;
@@ -171,12 +173,12 @@ async function askInTime(question: Question): Promise<string> {
  * (MEMORY_BANK_LLM_RETRIES) unless the request itself was refused.
  */
 export async function callHaiku(
-  systemPrompt: string, userMessage: string, maxTokens: number = 2048, opts: { childEnv?: Readonly<Record<string, string>> | null } = {},
+  systemPrompt: string, userMessage: string, maxTokens: number = 2048, opts: Pick<Question, 'childEnv' | 'model'> = {},
 ): Promise<string> {
   const attempts = 1 + boundedCount(process.env.MEMORY_BANK_LLM_RETRIES?.trim(), 2, MAX_RETRIES);
   for (let n = 1; ; n++) {
     try {
-      const answer = await askInTime({ system: systemPrompt, text: userMessage, maxTokens, childEnv: opts.childEnv });
+      const answer = await askInTime({ system: systemPrompt, text: userMessage, maxTokens, ...opts });
       if (answer.trim()) return answer;
       throw new EmptyLlmResponseError(`LLM returned an empty response (attempt ${n}/${attempts})`);
     } catch (error) {

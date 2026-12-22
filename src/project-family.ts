@@ -13,7 +13,7 @@ import path from 'node:path';
  */
 
 /** Where worktrees are put inside a repository. */
-export const WORKTREE_CONTAINERS: readonly string[] = Object.freeze(['/.auto-issue-worktrees/', '/.claude/worktrees/']);
+export const WORKTREE_CONTAINERS: readonly string[] = Object.freeze(['/.auto-issue-worktrees/', '/.claude/worktrees/', '/.worktrees/']);
 
 /** Names that differ in the form of their letters are one name, and on these systems also those that differ in case. */
 const fold = (name: string): string => (['darwin', 'win32'].includes(process.platform) ? name.toLowerCase() : name).normalize('NFC');

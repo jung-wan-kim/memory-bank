@@ -18,10 +18,12 @@ Three.js 포인트클라우드, 좌측 레일, 우측 슬라이드 상세 패널
 ```
 generate-data.mjs   DB(read-only) → data.json 생성기
 data.json           생성된 그래프 데이터 (gitignore — 개인 fact 포함, 로컬 생성)
-index.html          UI (디자인/레이아웃)
-app.js              Three.js galaxy 렌더 엔진
+index.html          화면 배치와 모양
+app.js              패널 · 검색 · 필터
+facts.js            data.json 을 읽어 거르고 찾는 부분 (화면 없이 시험된다)
+galaxy.js           Three.js 로 그리는 부분
+orbit.js            회전 · 확대 · 이동
 three.min.js        Three.js (vendored)
-orbit-controls.js   OrbitControls (vendored)
 ```
 
 ## 실행

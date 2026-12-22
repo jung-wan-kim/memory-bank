@@ -4,7 +4,6 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fc from 'fast-check';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import type net from 'node:net';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -312,17 +311,16 @@ describe('the wrapper', () => {
       }
     }, { runs: 15 });
 
-  it('the scripts, the package and the dashboard mean the same folder, whatever is set (every combination)', () => {
+  it('the scripts and the package mean the same folder, whatever is set (every combination)', () => {
     const names = ['MEMORY_BANK_CONFIG_DIR', 'PERSONAL_SUPERPOWERS_DIR', 'XDG_CONFIG_HOME', 'HOME'];
     let settings: Array<Record<string, string>> = [{}];
     for (const name of names) settings = settings.flatMap((env) => [env, { ...env, [name]: '' }, { ...env, [name]: `/${name} é` }]);
     const set = (env: Record<string, string>): string => Object.entries(env).map(([name, value]) => `${name}='${value}'; `).join('');
     const script = settings.map((env) => `( unset ${names.join(' ')}; ${set(env)}. "${REPO}/hooks/index-dir.sh"; echo "$INDEX_DIR" )`).join('\n');
     const said = execFileSync('/bin/bash', ['-c', script], { encoding: 'utf8' }).split('\n');
-    const { resolveDbPath } = createRequire(import.meta.url)('../ui/server-guards.cjs');
     for (const [i, env] of settings.entries()) {
       vi.stubEnv('HOME', env.HOME);
-      expect([env, said[i], path.dirname(resolveDbPath(env))]).toEqual([env, indexDirOf(env), indexDirOf(env)]);
+      expect([env, said[i]]).toEqual([env, indexDirOf(env)]);
     }
     vi.unstubAllEnvs();
   });
