@@ -10,15 +10,21 @@ export function isRunning(pid: number): boolean {
 }
 
 /** What `ps` says about one process; '' when there is none or `ps` cannot say. */
-const ps = (field: 'command' | 'lstart', pid: number): string => spawnSync('ps', ['-ww', '-o', `${field}=`, '-p', String(pid)], {
+const ps = (pid: number, ...fields: string[]): string => spawnSync('ps', ['-ww', ...fields.flatMap((field) => ['-o', `${field}=`]), '-p', String(pid)], {
   env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8', timeout: 2_000,
 }).stdout?.trim() ?? '';
 
 /** The command line of a process, whole. */
-export const commandLineOf = (pid: number): string => ps('command', pid);
+export const commandLineOf = (pid: number): string => ps(pid, 'command');
 
-/** Whether the process of this pid began after `time`: the pid was given out again. False when that cannot be told. */
-export const startedAfter = (pid: number, time: number): boolean => Date.parse(`${ps('lstart', pid)} UTC`) > time + 2_000;
+/**
+ * Whether the process of this pid began after `time`: the pid was given out again. One that has ended counts too: it keeps
+ * its pid until its parent asks for it, which nobody does in a container without an init. False when that cannot be told.
+ */
+export function startedAfter(pid: number, time: number): boolean {
+  const [state, ...began] = ps(pid, 'stat', 'lstart').split(/ +/);
+  return state.startsWith('Z') || Date.parse(`${began.join(' ')} UTC`) > time + 2_000;
+}
 
 /** End a process: it is asked to, and killed when it has not gone after a while. Whether it is gone. */
 export async function endProcess(pid: number, patienceMs = 3_000): Promise<boolean> {

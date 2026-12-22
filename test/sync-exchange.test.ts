@@ -497,7 +497,8 @@ describe('what an export leaves in the folder', () => {
     'an index of an older version': { keeps: true, happen: ({ db }, n) => { db.exec(n % 2 ? 'DROP INDEX IF EXISTS idx_facts_active' : 'CREATE INDEX IF NOT EXISTS idx_facts_active ON facts(is_active)'); } },
     'a fact lost and another one come': { happen: ({ db }, n) => { db.exec(`DELETE FROM facts WHERE id = (SELECT max(id) FROM facts WHERE id >= 'z')`); insert(db, 'facts', fact(`z${n}`, `Z ${n}`)); } },
     'a file touched': { happen: (d, n) => fs.utimesSync(fileOf(d, NAMES[n % 4]), 1, 1) },
-    'a file with another byte': { happen: (d, n) => fs.writeFileSync(fileOf(d, NAMES[n % 4]), textOf(d, NAMES[n % 4]).replace(/[aeiou\n]/, 'X')) },
+    // Some time later: Linux gives what is written within a few milliseconds the same time.
+    'a file with another byte': { happen: (d, n) => { const file = fileOf(d, NAMES[n % 4]); fs.writeFileSync(file, textOf(d, NAMES[n % 4]).replace(/[aeiou\n]/, 'X')); fs.utimesSync(file, 1, 2 + n); } },
     'half a file': { happen: (d, n) => fs.truncateSync(fileOf(d, NAMES[n % 4]), fs.statSync(fileOf(d, NAMES[n % 4])).size >> 1) },
     'no file': { happen: (d, n) => fs.rmSync(fileOf(d, NAMES[n % 4])) },
     'a line of another device': { happen: (d) => fs.appendFileSync(fileOf(d, FACTS), `${JSON.stringify(fact('far', 'Said far away'))}\n`) },
@@ -577,7 +578,7 @@ describe('what an export leaves in the folder', () => {
       insert(device.db, 'facts', fact('a', 'Use hooks'));
       exportForSync();
       const file = fileOf(device, name);
-      for (const obstacle of [() => fs.mkdirSync(file), () => fs.symlinkSync(name, file), () => fs.writeFileSync(file, 'x', { mode: 0 })]) {
+      for (const obstacle of [() => fs.mkdirSync(file), () => fs.symlinkSync(name, file), () => fs.writeFileSync(file, 'another', { mode: 0 })]) {
         fs.rmSync(file, { recursive: true });
         obstacle();
         const before = fs.lstatSync(file);

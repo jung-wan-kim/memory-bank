@@ -93,5 +93,16 @@
     "source": "src/pid-lock.ts",
     "from": "isRunning(pid) && !startedAfter(pid, Date.now() - ageMs)",
     "to": "!startedAfter(pid, Date.now() - ageMs)"
+  },
+  {
+    "id": "ended-and-not-collected-has-it",
+    "bugs": [
+      "I-linux-01"
+    ],
+    "test": "test/pid-lock-real.test.ts",
+    "name": "that a process has which ended",
+    "source": "src/proc.ts",
+    "from": "state.startsWith('Z') || ",
+    "to": ""
   }
 ]

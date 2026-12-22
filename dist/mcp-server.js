@@ -126,13 +126,16 @@ function isRunning(pid) {
     return error.code === "EPERM";
   }
 }
-var ps = (field, pid) => spawnSync2("ps", ["-ww", "-o", `${field}=`, "-p", String(pid)], {
+var ps = (pid, ...fields) => spawnSync2("ps", ["-ww", ...fields.flatMap((field) => ["-o", `${field}=`]), "-p", String(pid)], {
   env: { PATH: "/bin:/usr/bin", LC_ALL: "C", TZ: "UTC" },
   encoding: "utf8",
   timeout: 2e3
 }).stdout?.trim() ?? "";
-var commandLineOf = (pid) => ps("command", pid);
-var startedAfter = (pid, time) => Date.parse(`${ps("lstart", pid)} UTC`) > time + 2e3;
+var commandLineOf = (pid) => ps(pid, "command");
+function startedAfter(pid, time) {
+  const [state, ...began] = ps(pid, "stat", "lstart").split(/ +/);
+  return state.startsWith("Z") || Date.parse(`${began.join(" ")} UTC`) > time + 2e3;
+}
 function packageAt(dir) {
   try {
     const read2 = JSON.parse(fs3.readFileSync(path4.join(dir, "package.json"), "utf8"));

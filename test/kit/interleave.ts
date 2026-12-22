@@ -257,12 +257,12 @@ export const takesConnections = (file: string, pid: number): void => {
 /** The process is killed here. */
 export const die = (): void => { step(() => { remember('dead'); state.dead = state.dead.map((d, i) => d || i === self); }); };
 
-/** `ps -o lstart= -p <pid>`: when that process began. */
+/** `ps -o stat= -o lstart= -p <pid>`: that it runs, and when it began. */
 export const processModule = {
   spawnSync: (_: string, args: string[]) => ({ stdout: step(() => {
     const pid = Number(args.at(-1));
     const began = others[pid] ?? actors.find((a) => a.pid === pid)?.began ?? 0;
-    return new Date(began).toUTCString().replace(' GMT', '');
+    return `S ${new Date(began).toUTCString().replace(' GMT', '')}`;
   }) }),
 };
 

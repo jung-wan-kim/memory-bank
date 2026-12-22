@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { spawn } from 'node:child_process';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import * as fc from 'fast-check';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { takeLock } from '../src/pid-lock.js';
 import { explore, fsModule } from './kit/interleave.js';
 import { forAll } from './kit/property.js';
@@ -30,7 +31,7 @@ function outcomes(calls: Call[], on: Record<string, (...args: unknown[]) => unkn
       const value = on[op](...args.map((a) => (typeof a === 'string' && a.startsWith('/r') ? root + a.slice(2) : a)));
       return op === 'statSync' ? (value as fs.Stats).isDirectory() : op === 'mkdirSync' ? null : value ?? null;
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code;
+      return process.platform === 'darwin' ? (error as NodeJS.ErrnoException).code : 'fails'; // of two reasons Linux may name the other one
     }
   });
 }
@@ -40,10 +41,9 @@ describe('the lock on a real disk', () => {
     let inMemory: unknown;
     await explore({ files: { '/r': null }, processes: [{ pid: 1, run: () => outcomes(calls, fsModule as never, '/r') }],
       atEnd: ({ done, files }) => { inMemory = [done.get(1), Object.keys(files).sort()]; } });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-fs-'));
+    const root = tempDir('fs');
     const real = outcomes(calls, fs as never, root);
     const left = ['/r', ...(fs.readdirSync(root, { recursive: true }) as string[]).map((f) => `/r/${f}`)].sort();
-    fs.rmSync(root, { recursive: true });
     expect(inMemory).toEqual([real, left]);
   }, { runs: 500 });
 
@@ -56,9 +56,16 @@ describe('the lock on a real disk', () => {
     });
     expect(isFree).toEqual([true, false]);
   });
+  it('that a process has which ended, and whose parent never asks for it, is free', async () => {
+    const parent = spawn('sh', ['-c', ': & echo $!; exec sleep 60']);
+    onTestFinished(() => { parent.kill(); });
+    const lock = path.join(tempDir('lock'), 'l');
+    fs.writeFileSync(lock, String((await once(parent.stdout, 'data'))[0]));
+    await vi.waitFor(() => expect(takeLock(lock).acquired).toBe(true));
+  });
 
   it.each([false, true])('eight processes that find the same dead lock hold it one after the other (directory: %s)', async (directory) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-lock-'));
+    const dir = tempDir('lock');
     const lock = path.join(dir, 'l');
     if (directory) fs.mkdirSync(lock);
     fs.writeFileSync(directory ? path.join(lock, 'pid') : lock, '99999999');
@@ -70,15 +77,10 @@ describe('the lock on a real disk', () => {
       const from = Date.now();
       if (lock.acquired) { while (Date.now() < from + 100); console.log(JSON.stringify([from, Date.now()])); lock.release(); }
       else if (lock.problem) throw new Error(lock.problem);`;
-    const held = (await Promise.all(Array.from({ length: 8 }, () => new Promise<string>((resolve, reject) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['ignore', 'pipe', 'inherit'] });
-      let out = '';
-      child.stdout.on('data', (d) => { out += d; });
-      child.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(`exit ${code}`))));
-    })))).filter(Boolean).map((line) => JSON.parse(line) as [number, number]).sort((a, b) => a[0] - b[0]);
+    const ran = await Promise.all(Array.from({ length: 8 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', source])));
+    const held = ran.filter(({ stdout }) => stdout).map(({ stdout }) => JSON.parse(stdout) as [number, number]).sort((a, b) => a[0] - b[0]);
     expect(held.length).toBeGreaterThan(0);
     held.slice(1).forEach(([from], i) => expect(from).toBeGreaterThanOrEqual(held[i][1]));
     expect(fs.readdirSync(dir)).toEqual([]);
-    fs.rmSync(dir, { recursive: true });
   });
 });

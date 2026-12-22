@@ -71,7 +71,7 @@ describe('a node that can load the database module', () => {
 
   /** One that can: it says so, notes what it is given, and is the one of this test, for which the module is as it is. */
   const bin = tempDir('bin');
-  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n[ "$1" = -p ] && exec echo 999\nshift 2\nprintf '%s\\n' "$*" >> "$NOTES"\nFITS=1 exec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n[ "$1" = -p ] && exec echo 999\n[ "$1" = --import ] && shift 2\nprintf '%s\\n' "$*" >> "$NOTES"\nFITS=1 exec "${process.execPath}" "$@"\n`, { mode: 0o755 });
   /** Under any other the module fails as one does that was compiled for the version 999. */
   putFile(path.join(bin, 'module.cjs'), `module.exports = class { constructor() { throw new Error(${JSON.stringify(abiError(999))}); } };`);
   putFile(path.join(bin, 'preload.mjs'), `import { registerHooks } from 'node:module';

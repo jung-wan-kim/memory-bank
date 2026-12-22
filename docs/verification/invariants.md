@@ -1,14 +1,14 @@
 # 숨은 조건과 결론
 
-코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
+코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈다. 그 뒤 리눅스에서 시험을 돌려 두 개를 더 찾았으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
 
-조건 388개의 결론:
+조건 390개의 결론:
 
 | 결론 | z3: 모든 값 | 모든 끼어들기 | 전수 | 무작위 입력 | 사례 | 코드 구조로 논증 | 합 |
 |---|---|---|---|---|---|---|---|
-| 깨져 있어서 고쳤다 | 5 | 35 | 75 | 175 | 16 | 7 | 313 |
+| 깨져 있어서 고쳤다 | 5 | 35 | 75 | 175 | 17 | 7 | 314 |
 | 성립한다 | 1 | 9 | 27 |  |  | 16 | 53 |
-| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 21 | 22 |
+| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 22 | 23 |
 
 "z3" 는 모든 값에 대한 증명이다. "모든 끼어들기" 와 "전수" 는 적힌 범위 안의 모든 경우를 실제 코드로 돌렸다는 뜻이다. "무작위 입력" 은 고친 뒤에 반례가 나오지 않았다는 뜻이고 증명이 아니다. "코드 구조로 논증" 은 사람이 읽고 따진 것이라 기계가 확인하지 않았다.
 
@@ -135,6 +135,8 @@
 | I-knowledge-87 | 프로젝트 범위가 있는 모든 질문에 대해 ask_avatar 가 고르는 사실은 그 범위(그 프로젝트와 전역)에서 문턱을 넘는 사실 가운데 가장 가까운 10개다. 상한 때문에 덜 찾았으면 그렇다고 말한다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `facts.test.ts` rests on the facts it names among those it was shown, is as sure as it says if that is a number up to one, and a failure is told as one, with the advice that helps and none of its words |
 | I-knowledge-88 | 완료(done)로 적힌 모든 교환 버전은 본문 전체가 추출 프롬프트에 들어갔다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 한 메시지가 2,000자를 넘으면 앞 500자와 뒤 1,500자만 모델에 간다. 호출 크기를 묶는 값이고 잘렸다는 표시가 프롬프트에 들어간다 |  |
 | I-knowledge-89 | 모든 동기화 파일 A, B 에 대해 A 를 두 번 가져온 DB 는 한 번 가져온 DB 와 같고, A 다음 B 와 B 다음 A 는 같은 문장과 같은 관계를 남긴다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `sync-exchange.test.ts` two devices leave the same sentences and relations on a third in either order, but for a SUPERSEDES that goes against another one |
+| I-linux-01 | 끝난 프로세스의 pid 에 `kill(pid, 0)` 을 보내면 실패한다. | 깨져 있어서 고쳤다 | 사례 | init 이 없는 컨테이너에서는 부모를 잃고 끝난 프로세스가 좀비로 남아 언제까지나 성공한다. 잠금을 쥔 채 강제로 끝난 작업자의 일이 컨테이너를 다시 띄울 때까지 멈췄다. 이제 `ps` 가 알려 주는 상태를 함께 본다 | `pid-lock-real.test.ts` that a process has which ended, and whose parent never asks for it, is free |
+| I-linux-02 | 같은 크기로 고쳐 쓴 파일은 고치기 전과 시각이 다르다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 리눅스는 파일의 시각을 몇 ms 눈금으로 적는다. 읽거나 내보낸 뒤 그 눈금 안에 같은 크기로 고쳐 쓰면 모른다. 대화 파일은 자라기만 하고, `sync/` 의 파일을 내보낸 직후 몇 ms 안에 같은 크기로 고치는 프로그램은 없다 |  |
 | I-process-01 | 래퍼를 지나는 모든 JSON-RPC 줄 L 과 L 의 바이트열을 파이프 조각으로 나누는 모든 방법에 대해, 래퍼가 반대쪽에 쓰는 줄은 L 과 바이트까지 같다. | 깨져 있어서 고쳤다 | 전수 |  | `wrapper.test.ts` arrive whole however their bytes are cut, up to one that is too long: every text of up to four signs |
 | I-process-02 | 모든 프롬프트에 대해, 주입 데몬이 답을 만들 때 읽는 DB·코드·주입 설정은 그 프롬프트를 낸 세션의 DB·코드·설정과 같다. 다시 말해 (색인 폴더, 버전)이 같은 두 서버는 MEMORY_BANK_DB_PATH 를 포함한 identity 환경과 dist 지문이 모두 같다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `inject-daemon.test.ts` each request has one answer, however it is cut into pieces and whatever comes after it |
 | I-process-03 | 래퍼가 오류로 답한 모든 요청 id 에 대해, 그 요청 줄은 그 뒤 어떤 자식에게도 전달되지 않고 클라이언트가 받는 응답은 정확히 하나다. | 깨져 있어서 고쳤다 | 전수 | 사건 여섯까지의 모든 순서 | `wrapper.test.ts` every order of events: one answer to each request, no request twice, the handshake first and once |

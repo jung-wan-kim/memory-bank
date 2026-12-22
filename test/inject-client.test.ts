@@ -272,16 +272,16 @@ describe('the wrapper', () => {
     expect(ran).toMatchObject({ out: `${said}\n`, err: '', status: 0 });
   }, { runs: 60 });
 
-  const end = fc.oneof(fc.nat(255).map((code) => `exit ${code}`), fc.constantFrom(1, 2, 3, 4, 6, 8, 9, 10, 11, 13, 15).map((signal) => `kill -${signal} $$`));
+  const end = fc.oneof(fc.nat(255).map((code) => `exit ${code}`), fc.constantFrom('HUP', 'INT', 'QUIT', 'ILL', 'ABRT', 'FPE', 'KILL', 'BUS', 'SEGV', 'PIPE', 'TERM').map((signal) => `kill -${signal} $$`));
   forAll('ends with 0 and says nothing, however its client ends; what the client said and what killed it is in the log', [end], async (how) => {
     for (const hash of ['abc', 'abd']) {
       const bin = program(path.join(config.index, 'bin'), `memory-bank-inject-client-${hash}`, `echo ${hash}; echo oops >&2; ${how}`);
       fs.writeFileSync(`${bin}.srchash`, hash);
     }
     expect(await wrap(pluginWith('abc'), { MEMORY_BANK_CONFIG_DIR: config.dir })).toMatchObject({ out: 'abc\n', err: '', status: 0 });
-    const isNamed = /kill -(?!2 |13 |15 )/.test(how); // of these three it depends on the bash
+    const isNamed = /kill -(?!INT|PIPE|TERM)/.test(how); // of these three it depends on the bash
     expect(read(config.index, 'logs/inject-context.err.log')).toMatch(isNamed ? /oops\n.*(Hang|Quit|Ill|Abo|Flo|Kill|Bus|Seg).*\n$/ : /oops\n(.*Term.*\n)?$/);
-  }, { runs: 24, examples: [['kill -11 $$'], ['kill -9 $$'], ['kill -13 $$'], ['exit 127']] });
+  }, { runs: 24, examples: [['kill -SEGV $$'], ['kill -KILL $$'], ['kill -PIPE $$'], ['exit 127']] });
 
   it('without one of its modules the hook ends well, and its log says why there is no block', async () => {
     for (const name of read(PLUGIN, 'dist/inject-fallback.js').match(/(?<=from '\.\/)[\w-]+\.js/g)!) {

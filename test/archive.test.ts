@@ -464,7 +464,7 @@ describe('what the index says of a conversation', () => {
   const CHANGES: Record<string, (file: string) => void> = {
     'grown': (file) => fs.appendFileSync(file, line('user', 'more')), 'gone': (file) => fs.rmSync(file), 'packed': (file) => fs.renameSync(file, `${file}.zst`),
     'another one': (file) => { fs.rmSync(file); fs.writeFileSync(file, turn('of another', 'conversation')); },
-    'edited in the middle': (file) => { const fd = fs.openSync(file, 'r+'); fs.writeSync(fd, 'X', 100); fs.closeSync(fd); },
+    'edited in the middle': (file) => { const fd = fs.openSync(file, 'r+'); fs.writeSync(fd, 'X', 100); fs.futimesSync(fd, 1, 1); fs.closeSync(fd); },
   };
   it.each(Object.entries(CHANGES))('is of the file that was read, and of none that is %s since: it is not written down, and no place in it counts', async (_, changes) => {
     const db = emptyDb();

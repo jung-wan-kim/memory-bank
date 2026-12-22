@@ -2,8 +2,11 @@
 export declare function isRunning(pid: number): boolean;
 /** The command line of a process, whole. */
 export declare const commandLineOf: (pid: number) => string;
-/** Whether the process of this pid began after `time`: the pid was given out again. False when that cannot be told. */
-export declare const startedAfter: (pid: number, time: number) => boolean;
+/**
+ * Whether the process of this pid began after `time`: the pid was given out again. One that has ended counts too: it keeps
+ * its pid until its parent asks for it, which nobody does in a container without an init. False when that cannot be told.
+ */
+export declare function startedAfter(pid: number, time: number): boolean;
 /** End a process: it is asked to, and killed when it has not gone after a while. Whether it is gone. */
 export declare function endProcess(pid: number, patienceMs?: number): Promise<boolean>;
 /** The package.json of an install, or null when it has none that can be read. */
