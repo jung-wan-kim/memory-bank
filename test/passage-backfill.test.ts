@@ -137,6 +137,6 @@ describe('passage backfill', () => {
     const index = path.join(process.env.MEMORY_BANK_CONFIG_DIR!, 'conversation-index');
     expect(fs.existsSync(path.join(index, 'passage-backfill.lock'))).toBe(false);
     fs.writeFileSync(path.join(index, 'passage-backfill.lock'), String(process.pid));
-    expect(run()).toMatch(/another run is in progress/);
+    expect(run()).toMatch(/another worker is running/);
   });
 });

@@ -28,7 +28,6 @@
  * (the parent hook runs with stdio ignored).
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { initDatabase } from '../dist/db.js';
@@ -37,77 +36,23 @@ import { getExtractionConfig, pendingExtractionCoreQuery } from '../dist/pending
 import { preindexSession } from '../dist/session-preindex.js';
 import { markSessionExcluded, stageSessionExclusion } from '../dist/session-exclusion.js';
 import { getIndexDir } from '../dist/paths.js';
+import { takeLock } from '../dist/pid-lock.js';
+import { messageOf, workerLog } from '../dist/worker.js';
 
-function log(line) {
-  const msg = `[${new Date().toISOString()}] ${line}`;
-  try {
-    fs.appendFileSync(path.join(getIndexDir(), 'fact-extract.log'), msg + '\n');
-  } catch {
-    // best-effort logging
-  }
-  console.log(msg);
-}
+const log = workerLog('fact-extract');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ---- 세션당 워커 하나 ---------------------------------------------------------
-// 중복 추출을 막는 것은 DB 의 claim 이다(runFactExtraction). 이 잠금은 그 앞 단계 —
-// 같은 세션의 두 번째 워커가 색인(임베딩)을 통째로 다시 하는 일 — 을 막는다.
-// 그래서 잠금을 쓸 수 없는 환경에서는 잠금 없이 진행한다(로그에 남긴다).
-
-/** 한 세션의 추출이 이보다 오래 걸리지는 않는다 — 넘으면 pid 가 재사용된 것으로 본다. */
-const LOCK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
-/** 잠금 파일이 생겼지만 내용이 아직 안 쓰인 틈. 이 안의 "내용 없음"은 주인 미상이지 stale 이 아니다. */
-const LOCK_WRITE_GRACE_MS = 60 * 1000; // fixed grace for an incompletely written lock, configurable-ok
-
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
-}
-
 /**
- * @returns {{ held: false, release: () => void, note?: string } | { held: true, pid: number | null }}
+ * One worker per session. What keeps a session from being extracted twice is its claim in the database
+ * (runFactExtraction); this lock only saves the second worker the indexing before it, so where no lock can be
+ * made the worker goes on without. The session id comes from the hook's input: it does not go into a file name as it is.
  */
-function acquireSessionLock(sessionId) {
-  let file;
-  try {
-    const dir = path.join(getIndexDir(), 'extract-locks');
-    fs.mkdirSync(dir, { recursive: true });
-    // 세션 id 는 훅 입력에서 온 값이라 파일 이름에 그대로 쓰지 않는다.
-    file = path.join(dir, `${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}.lock`);
-  } catch (e) {
-    return { held: false, release: () => {}, note: `lock unavailable (${e instanceof Error ? e.message : e})` };
-  }
-  const release = () => {
-    try {
-      if (parseInt(fs.readFileSync(file, 'utf8'), 10) === process.pid) fs.unlinkSync(file);
-    } catch { /* 이미 없거나 남의 것 */ }
-  };
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      fs.writeFileSync(file, `${process.pid}\n${new Date().toISOString()}\n${sessionId}\n`, { flag: 'wx' });
-      return { held: false, release };
-    } catch (e) {
-      if (e?.code !== 'EEXIST') {
-        return { held: false, release: () => {}, note: `lock unavailable (${e instanceof Error ? e.message : e})` };
-      }
-    }
-    // 누가 쥐고 있다 — 살아 있는 주인이면 양보하고, 죽은 주인의 것만 치운다.
-    let ageMs;
-    let pid = NaN;
-    try {
-      ageMs = Date.now() - fs.statSync(file).mtimeMs;
-      pid = parseInt(fs.readFileSync(file, 'utf8'), 10);
-    } catch {
-      continue; // 그사이 주인이 풀었다 — 다시 시도
-    }
-    const hasPid = Number.isInteger(pid) && pid > 0;
-    if (hasPid && pidAlive(pid) && ageMs < LOCK_MAX_AGE_MS) return { held: true, pid };
-    if (!hasPid && ageMs < LOCK_WRITE_GRACE_MS) return { held: true, pid: null };
-    try { fs.unlinkSync(file); } catch { /* 다른 워커가 먼저 치웠다 */ }
-  }
-  // 치우고 다시 만드는 사이 다른 워커가 거듭 잡았다 — 그쪽이 처리한다.
-  return { held: true, pid: null };
+function takeSessionLock(sessionId) {
+  const name = createHash('sha256').update(sessionId).digest('hex').slice(0, 32);
+  return takeLock(path.join(getIndexDir(), 'extract-locks', `${name}.lock`), {
+    text: `${process.pid}\n${new Date().toISOString()}\n${sessionId}\n`,
+  });
 }
 
 // ---- DB 열기 -------------------------------------------------------------------
@@ -152,7 +97,7 @@ function retryPathNote(db, sessionId) {
       : '공급자 일시 실패 — 예산 미소모. backfill 대상이 아님(주 교환 수 미달이거나 이전 마커가 복원됨): '
         + '이 세션의 다음 SessionEnd 전에는 다시 시도되지 않음';
   } catch (e) {
-    return `공급자 일시 실패 — 예산 미소모. backfill 대상 여부는 확인하지 못함(${e instanceof Error ? e.message : e})`;
+    return `공급자 일시 실패 — 예산 미소모. backfill 대상 여부는 확인하지 못함(${messageOf(e)})`;
   }
 }
 
@@ -170,7 +115,7 @@ function afterFailedPreindex(db, sessionId) {
   } catch (e) {
     return {
       extract: true,
-      line: `worker: WARN (preindex_failed) session=${sessionId} — backfill 대상 여부를 확인하지 못해(${e instanceof Error ? e.message : e}) `
+      line: `worker: WARN (preindex_failed) session=${sessionId} — backfill 대상 여부를 확인하지 못해(${messageOf(e)}) `
         + '색인된 만큼만 추출: 색인이 이 세션의 일부만 담고 있으면 나머지는 이 세션의 다음 SessionEnd 에서 추출',
     };
   }
@@ -200,18 +145,18 @@ async function main() {
     process.exit(0);
   }
 
-  const lock = acquireSessionLock(sessionId);
-  if (lock.held) {
+  const lock = takeSessionLock(sessionId);
+  if (lock.acquired) process.on('exit', lock.release);
+  else if (!lock.problem) {
     log(
       `worker: SKIPPED (already_running) session=${sessionId} reason=${reason} — `
-      + `같은 세션의 워커${lock.pid ? `(pid ${lock.pid})` : ''}가 처리 중`,
+      + `같은 세션의 워커${lock.holder?.pid ? `(pid ${lock.holder.pid})` : ''}가 처리 중`,
     );
     return;
   }
-  process.on('exit', lock.release);
 
   log(`worker: extracting session=${sessionId} project=${project} reason=${reason}`);
-  if (lock.note) log(`worker: ${lock.note} session=${sessionId} — 잠금 없이 진행(중복 추출은 DB claim 이 막는다)`);
+  if (lock.problem) log(`worker: lock unavailable (${lock.problem}) session=${sessionId} — 잠금 없이 진행(중복 추출은 DB claim 이 막는다)`);
 
   // 추출보다 색인이 먼저다. 색인은 SessionStart 의 sync 에서만 일어나므로, 이 단계가
   // 없으면 방금 끝난 세션은 색인 DB 에 교환이 0개이거나 일부만 있는 채로 추출된다.
@@ -220,13 +165,13 @@ async function main() {
   try {
     pre = await preindexSession(sessionId);
   } catch (e) {
-    pre = { status: 'failed', error: e instanceof Error ? e.message : String(e) };
+    pre = { status: 'failed', error: messageOf(e) };
   }
   if (pre?.status === 'excluded_marker') {
     try { stageSessionExclusion(sessionId); }
     catch (error) {
       // Still attempt the DB write. A full filesystem must never enable extraction.
-      log(`worker: ERROR (exclusion_not_staged) session=${sessionId}: ${error instanceof Error ? error.message : error}`);
+      log(`worker: ERROR (exclusion_not_staged) session=${sessionId}: ${messageOf(error)}`);
     }
   }
   log(`worker: preindex session=${sessionId} status=${pre?.status}${pre?.error ? ` — ${pre.error}` : ''}`);
@@ -235,11 +180,11 @@ async function main() {
   if (!opened.db) {
     const e = opened.error;
     if (pre?.status === 'excluded_marker') {
-      log(`worker: ERROR (db_open_failed) session=${sessionId}: ${e instanceof Error ? e.message : e} — excluded_marker, extraction skipped`);
+      log(`worker: ERROR (db_open_failed) session=${sessionId}: ${messageOf(e)} — excluded_marker, extraction skipped`);
       return;
     }
     log(
-      `worker: ERROR (db_open_failed) session=${sessionId}: ${e instanceof Error ? e.message : e} — `
+      `worker: ERROR (db_open_failed) session=${sessionId}: ${messageOf(e)} — `
       + `DB 를 열지 못함(${DB_OPEN_ATTEMPTS}회 시도). 선점 전이라 마커·재시도 예산은 그대로: `
       + '마커가 없는 세션이면 backfill 이 처리',
     );
@@ -265,7 +210,7 @@ async function main() {
         markSessionExcluded(db, sessionId);
         log(`worker: SKIPPED (excluded_marker) session=${sessionId}`);
       } catch (error) {
-        log(`worker: ERROR (exclusion_not_persisted) session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+        log(`worker: ERROR (exclusion_not_persisted) session=${sessionId}: ${messageOf(error)}`);
       }
       return;
     }
@@ -323,10 +268,10 @@ async function main() {
       const note = cls === 'provider_transient' ? retryPathNote(db, sessionId) : rep.note;
       log(
         `worker: ${rep.label} (${cls}) session=${sessionId}: `
-        + `${error instanceof Error ? error.message : error} — ${note}`,
+        + `${messageOf(error)} — ${note}`,
       );
     } catch (logErr) {
-      log(`worker: ERROR session=${sessionId}: ${error instanceof Error ? error.message : error} (분류 실패: ${logErr})`);
+      log(`worker: ERROR session=${sessionId}: ${messageOf(error)} (분류 실패: ${logErr})`);
     }
   } finally {
     try { db?.close(); } catch { /* ignore */ }
@@ -335,6 +280,6 @@ async function main() {
 
 // 최상위 rejection 도 훅 실패로 새지 않게 한다.
 main().catch((e) => {
-  try { log(`worker: FATAL ${e instanceof Error ? e.message : e}`); } catch { /* ignore */ }
+  try { log(`worker: FATAL ${messageOf(e)}`); } catch { /* ignore */ }
   process.exitCode = 0;
 });

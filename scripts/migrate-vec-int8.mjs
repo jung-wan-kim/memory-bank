@@ -38,10 +38,10 @@
 
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { embeddingToVecBlob, VEC_INT8_SCALE } from '../dist/db.js';
+import { lockVectorTables } from '../dist/worker.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..');
@@ -54,17 +54,6 @@ const REPO = path.resolve(__dirname, '..');
 // VEC_INT8_SCALE (getVecQuant reads the same constant when no row exists).
 const quant = (f32) => embeddingToVecBlob(Array.from(f32), { dtype: 'int8', scale: VEC_INT8_SCALE });
 
-function pidAlive(lockPath) {
-  try {
-    const pid = parseInt(fs.readFileSync(lockPath, 'utf-8'), 10);
-    if (!Number.isFinite(pid)) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * @param {string} dbPath
  * @param {{ dryRun?: boolean, log?: (msg: string) => void, onBeforeSwap?: (db: import('better-sqlite3').Database) => void|Promise<void> }} [opts]
@@ -72,25 +61,7 @@ function pidAlive(lockPath) {
  */
 export async function migrateVecInt8(dbPath, opts = {}) {
   const log = opts.log ?? ((m) => console.log(m));
-  const { getIndexDir } = await import(path.join(REPO, 'dist/paths.js'));
-  const LOCK = path.join(getIndexDir(), 'migrate-vec-int8.lock');
-  const REEMBED_LOCK = path.join(getIndexDir(), 'reembed.lock');
-
-  // Concurrent vector writers with their own lifecycle are refused up front —
-  // reembed-worker rewrites vectors in bulk and would race the whole build.
-  if (pidAlive(REEMBED_LOCK)) {
-    throw new Error('reembed-worker is running — finish/stop it before migrating');
-  }
-
-  // pid lockfile ('wx' atomic acquire; stale-pid takeover)
-  try {
-    fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-  } catch {
-    if (pidAlive(LOCK)) throw new Error(`another migration is running (pid in ${LOCK})`);
-    fs.unlinkSync(LOCK); // stale
-    fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-  }
-
+  const unlock = lockVectorTables();
   const db = new Database(dbPath);
   try {
     sqliteVec.load(db);
@@ -216,7 +187,7 @@ export async function migrateVecInt8(dbPath, opts = {}) {
     return { migrated: true, rows: finalCount };
   } finally {
     db.close();
-    try { fs.unlinkSync(LOCK); } catch { /* gone */ }
+    unlock();
   }
 }
 

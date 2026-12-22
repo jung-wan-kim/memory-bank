@@ -56,6 +56,7 @@ import { rebuildVecTable } from '../dist/vec-compact.js';
 import { listDbHolders, listMemoryBankProcesses, assessDbHolders, staleInstallDirs, VEC_SCALE_MIN_VERSION } from '../dist/vec-migrate-guard.js';
 import { getIndexDir } from '../dist/paths.js';
 import { parseCliArgs, assertOnlyArgs } from '../dist/cli-args.js';
+import { lockVectorTables } from '../dist/worker.js';
 
 const TARGET = { dtype: 'int8', scale: FACT_VEC_INT8_SCALE };
 const BACKUP_FORMAT = 'memory-bank-vec-backup/1';
@@ -74,33 +75,6 @@ function dequantize(blob, scale) {
   if (blob.length !== 384) throw new Error(`expected a 384-byte int8 vector, got ${blob.length} bytes`);
   const q = new Int8Array(Uint8Array.from(blob).buffer);
   return Buffer.from(Float32Array.from(q, (x) => x / scale).buffer);
-}
-
-function pidAlive(lockPath) {
-  try {
-    const pid = parseInt(fs.readFileSync(lockPath, 'utf-8'), 10);
-    if (!Number.isFinite(pid)) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function takeLocks(indexDir) {
-  const REEMBED_LOCK = path.join(indexDir, 'reembed.lock');
-  const LOCK = path.join(indexDir, 'migrate-vec-int8.lock');
-  if (pidAlive(REEMBED_LOCK)) throw new Error('reembed-worker is running — stop it before migrating');
-  try {
-    fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-  } catch {
-    if (pidAlive(LOCK)) throw new Error('another migration is running');
-    fs.unlinkSync(LOCK);
-    fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-  }
-  process.on('exit', () => {
-    try { if (parseInt(fs.readFileSync(LOCK, 'utf8'), 10) === process.pid) fs.unlinkSync(LOCK); } catch { /* ignore */ }
-  });
 }
 
 function lineDigest(lines) {
@@ -282,7 +256,7 @@ function main() {
   const dbPath = args.values['--db'] || process.env.MEMORY_BANK_DB_PATH || path.join(getIndexDir(), 'db.sqlite');
   if (!fs.existsSync(dbPath)) throw new Error(`no database at ${dbPath}`);
   console.log('db:', dbPath);
-  takeLocks(getIndexDir());
+  process.on('exit', lockVectorTables());
   if (restoreFile) return restore(dbPath, restoreFile, args.flags.has('--allow-other-db'));
   const backupDir = args.values['--backup-dir'] || path.join(getIndexDir(), 'backups');
   return migrate(dbPath, args.flags.has('--dry-run'), backupDir);

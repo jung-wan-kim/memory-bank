@@ -14,8 +14,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getIndexDir } from './paths.js';
+import { takeLock } from './pid-lock.js';
 import {
-  distFingerprint, removeOrphanStartLock, serverEnvFor, sharedLockPath, sharedServerArg, sharedServerIdentity, sharedSocketPathIn,
+  distFingerprint, serverEnvFor, sharedLockPath, sharedServerArg, sharedServerIdentity, sharedSocketPathIn,
 } from './shared-identity.js';
 import { EXIT_NAME_TAKEN, EXIT_RETRY, EXIT_START_FAILED, positiveMs } from './shared-protocol.js';
 import { probeSocket } from './unix-socket.js';
@@ -139,7 +140,11 @@ async function main(): Promise<void> {
   // answering never look at the lock: it is cleared here, now and on every self-check.
   const lockPath = sharedLockPath(socketPath);
   const clearOrphanLock = (): void => {
-    if (removeOrphanStartLock(lockPath)) log('removed the start lock of a relay that is gone');
+    if (!fs.existsSync(lockPath)) return;
+    const lock = takeLock(lockPath);
+    if (!lock.acquired) return; // its relay is there
+    lock.release();
+    log('removed the start lock of a relay that is gone');
   };
   clearOrphanLock();
   setInterval(clearOrphanLock, tickMs).unref();

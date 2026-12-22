@@ -23,40 +23,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { takeLock } from '../dist/pid-lock.js';
 import { compareVersions } from '../dist/version-guard.js';
-
-/**
- * Cross-process mutex over the whole cache base: two concurrent SessionStart
- * runs (from sessions of different versions) must not interleave — otherwise a
- * slower OLDER run can rename its code over a faster NEWER run's result and
- * downgrade a dir (HIGH 2). Exclusive-create lock dir; a stale lock (holder
- * dead or older than TTL) is reclaimed.
- */
-function acquireBaseLock(base) {
-  const lockDir = path.join(base, '.live-apply.lock');
-  const pidFile = path.join(lockDir, 'pid');
-  const TTL_MS = 5 * 60 * 1000;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.mkdirSync(lockDir);
-      fs.writeFileSync(pidFile, String(process.pid));
-      return lockDir;
-    } catch {
-      let holder = NaN;
-      let mtime = 0;
-      try { holder = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10); } catch {}
-      try { mtime = fs.statSync(lockDir).mtimeMs; } catch {}
-      let alive = false;
-      if (Number.isFinite(holder) && holder > 1) {
-        try { process.kill(holder, 0); alive = true; } catch (e) { alive = e && e.code === 'EPERM'; }
-      }
-      if (alive && Date.now() - mtime < TTL_MS) return null; // live holder — defer
-      try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { return null; }
-      // loop and retry the exclusive create
-    }
-  }
-  return null;
-}
 
 // package.json is applied LAST as the commit marker: a crash mid-release
 // leaves the OLD package.json in place, so the next run still sees the dir as
@@ -118,12 +86,14 @@ export function liveApply(selfRoot, log = (m) => console.error(m)) {
   const myVersion = selfPkg && typeof selfPkg.version === 'string' ? selfPkg.version : null;
   if (!myVersion) return { applied: [], skipped: [], reason: 'no-self-version' };
 
-  const lockDir = acquireBaseLock(base);
-  if (!lockDir) return { applied: [], skipped: [], reason: 'lock-held' };
+  // One at a time over the whole cache: a slower run of an older version would otherwise put its code over what a
+  // newer one has just written.
+  const lock = takeLock(path.join(base, '.live-apply.lock'), { directory: true });
+  if (!lock.acquired) return { applied: [], skipped: [], reason: lock.problem ?? 'lock-held' };
   try {
     return applyUnlocked(selfRoot, base, selfName, selfPkg, myVersion, log);
   } finally {
-    try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    lock.release();
   }
 }
 

@@ -14,17 +14,15 @@
  *
  * Idempotent and resumable — progress is tracked by embedding_version /
  * vector-row existence, so it can be killed and relaunched at any time.
- * A pid lockfile prevents concurrent runs. Progress goes to reembed.log.
+ * One run at a time (reembed.lock, which the int8 migrations hold too). Progress goes to reembed.log.
  *
  * Usage: node scripts/reembed-worker.js [--facts-only] [--max-exchanges N]
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { initDatabase, getVecQuant, embeddingToVecBlob, vecParamSql } from '../dist/db.js';
 import { generateEmbedding, generateExchangeEmbedding, initEmbeddings, EMBEDDING_VERSION, EMBEDDING_MODEL } from '../dist/embeddings.js';
-import { getIndexDir } from '../dist/paths.js';
 import { buildReembedPending } from '../dist/reembed-selector.js';
+import { runWorker, workerLog } from '../dist/worker.js';
 
 const FACTS_ONLY = process.argv.includes('--facts-only');
 const maxExArg = process.argv.indexOf('--max-exchanges');
@@ -43,58 +41,7 @@ function checkpointWal(db) {
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* best-effort */ }
 }
 
-const LOCK = path.join(getIndexDir(), 'reembed.lock');
-const MIGRATE_LOCK = path.join(getIndexDir(), 'migrate-vec-int8.lock');
-
-/** int8 migration mutual exclusion — checked at start AND before every batch
- * (the migration only checks our lock once at ITS start, so we must yield if
- * it began after us; TOCTOU is closed from this side by the per-batch check +
- * dtype-in-transaction serialization above). */
-function migrationActive() {
-  try {
-    const pid = parseInt(fs.readFileSync(MIGRATE_LOCK, 'utf-8'), 10);
-    if (!Number.isFinite(pid)) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch { return false; }
-}
-const LOG = path.join(getIndexDir(), 'reembed.log');
-
-function log(line) {
-  const msg = `[${new Date().toISOString()}] ${line}`;
-  try { fs.appendFileSync(LOG, msg + '\n'); } catch { /* best-effort */ }
-  console.log(msg);
-}
-
-function acquireLock() {
-  // Atomic exclusive create ('wx') — a read-then-write check is racy when two
-  // SessionStart hooks spawn workers simultaneously.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-      return true;
-    } catch (e) {
-      if (e.code !== 'EEXIST') return false;
-      try {
-        const pid = parseInt(fs.readFileSync(LOCK, 'utf8'), 10);
-        if (pid && !Number.isNaN(pid)) {
-          try { process.kill(pid, 0); return false; } // alive → don't run
-          catch { /* stale lock */ }
-        }
-        fs.unlinkSync(LOCK); // stale — remove and retry the exclusive create
-      } catch {
-        return false;
-      }
-    }
-  }
-  return false;
-}
-
-function releaseLock() {
-  try {
-    if (parseInt(fs.readFileSync(LOCK, 'utf8'), 10) === process.pid) fs.unlinkSync(LOCK);
-  } catch { /* ignore */ }
-}
+const log = workerLog('reembed');
 
 async function reembedFacts(db) {
   const pending = db.prepare(`
@@ -117,10 +64,6 @@ async function reembedFacts(db) {
     WHERE id = ? AND is_active = 1 AND fact = ? AND fact_kr IS ? AND embedding_version IS ?`);
   let done = 0;
   for (const row of pending) {
-    if (migrationActive()) {
-      log(`facts: yielding to int8 migration at ${done}/${pending.length}`);
-      break;
-    }
     const emb = await generateEmbedding(row.fact);
     const buf = Buffer.from(new Float32Array(emb).buffer); // facts.embedding column stays float32 (canonical source)
     // Rebuild KR vector when version changed OR when vec_facts_kr is missing this row
@@ -216,7 +159,6 @@ async function reembedExchanges(db) {
   let done = 0;
   let batchNo = 0;
   while (done < MAX_EXCHANGES) {
-    if (migrationActive()) { log('int8 migration in progress — yielding (resume later)'); return; }
     const batch = db.prepare(`
       SELECT e.id, e.user_message, e.assistant_message FROM exchanges e
       WHERE ${PENDING}
@@ -256,29 +198,11 @@ async function reembedExchanges(db) {
   return done;
 }
 
-async function main() {
-  if (!acquireLock()) {
-    console.log('reembed: another worker is running, exiting');
-    process.exit(0);
-  }
-  process.on('exit', releaseLock);
-  process.on('SIGINT', () => process.exit(0));
-  process.on('SIGTERM', () => process.exit(0));
-
+runWorker('reembed', async (db) => {
   log(`reembed: start (model=${EMBEDDING_MODEL}, version=${EMBEDDING_VERSION})`);
-  let db;
-  try {
-    await initEmbeddings();
-    db = initDatabase();
-    await reembedFacts(db);
-    await embedKoreanFacts(db);
-    if (!FACTS_ONLY) await reembedExchanges(db);
-    log('reembed: complete');
-  } catch (error) {
-    log(`reembed: ERROR ${error instanceof Error ? error.message : error}`);
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
-  }
-}
-
-main();
+  await initEmbeddings();
+  await reembedFacts(db);
+  await embedKoreanFacts(db);
+  if (!FACTS_ONLY) await reembedExchanges(db);
+  log('reembed: complete');
+});

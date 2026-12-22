@@ -34,10 +34,9 @@
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
 import { initDatabase } from '../dist/db.js';
 import { consolidateAllPending } from '../dist/consolidator.js';
-import { getIndexDir } from '../dist/paths.js';
+import { lockUntilExit, messageOf, workerLog } from '../dist/worker.js';
 import { pluginVersion } from '../dist/inject-log.js';
 import { restoreKoreanOncePerVersion } from '../dist/fact-kr-restore.js';
 import {
@@ -49,8 +48,7 @@ import {
   saveConsolidateHealth,
   consolidateBackoffUntil,
   consolidateBackoffAheadOfClock,
-  acquireConsolidateLock,
-  releaseConsolidateLock,
+  consolidateLockPath,
 } from '../dist/consolidate-health.js';
 
 // GLOBAL single-instance lock (NOT per-project): consolidation touches shared
@@ -61,9 +59,6 @@ import {
 // This kills the flood: the SessionStart hook re-spawns this worker on every
 // session with no lock (measured 14 orphaned ppid=1 workers at once, each
 // spawning a headless Claude session per LLM call).
-// The lock itself — a pid file whose stale takeover is one atomic step — is in
-// consolidate-health.ts (acquireConsolidateLock): two workers starting on the
-// same dead lock used to both take it.
 // Persisted progress cursor: without it, INDEPENDENT facts (which stay active)
 // would re-consume the whole Haiku budget on the same oldest rows every run and
 // never reach newer backlog. Each run resumes from the last fully-examined
@@ -81,19 +76,11 @@ function writeCursor(cursor) {
   } catch (error) {
     // The run's work is done either way, but without the cursor the next run
     // starts where this one started and pays for the same comparisons again.
-    log(`worker: cursor not written (${oneLine(error instanceof Error ? error.message : error)}) — the next run repeats this one`);
+    log(`worker: cursor not written (${oneLine(messageOf(error))}) — the next run repeats this one`);
   }
 }
 
-function log(line) {
-  const msg = `[${new Date().toISOString()}] ${line}`;
-  try {
-    fs.appendFileSync(path.join(getIndexDir(), 'fact-consolidate.log'), msg + '\n');
-  } catch {
-    // best-effort logging
-  }
-  console.log(msg);
-}
+const log = workerLog('fact-consolidate');
 
 /** One log line's worth of an error message. */
 function oneLine(message) {
@@ -109,7 +96,7 @@ function recordHealth(previous, progressed, failure, version) {
   try {
     saveConsolidateHealth(next);
   } catch (error) {
-    log(`worker: health record not written (${oneLine(error instanceof Error ? error.message : error)})`);
+    log(`worker: health record not written (${oneLine(messageOf(error))})`);
   }
   if (next) {
     log(`worker: held consecutive_failures=${next.consecutiveFailures} since=${next.firstFailureAt} next_attempt=${next.nextAttemptAt ?? 'next start'}`);
@@ -135,24 +122,17 @@ async function restoreKoreanSentences(db, version) {
     }
   } catch (error) {
     // error.retry comes from restoreKoreanOncePerVersion (KoreanRestoreError); anything else is not known to be retried.
-    log(`worker: fact_kr restore failed (${oneLine(error instanceof Error ? error.message : error)}) — ${error?.retry === true ? 'tried again on the next run' : 'not repeated for this version'}`);
+    log(`worker: fact_kr restore failed (${oneLine(messageOf(error))}) — ${error?.retry === true ? 'tried again on the next run' : 'not repeated for this version'}`);
   }
 }
 
 async function main() {
-  const lock = acquireConsolidateLock();
-  if (!lock.acquired) {
-    // Another consolidate worker already holds the GLOBAL lock — exit cleanly.
-    // It processes the whole backlog (every scope/project), so nothing is lost;
-    // this session's spawn simply steps aside instead of piling up.
-    // With a problem, the lock could not be set up at all: not running is the
-    // only safe answer, and this line is the only place it can be seen.
+  const lock = lockUntilExit(consolidateLockPath());
+  if (!lock.taken) {
+    // Another worker holds it: it processes the whole backlog (every scope and project), so nothing is lost.
     if (lock.problem) log(`worker: lock unavailable (${oneLine(lock.problem)}) — not started`);
-    process.exit(0);
+    return;
   }
-  process.on('exit', () => releaseConsolidateLock());
-  process.on('SIGINT', () => process.exit(0));
-  process.on('SIGTERM', () => process.exit(0));
 
   // Runs that keep ending held on the same fact are spaced out (see header).
   // Read under the lock, so two workers never count the same run twice.
@@ -221,7 +201,7 @@ async function main() {
     // Only after a drain that did not end stuck — a store that just failed is not the place for a repair.
     if (!failure) await restoreKoreanSentences(db, version);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = messageOf(error);
     log(`worker: FATAL ${message}`);
     failure = { factId: null, kind: 'fatal', message };
     process.exitCode = 0;

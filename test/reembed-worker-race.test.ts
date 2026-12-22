@@ -45,7 +45,7 @@ beforeAll(() => {
   fs.mkdirSync(path.join(root, 'dist'));
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}');
   fs.copyFileSync(path.resolve(__dirname, '../scripts/reembed-worker.js'), worker);
-  for (const file of ['db.js', 'reembed-selector.js', 'paths.js']) {
+  for (const file of ['db.js', 'reembed-selector.js', 'worker.js']) {
     const url = pathToFileURL(path.resolve(__dirname, '../dist', file)).href;
     fs.writeFileSync(path.join(root, 'dist', file), 'export * from ' + JSON.stringify(url));
   }

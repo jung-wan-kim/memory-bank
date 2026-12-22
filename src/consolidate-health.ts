@@ -30,7 +30,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { getIndexDir } from './paths.js';
-import { acquirePidLock, releasePidLock } from './pid-lock.js';
 
 // ── Cursor ──────────────────────────────────────────────────────────────────
 
@@ -298,12 +297,4 @@ export function consolidateWorkerGate(
 
 export function consolidateLockPath(): string {
   return path.join(getIndexDir(), 'fact-consolidate.lock');
-}
-
-export function acquireConsolidateLock(file: string = consolidateLockPath()): { acquired: boolean; problem?: string } {
-  return acquirePidLock(file);
-}
-
-export function releaseConsolidateLock(file: string = consolidateLockPath()): void {
-  releasePidLock(file);
 }

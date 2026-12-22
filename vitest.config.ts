@@ -1,6 +1,26 @@
-import { defineConfig } from 'vitest/config';
+import { readFileSync } from 'node:fs';
+import { defineConfig, type Plugin } from 'vitest/config';
+
+/**
+ * `MUTANT=<file>#<id>` runs the tests on code with a mistake put back: the entry `id` of test/mutants/<file>.json says
+ * in which source file which text becomes which (scripts/mutants.mjs goes through all of them).
+ */
+function mutant(name: string): Plugin {
+  const [file, id] = name.split('#');
+  const { source, from, to } = JSON.parse(readFileSync(`test/mutants/${file}.json`, 'utf8')).find((m: { id: string }) => m.id === id);
+  return {
+    name: 'mutant',
+    enforce: 'pre',
+    transform(code, path) {
+      if (!path.endsWith(`/${source}`)) return undefined;
+      if (code.split(from).length !== 2) throw new Error(`${name}: the text to replace is not there exactly once`);
+      return code.replace(from, () => to);
+    },
+  };
+}
 
 export default defineConfig({
+  plugins: process.env.MUTANT ? [mutant(process.env.MUTANT)] : [],
   test: {
     globals: true,
     environment: 'node',

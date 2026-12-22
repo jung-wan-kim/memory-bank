@@ -252,19 +252,15 @@ describe('fact-consolidate-worker.js', () => {
       expect(fs.readFileSync(path.join(indexDir(), 'fact-consolidate.lock'), 'utf8')).toBe(String(process.pid));
     }, 40_000);
 
-    it('a lock that cannot be decided (two unfinished takeovers): the worker does not run and the log says which file is in the way', () => {
+    it('two takeovers that dead workers left unfinished do not keep the next one out', () => {
       const dead = deadPid();
-      const taker1 = deadPid();
+      const taker = deadPid();
       writeLock('fact-consolidate.lock', dead);
-      writeLock(`fact-consolidate.lock.takeover-${dead}`, taker1);
-      writeLock(`fact-consolidate.lock.takeover-${dead}.takeover-${taker1}`, deadPid());
-      const before = lockFiles();
+      writeLock(`fact-consolidate.lock.takeover-${dead}`, taker);
+      writeLock(`fact-consolidate.lock.takeover-${dead}.takeover-${taker}`, deadPid());
       runWorker();
-      expect(fs.existsSync(cursorFile()), 'no run').toBe(false);
-      expect(logLines()).toEqual([
-        expect.stringMatching(new RegExp(`^worker: lock unavailable \\(a lock takeover was left unfinished twice — remove \\S+fact-consolidate\\.lock\\.takeover-${dead}\\.takeover-${taker1} to let a worker start\\) — not started$`)),
-      ]);
-      expect(lockFiles()).toEqual(before);
+      expect(fs.existsSync(cursorFile()), 'it ran').toBe(true);
+      expect(lockFiles()).toEqual([]);
     }, 40_000);
   });
 

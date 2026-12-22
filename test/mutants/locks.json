@@ -1,0 +1,17 @@
+[
+  { "id": "takeover-without-claim", "bugs": ["B5-057", "B0-038"], "test": "test/pid-lock.test.ts", "source": "src/pid-lock.ts",
+    "from": "      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };",
+    "to": "      remove(lock); continue;" },
+  { "id": "no-second-look-under-the-claim", "bugs": ["B5-057"], "test": "test/pid-lock.test.ts", "source": "src/pid-lock.ts",
+    "from": "    if (now.pid !== dead || isOwned(now)) return false;",
+    "to": "" },
+  { "id": "pid-reuse-not-seen", "bugs": ["B0-038"], "test": "test/pid-lock.test.ts", "source": "src/pid-lock.ts",
+    "from": "isRunning(pid) && !startedAfter(pid, Date.now() - ageMs)",
+    "to": "isRunning(pid)" },
+  { "id": "unnamed-lock-is-free", "bugs": ["B5-001"], "test": "test/pid-lock.test.ts", "source": "src/pid-lock.ts",
+    "from": "(pid === 0 ? ageMs < UNNAMED_GRACE_MS :",
+    "to": "(pid === 0 ? false :" },
+  { "id": "unfinished-claim-is-final", "bugs": ["B5-058"], "test": "test/pid-lock.test.ts", "source": "src/pid-lock.ts",
+    "from": "if (isOwned(claimant) || !takeOver(claim, claimant.pid)) return false;",
+    "to": "return false;" }
+]

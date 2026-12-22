@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   compareVersions,
-  parseLockMeta,
-  decideTakeover,
+  syncHolderMustEnd,
   staleWorkerVersion,
 } from '../src/version-guard.js';
 
@@ -22,62 +21,20 @@ describe('compareVersions', () => {
   });
 });
 
-describe('parseLockMeta', () => {
-  it('parses the legacy bare-pid form (≤1.4.3)', () => {
-    expect(parseLockMeta('36387\n')).toEqual({ pid: 36387, version: null, startedAt: null });
-  });
-
-  it('parses the JSON form', () => {
-    const raw = JSON.stringify({ pid: 123, version: '1.4.4', startedAt: 1770000000000 });
-    expect(parseLockMeta(raw)).toEqual({ pid: 123, version: '1.4.4', startedAt: 1770000000000 });
-  });
-
-  it('rejects garbage, empty, and pid<=1 (never kill init)', () => {
-    expect(parseLockMeta('')).toBeNull();
-    expect(parseLockMeta('not-a-pid')).toBeNull();
-    expect(parseLockMeta('{broken json')).toBeNull();
-    expect(parseLockMeta('1')).toBeNull();
-    expect(parseLockMeta(JSON.stringify({ pid: 0, version: '1.4.4' }))).toBeNull();
-  });
-
-  it('normalizes malformed JSON fields to null', () => {
-    const meta = parseLockMeta(JSON.stringify({ pid: 42, version: 7, startedAt: 'yesterday' }));
-    expect(meta).toEqual({ pid: 42, version: null, startedAt: null });
-  });
-});
-
-describe('decideTakeover', () => {
+describe('syncHolderMustEnd', () => {
   const HOUR = 60 * 60 * 1000;
-  const WEDGE = 6 * HOUR;
+  const held = (version: string) => JSON.stringify({ pid: 9, version, startedAt: 0 });
 
-  it('preempts an older-version holder immediately', () => {
-    expect(
-      decideTakeover({ pid: 9, version: '1.3.3', startedAt: null }, '1.4.4', 60_000, WEDGE),
-    ).toBe('takeover-stale-version');
+  it('ends a holder that runs an older version (a lock without one was made before there were versions in it)', () => {
+    expect(syncHolderMustEnd(held('1.3.3'), 0, '1.4.4')).toMatch(/1\.3\.3/);
+    expect(syncHolderMustEnd('36387\n', 0, '1.4.4')).toBeTruthy();
   });
 
-  it('treats a legacy no-version lock as older by construction', () => {
-    expect(decideTakeover({ pid: 9, version: null, startedAt: null }, '1.4.4', null, WEDGE)).toBe(
-      'takeover-stale-version',
-    );
-  });
-
-  it('defers to a same-version holder within the wedge cap', () => {
-    expect(decideTakeover({ pid: 9, version: '1.4.4', startedAt: null }, '1.4.4', HOUR, WEDGE)).toBe('defer');
-  });
-
-  it('preempts a wedged holder regardless of version (starvation is worse)', () => {
-    expect(decideTakeover({ pid: 9, version: '1.4.4', startedAt: null }, '1.4.4', 23 * HOUR, WEDGE)).toBe(
-      'takeover-wedged',
-    );
-    expect(decideTakeover({ pid: 9, version: '1.5.0', startedAt: null }, '1.4.4', 23 * HOUR, WEDGE)).toBe(
-      'takeover-wedged',
-    );
-  });
-
-  it('defers to a newer holder and to unknown runtime', () => {
-    expect(decideTakeover({ pid: 9, version: '1.5.0', startedAt: null }, '1.4.4', HOUR, WEDGE)).toBe('defer');
-    expect(decideTakeover({ pid: 9, version: '1.4.4', startedAt: null }, '1.4.4', null, WEDGE)).toBe('defer');
+  it('leaves the same or a newer version alone until it has run for hours', () => {
+    for (const version of ['1.4.4', '1.5.0']) {
+      expect(syncHolderMustEnd(held(version), HOUR, '1.4.4')).toBeNull();
+      expect(syncHolderMustEnd(held(version), 23 * HOUR, '1.4.4')).toBeTruthy();
+    }
   });
 });
 

@@ -1,157 +1,128 @@
 import fs from 'node:fs';
-
-// ── Single-instance lock ────────────────────────────────────────────────────
-//
-// One publisher per target or one consolidate worker per store.
-// The lock is a file holding its owner's pid; a lock whose owner is dead is
-// taken over.
-//
-// The takeover used to be "remove the stale file, then create mine". Two
-// workers that read the same stale lock both removed a file and both created
-// one: the later removal deleted the earlier worker's NEW lock, and both ran
-// (measured: 1 of 30 simultaneous starts of two workers on a copy of the live
-// store, 3 of 40 with four workers, 25 of 30 with eight processes running that
-// lock code alone). A lock is mutual exclusion or it is nothing, so no step
-// here removes a file another live worker may have just put there:
-//
-//  - a lock or claim appears with its pid already in it (a hard link to a
-//    finished file) — no reader sees one without its owner;
-//  - a stale file is replaced only by the worker that holds the claim on
-//    (that file, that dead pid), after reading that the file still names that
-//    pid, and the replacement is one rename. A worker that read the stale pid
-//    earlier and comes late finds the claim taken, or another pid in the file;
-//  - a claim left by a worker that died inside its takeover (the steps between
-//    are synchronous: a kill at that instant) is taken over the same way, once.
-//    A second unfinished takeover on top of that is not resolved by guessing:
-//    the worker does not start and says which file is in the way.
-//
-// Not covered: a 1.7.x worker starting at the same instant still removes a
-// stale lock its own way, and can remove the one this code just put there.
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 /**
- * A lock file with no pid in it that is younger than this is held: builds up
- * to 1.7.9 create the file first and write the pid next. Older, it is what a
- * process that died in between left.
+ * One process at a time: a file (or a directory with a file `pid` in it) that names its owner.
+ *
+ * No step takes away what another process has just put there:
+ *  - a lock appears with its owner's pid already in it, so nobody meets one without an owner;
+ *  - a lock whose owner is gone is replaced only by the process that holds the claim on (that lock, that pid) and
+ *    has read the pid again under it;
+ *  - a claim is a lock of the same kind, so one whose owner died is taken over the same way.
+ *
+ * test/pid-lock.test.ts runs this code through every order in which processes can meet here, deaths included.
  */
-const LOCK_WRITE_GRACE_MS = 60_000; // configurable-ok: older workers create the file before recording their pid.
 
-/** The pid in a lock file, 0 when it holds none. Throws when the file cannot be read (ENOENT: it is gone). */
-function lockPid(file: string): number {
-  const n = parseInt(fs.readFileSync(file, 'utf8'), 10);
-  return Number.isInteger(n) && n > 0 ? n : 0;
+export interface LockHolder { pid: number; text: string; ageMs: number }
+export type LockResult =
+  | { acquired: true; release: () => void }
+  /** `problem`: the lock could not be set up at all, so the caller must not run and must say why. */
+  | { acquired: false; holder?: LockHolder; problem?: string };
+
+interface LockOptions {
+  /** What the lock says. The first number in it is the pid. */
+  text?: string;
+  /** The form builds up to 1.10.0 use for a sync and a live-apply: they and this one keep each other out. */
+  directory?: boolean;
 }
 
-function processAlive(pid: number): boolean {
+/** Older builds create the file first and write the pid next: one without a pid that is younger than this is held. */
+const UNNAMED_GRACE_MS = 60_000; // configurable-ok: time for an older build to write its pid
+
+/** A process of this user. One that may not be signalled is another user's, so it cannot be the owner of a lock here. */
+function isRunning(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+/** Whether the process of this pid began after `time`: the pid was given out again. False when that cannot be told. */
+function startedAfter(pid: number, time: number): boolean {
+  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8', timeout: 1_500,
+  });
+  return Date.parse(`${ps.stdout} UTC`) > time + 2_000;
+}
+
+/** Throws when there is no lock. */
+function read(lock: string): LockHolder {
+  const stat = fs.statSync(lock);
+  let text = '';
+  try { text = fs.readFileSync(stat.isDirectory() ? path.join(lock, 'pid') : lock, 'utf8'); } catch { /* not written yet */ }
+  return { pid: Number(/\d+/.exec(text)?.[0] ?? 0), text, ageMs: Date.now() - stat.mtimeMs };
+}
+
+const isOwned = ({ pid, ageMs }: LockHolder): boolean =>
+  (pid === 0 ? ageMs < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
+
+const ownName = (lock: string): string => `${lock}.${randomUUID()}.tmp`;
+
+/** What linking or renaming onto an existing lock fails with. Windows has its own codes, so there the lock is looked for. */
+const TAKEN = ['EEXIST', 'ENOTEMPTY', 'ENOTDIR'];
+
+/** Put a finished lock in place in one step. False when there is one. */
+function create(lock: string, { text = String(process.pid), directory }: LockOptions): boolean {
+  if (fs.existsSync(lock)) return false; // an empty directory too, which a rename would replace: an older build is writing its pid
+  const own = ownName(lock);
+  if (directory) fs.mkdirSync(own, { mode: 0o700 });
+  fs.writeFileSync(directory ? path.join(own, 'pid') : own, text, { mode: 0o600 });
   try {
-    process.kill(pid, 0);
+    if (directory) fs.renameSync(own, lock);
+    else fs.linkSync(own, lock);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-let ownFileSeq = 0;
-/** A finished file holding this pid, to be linked or renamed into place. */
-function ownPidFile(target: string): string {
-  const tmp = `${target}.${process.pid}.${++ownFileSeq}.tmp`;
-  fs.writeFileSync(tmp, String(process.pid), { flag: 'wx', mode: 0o600 });
-  return tmp;
-}
-
-/** Create `file` holding this pid unless a file of that name exists. */
-function createOwned(file: string): boolean {
-  const tmp = ownPidFile(file);
-  try {
-    fs.linkSync(tmp, file);
-    return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw e;
+  } catch (error) {
+    if (TAKEN.includes((error as NodeJS.ErrnoException).code ?? '') || fs.existsSync(lock)) return false;
+    throw error;
   } finally {
-    fs.rmSync(tmp, { force: true });
+    fs.rmSync(own, { recursive: true, force: true });
   }
 }
 
-function removeIfOwned(file: string): void {
-  try {
-    if (lockPid(file) === process.pid) fs.unlinkSync(file);
-  } catch {
-    // gone, or not ours
-  }
+function remove(lock: string): void {
+  const gone = ownName(lock);
+  fs.renameSync(lock, gone);
+  fs.rmSync(gone, { recursive: true, force: true });
 }
 
-/**
- * Replace `file` — left by the dead process `deadPid` (0: it holds no pid) —
- * with one holding this pid. false when another worker has it or is taking
- * it. Throws when it cannot be decided (see the block comment above).
- */
-function takeOverStale(file: string, deadPid: number, depth: number): boolean {
-  const claim = `${file}.takeover-${deadPid}`;
-  if (!createOwned(claim)) {
-    let claimant: number;
-    try {
-      claimant = lockPid(claim);
-    } catch {
-      return false; // the claim was removed just now: its owner is done with the file
-    }
-    if (claimant > 0 && processAlive(claimant)) return false; // being taken over right now
-    if (depth >= 1) {
-      throw new Error(`a lock takeover was left unfinished twice — remove ${claim} to let a worker start`);
-    }
-    if (!takeOverStale(claim, claimant, depth + 1)) return false;
-  }
-  // The claim is ours: nobody else replaces this file while it names deadPid.
+function release(lock: string): void {
   try {
-    let current: number;
-    try {
-      current = lockPid(file);
-    } catch {
-      return false; // removed meanwhile (a release, or an older build's takeover)
-    }
-    if (current !== deadPid) return false; // another worker's by now
-    if (deadPid > 0 && processAlive(deadPid)) return false; // that pid is a running process again
-    const mine = ownPidFile(file);
-    try {
-      fs.renameSync(mine, file);
-    } catch (e) {
-      fs.rmSync(mine, { force: true });
-      throw e;
-    }
-    return true;
+    if (read(lock).pid === process.pid) remove(lock);
+  } catch { /* gone */ }
+}
+
+/** Replace the lock that `dead` left. False when another process has it or is taking it. */
+function takeOver(lock: string, dead: number, options: LockOptions = {}): boolean {
+  const claim = `${lock}.takeover-${dead}`;
+  if (!create(claim, {})) {
+    let claimant: LockHolder;
+    try { claimant = read(claim); } catch { return false; } // its owner is done with the lock
+    if (isOwned(claimant) || !takeOver(claim, claimant.pid)) return false;
+  }
+  try {
+    let now: LockHolder;
+    try { now = read(lock); } catch { return false; } // given back meanwhile
+    if (now.pid !== dead || isOwned(now)) return false;
+    remove(lock);
+    return create(lock, options);
   } finally {
-    removeIfOwned(claim);
+    release(claim);
   }
 }
 
-/**
- * Take a process lock. `acquired: false` without `problem` = another
- * worker holds it or is taking it — it drains the whole backlog, so stepping
- * aside loses nothing. With `problem`, the lock could not be set up at all
- * (missing or read-only directory, a file system without hard links, two
- * unfinished takeovers): the worker must not run, and must say why.
- */
-export function acquirePidLock(file: string): { acquired: boolean; problem?: string } {
+/** Take the lock; the folder it goes in is made when it is not there. */
+export function takeLock(lock: string, options: LockOptions = {}): LockResult {
+  const mine: LockResult = { acquired: true, release: () => release(lock) };
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (createOwned(file)) return { acquired: true };
-      let holder: number;
-      let ageMs: number;
-      try {
-        holder = lockPid(file);
-        ageMs = Date.now() - fs.statSync(file).mtimeMs;
-      } catch {
-        continue; // released between the two looks — try the plain create once more
-      }
-      if (holder > 0 ? processAlive(holder) : ageMs < LOCK_WRITE_GRACE_MS) return { acquired: false };
-      return { acquired: takeOverStale(file, holder, 0) };
+    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+    for (let look = 0; look < 2; look++) {
+      if (create(lock, options)) return mine;
+      let holder: LockHolder;
+      try { holder = read(lock); } catch { continue; } // given back between the two looks
+      if (isOwned(holder)) return { acquired: false, holder };
+      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };
     }
     return { acquired: false };
-  } catch (e) {
-    return { acquired: false, problem: e instanceof Error ? e.message : String(e) };
+  } catch (error) {
+    return { acquired: false, problem: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/** Remove the lock if this process holds it. */
-export function releasePidLock(file: string): void {
-  removeIfOwned(file);
 }

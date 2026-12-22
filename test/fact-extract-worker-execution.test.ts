@@ -108,6 +108,7 @@ export function pendingExtractionCoreQuery(cfg, opts) {
   fs.writeFileSync(path.join(dist, 'paths.js'),
     `export function getIndexDir() { return ${JSON.stringify(path.join(sandbox, 'index'))}; }\n`);
 
+  for (const f of ['worker.js', 'pid-lock.js', 'cli-args.js']) fs.copyFileSync(path.join(__dirname, '..', 'dist', f), path.join(dist, f));
   // 워커 원본을 그대로 복사 — 검증 대상은 실제 소스여야 한다.
   fs.copyFileSync(
     path.join(__dirname, '..', 'scripts', 'fact-extract-worker.js'),

@@ -81,15 +81,14 @@ describe('session-start-maintenance throttle + compaction', () => {
   const claimDir = () => path.join(cfg, 'conversation-index', 'state', 'session-start-maintenance.claim');
   const stampFile = () => path.join(cfg, 'conversation-index', 'state', 'session-start-maintenance.stamp');
 
-  it("a live run's claim is not taken over (the skipping start leaves it in place); past 2h it is a reused pid and is reclaimed", () => {
+  it("a live run's claim is not taken over; one older than the process of its pid is (the pid was given out again)", () => {
     fs.mkdirSync(claimDir(), { recursive: true });
     fs.writeFileSync(path.join(claimDir(), 'pid'), String(process.pid)); // alive: this test process
-    const setAge = (ms: number) => { const t = new Date(Date.now() - ms); fs.utimesSync(claimDir(), t, t); };
-    setAge(60 * 60_000); // 1h: far longer than a run (~50s) yet under the cap — still trusted
     const r = run({ MEMORY_BANK_MAINTENANCE_INTERVAL_MIN: '0' });
     expect(r.stderr).toMatch(/another maintenance run is in progress/);
     expect(fs.readFileSync(path.join(claimDir(), 'pid'), 'utf8')).toBe(String(process.pid));
-    setAge(3 * 60 * 60_000); // 3h: no run lasts that long — the pid was reused
+    const before = new Date(Date.now() - 3 * 60 * 60_000);
+    fs.utimesSync(claimDir(), before, before);
     const r2 = run({ MEMORY_BANK_MAINTENANCE_INTERVAL_MIN: '0' });
     expect(r2.status, r2.stderr).toBe(0);
     expect(log().map((l) => l.action)).toEqual(['skipped', 'ran']);
@@ -175,7 +174,7 @@ describe('session-start-maintenance throttle + compaction', () => {
       expect(r.stderr).not.toMatch(/another maintenance run is in progress/);
       const [l] = log() as Array<LogLine & { error?: string }>;
       expect(l.action).toBe('failed');
-      expect(l.error).toMatch(/cannot create the maintenance claim: .*EACCES/);
+      expect(l.error).toMatch(/cannot take the maintenance lock: .*EACCES/);
     } finally {
       fs.chmodSync(state, 0o700);
     }

@@ -44,3 +44,8 @@ export function assertOnlyArgs(args: CliArgs, allowed: string[], mode: string): 
   const extra = [...Object.keys(args.values), ...args.flags].filter((n) => !ok.has(n));
   if (extra.length) throw new Error(`${extra.join(', ')} cannot be used with ${mode}`);
 }
+
+/** A count from an argument or the environment: only digits are one, and it never exceeds `cap`. */
+export function boundedCount(raw: string | undefined, fallback: number, cap: number): number {
+  return Math.min(/^\d+$/.test(raw ?? '') ? Number(raw) : fallback, cap);
+}

@@ -38,7 +38,10 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import { initDatabase } from '../dist/db.js';
+import { appendJsonLog } from '../dist/json-log.js';
 import { getIndexDir } from '../dist/paths.js';
+import { takeLock } from '../dist/pid-lock.js';
+import { messageOf } from '../dist/worker.js';
 import { buildReembedPending } from '../dist/reembed-selector.js';
 import { getExtractionConfig, pendingExtractionCoreQuery } from '../dist/pending-extraction.js';
 import { compactSparseVecTables } from '../dist/vec-compact.js';
@@ -60,16 +63,6 @@ const DEFAULT_INTERVAL_MIN = 360;
  * most hourly instead of on every session start. Chosen, not measured.
  */
 const PARTIAL_RETRY_MIN = 60;
-/**
- * A claim with no readable pid older than this belongs to a run that died
- * before writing it. A live pid is trusted up to MAX_CLAIM_MS — a whole run
- * measured ~50s cold (probes ~44s + compaction ~2.4s), so an older claim is
- * a reused pid, not a run.
- */
-const STALE_CLAIM_MS = 30 * 60 * 1000;
-const MAX_CLAIM_MS = 2 * 60 * 60 * 1000;
-const LOG_MAX_BYTES = 1024 * 1024;
-
 /** { minutes, warning }: an invalid value runs at the default and says so in the log line. */
 function intervalMinutes() {
   const raw = process.env.MEMORY_BANK_MAINTENANCE_INTERVAL_MIN;
@@ -82,97 +75,16 @@ function intervalMinutes() {
 }
 
 function appendLog(entry) {
-  const dir = path.join(getIndexDir(), 'logs');
-  const file = path.join(dir, 'maintenance.jsonl');
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    try { if (fs.statSync(file).size > LOG_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* no file yet */ }
-    fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...entry }) + '\n');
+    appendJsonLog('maintenance', { pid: process.pid, ...entry });
   } catch (e) {
-    console.error('session-start-maintenance: cannot write maintenance log:', e instanceof Error ? e.message : e);
+    console.error('session-start-maintenance: cannot write maintenance log:', messageOf(e));
   }
 }
 
 function skip(reason) {
   console.error(`session-start-maintenance: skipped — ${reason}`);
   appendLog({ action: 'skipped', reason });
-}
-
-/**
- * Claim this run (claim dir + our pid): null when another run holds the claim.
- * Throws when the claim cannot be recorded (the dir is removed again first, so
- * a half-made claim does not make every start skip as "in progress").
- */
-function claim(stateDir) {
-  const claimDir = path.join(stateDir, 'session-start-maintenance.claim');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.mkdirSync(claimDir);
-    } catch (e) {
-      // Only "already claimed" is contention; EACCES/ENOSPC/… must not read as "in progress" forever.
-      if (e?.code !== 'EEXIST') throw new Error(`cannot create the maintenance claim: ${e instanceof Error ? e.message : e}`);
-      if (!reclaimStale(claimDir)) return null;
-      continue;
-    }
-    try {
-      fs.writeFileSync(path.join(claimDir, 'pid'), String(process.pid));
-      return claimDir;
-    } catch (e) {
-      try { fs.rmSync(claimDir, { recursive: true, force: true }); } catch { /* the error below is what matters */ }
-      throw new Error(`cannot record the maintenance claim: ${e instanceof Error ? e.message : e}`);
-    }
-  }
-  return null;
-}
-
-/**
- * Remove a claim whose run is gone: its pid is not alive (or the claim is
- * older than MAX_CLAIM_MS — a reused pid), or it has no readable pid and is
- * older than STALE_CLAIM_MS. The claim is renamed away first and its inode
- * compared with the one judged stale, so a start that judged an old claim
- * does not delete a fresh one made since. This narrows the race between
- * starts reclaiming at once; it does not close it — in the worst case two
- * runs overlap, and SQLite serializes their writes (no corruption, only a
- * repeated probe).
- */
-function reclaimStale(claimDir) {
-  let judged;
-  try { judged = fs.statSync(claimDir); } catch { return true; } // gone already: retry mkdir
-  const age = Date.now() - judged.mtimeMs;
-  let pid = NaN;
-  try { pid = parseInt(fs.readFileSync(path.join(claimDir, 'pid'), 'utf8'), 10); } catch { /* not written yet / torn */ }
-  if (Number.isInteger(pid) && pid > 0) {
-    if (age < MAX_CLAIM_MS) {
-      try {
-        process.kill(pid, 0);
-        return false; // its run is alive
-      } catch (e) {
-        if (e?.code !== 'ESRCH') return false; // EPERM: alive under another user
-      }
-    }
-  } else if (age < STALE_CLAIM_MS) {
-    return false; // being created right now
-  }
-  const tomb = `${claimDir}.reclaim-${process.pid}`;
-  try { fs.renameSync(claimDir, tomb); } catch { return true; } // another start reclaimed it first
-  let moved;
-  try { moved = fs.statSync(tomb); } catch { return false; }
-  if (moved.ino !== judged.ino) {
-    // Not the claim we judged: put it back; if that fails, drop it rather than leave litter.
-    try { fs.renameSync(tomb, claimDir); } catch { fs.rmSync(tomb, { recursive: true, force: true }); }
-    return false;
-  }
-  fs.rmSync(tomb, { recursive: true, force: true });
-  return true;
-}
-
-/** Release only our own claim — a run that outlived STALE_CLAIM_MS may have lost it to a newer run. */
-function release(claimDir) {
-  try {
-    if (fs.readFileSync(path.join(claimDir, 'pid'), 'utf8').trim() === String(process.pid)) {
-      fs.rmSync(claimDir, { recursive: true, force: true });
-    }
-  } catch { /* already reclaimed */ }
 }
 
 /** Why this start must not run (inside the interval — the shorter retry one after a partial run), or null. */
@@ -197,8 +109,12 @@ async function main() {
   const throttled = throttleReason(stamp, interval);
   if (throttled) { skip(throttled); return; }
 
-  const claimDir = claim(stateDir);
-  if (!claimDir) { skip('another maintenance run is in progress'); return; }
+  const lock = takeLock(path.join(stateDir, 'session-start-maintenance.claim'), { directory: true });
+  if (!lock.acquired) {
+    if (lock.problem) throw new Error(`cannot take the maintenance lock: ${lock.problem}`);
+    skip('another maintenance run is in progress');
+    return;
+  }
   const started = Date.now();
   // 'failed' until the run completes (no stamp: the next start retries).
   // 'partial' when a step failed: stamped as partial, retried after
@@ -219,7 +135,7 @@ async function main() {
         });
         child.unref();
       } catch (e) {
-        entry.spawn_error = `${script}: ${e instanceof Error ? e.message : e}`;
+        entry.spawn_error = `${script}: ${messageOf(e)}`;
       }
     };
     const probe = (name, fn) => {
@@ -229,7 +145,7 @@ async function main() {
         entry.probes[name] = { found, ms: Date.now() - t0 };
         return found;
       } catch (e) {
-        entry.probes[name] = { error: e instanceof Error ? e.message : String(e), ms: Date.now() - t0 };
+        entry.probes[name] = { error: messageOf(e), ms: Date.now() - t0 };
         return false;
       }
     };
@@ -243,7 +159,7 @@ async function main() {
       try {
         entry.vec_reconcile = reconcileFactVectors(db);
       } catch (e) {
-        entry.vec_reconcile_error = e instanceof Error ? e.message : String(e);
+        entry.vec_reconcile_error = messageOf(e);
       }
 
       // 1. Fact vector tables: rebuild any table whose holes would free a chunk
@@ -258,7 +174,7 @@ async function main() {
                 : { table: c.table, action: c.action, reason: c.reason });
         }
       } catch (e) {
-        entry.compaction_error = e instanceof Error ? e.message : String(e);
+        entry.compaction_error = messageOf(e);
       }
 
       // 1b. Planner statistics for the fact / ontology tables (a few ms: the
@@ -268,7 +184,7 @@ async function main() {
         const analyzed = analyzeFactTables(db);
         entry.analyze = { tables: analyzed.tables.length, stat_rows: analyzed.stat_rows, ms: analyzed.ms };
       } catch (e) {
-        entry.analyze_error = e instanceof Error ? e.message : String(e);
+        entry.analyze_error = messageOf(e);
       }
 
       // 2a. Auto-resume vector upgrades: if any rows still carry old-model
@@ -341,18 +257,18 @@ async function main() {
     }
     fs.writeFileSync(stamp, JSON.stringify({ at: new Date().toISOString(), action: entry.action }));
   } catch (e) {
-    entry.error = e instanceof Error ? e.message : String(e);
+    entry.error = messageOf(e);
     console.error('session-start-maintenance:', entry.error);
   } finally {
     entry.duration_ms = Date.now() - started;
     appendLog(entry);
-    release(claimDir);
+    lock.release();
   }
 }
 
 ensureNativeAbi('session-start-maintenance');
 main().catch((error) => {
   // Failures before the claim (state dir, log dir) — the claimed run logs its own.
-  console.error('session-start-maintenance:', error instanceof Error ? error.message : error);
-  appendLog({ action: 'failed', error: error instanceof Error ? error.message : String(error) });
+  console.error('session-start-maintenance:', messageOf(error));
+  appendLog({ action: 'failed', error: messageOf(error) });
 });

@@ -2,7 +2,8 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { isAlive, sharedLockPath, sharedPidPath, sharedServerArg, spawnEnvFor, startLockHolder } from './shared-identity.js';
+import { takeLock } from './pid-lock.js';
+import { isAlive, sharedLockPath, sharedPidPath, sharedServerArg, spawnEnvFor } from './shared-identity.js';
 import type { SharedMode } from './shared-mode.js';
 import { CONTROL_PREFIX, EXIT_NAME_TAKEN, EXIT_RETRY, positiveMs, type HelloReply, type RelayHello } from './shared-protocol.js';
 import { probeSocket } from './unix-socket.js';
@@ -146,39 +147,6 @@ function attemptConnection(mode: Shared, session: RelaySession, helloMs: number)
   });
 }
 
-/**
- * Take the start lock (a file created exclusively). Returns the function that gives it back, or null when
- * another relay holds it. A lock whose holder is gone, or that is older than any start can take, is replaced.
- * The lock only keeps a burst of relays from each starting a server — the socket bind decides who serves.
- */
-function acquireStartLock(lockPath: string, maxAgeMs: number): (() => void) | null {
-  for (let round = 0; round < 2; round++) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, String(process.pid));
-      fs.closeSync(fd);
-      return () => {
-        try {
-          if (fs.readFileSync(lockPath, 'utf8').trim() === String(process.pid)) fs.unlinkSync(lockPath);
-        } catch { /* already gone */ }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return null;
-    }
-    try {
-      const lock = startLockHolder(lockPath);
-      if (lock !== null) {
-        // A lock nobody holds is replaced once it is no longer brand new; one a live process holds only once
-        // it is older than any start can take (the pid in it may have gone to another process meanwhile).
-        const stale = lock.alive ? lock.ageMs > maxAgeMs : lock.orphan;
-        if (!stale) return null;
-        fs.unlinkSync(lockPath);
-      }
-    } catch { /* the lock went away while we looked — try to take it */ }
-  }
-  return null;
-}
-
 const LOG_MAX_BYTES = 1024 * 1024;
 
 /** Start the shared server: detached, in the index dir, with the allow-list environment, stderr to its log. */
@@ -254,9 +222,11 @@ async function startServer(mode: Shared, t: Timings): Promise<StartOutcome> {
   } catch (err) {
     return { kind: 'failed', why: `the index dir cannot be created: ${(err as Error).message}` };
   }
-  const release = acquireStartLock(sharedLockPath(mode.socketPath), t.startWaitMs + 15_000);
-  if (release === null) {
-    await sleep(150); // another relay is starting it
+  // The lock only keeps a burst of relays from each starting a server - the socket bind decides who serves. So a
+  // relay that has held it longer than any start takes (it was stopped) is not waited for.
+  const lock = takeLock(sharedLockPath(mode.socketPath));
+  if (!lock.acquired && !lock.problem && (lock.holder?.ageMs ?? 0) <= t.startWaitMs + 15_000) {
+    await sleep(150);
     return { kind: 'again' };
   }
   try {
@@ -289,7 +259,7 @@ async function startServer(mode: Shared, t: Timings): Promise<StartOutcome> {
       await sleep(50);
     }
   } finally {
-    release();
+    if (lock.acquired) lock.release();
   }
 }
 

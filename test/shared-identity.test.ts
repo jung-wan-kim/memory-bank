@@ -8,14 +8,11 @@ import {
   CHILD_ENV_MAX_VALUE_BYTES,
   childEnvFor,
   distFingerprint,
-  isRelayHolderProcess,
-  removeOrphanStartLock,
   serverEnvFor,
   serverEnvKind,
   sharedServerIdentity,
   sharedSocketPathIn,
   spawnEnvFor,
-  startLockHolder,
   validChildEnv,
   validChildEnvMissing,
 } from '../src/shared-identity.js';
@@ -193,74 +190,6 @@ describe("childEnvFor — what a session declares for the LLM child of its own c
   });
 });
 
-describe('the start lock — a relay killed while it held it', () => {
-  let dir: string;
-  beforeAll(() => { dir = fs.mkdtempSync('/tmp/mblock-'); });
-  afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
-  const lockAt = (name: string, content: string, ageMs: number): string => {
-    const file = path.join(dir, name);
-    fs.writeFileSync(file, content);
-    const then = new Date(Date.now() - ageMs);
-    fs.utimesSync(file, then, then);
-    return file;
-  };
-
-  it('no file: nothing to say, nothing removed', () => {
-    expect(startLockHolder(path.join(dir, 'none.lock'))).toBeNull();
-    expect(removeOrphanStartLock(path.join(dir, 'none.lock'))).toBe(false);
-  });
-
-  it('a lock whose holder is gone is an orphan once it is not brand new, and only then removed', () => {
-    const fresh = lockAt('fresh.lock', '999999', 0);
-    expect(startLockHolder(fresh)).toMatchObject({ alive: false, orphan: false });
-    expect(removeOrphanStartLock(fresh)).toBe(false);
-    expect(fs.existsSync(fresh)).toBe(true);
-    const old = lockAt('old.lock', '999999', 5_000);
-    expect(startLockHolder(old)).toMatchObject({ alive: false, orphan: true });
-    expect(removeOrphanStartLock(old)).toBe(true);
-    expect(fs.existsSync(old)).toBe(false);
-  });
-
-  it('a lock a live process holds is never an orphan, however old; one with no pid in it is', () => {
-    const held = lockAt('held.lock', String(process.pid), 600_000);
-    expect(startLockHolder(held)).toMatchObject({ alive: true, orphan: false });
-    expect(removeOrphanStartLock(held)).toBe(false);
-    expect(fs.existsSync(held)).toBe(true);
-    for (const junk of ['', 'not-a-pid', '-1', '0', '1']) {
-      const file = lockAt('junk.lock', junk, 5_000);
-      expect(startLockHolder(file), junk).toMatchObject({ alive: false, orphan: true });
-    }
-  });
-
-  it('TC-LOCK-001 (H-001, A-001): a lock whose PID was reused by a live non-Node process is treated as an orphan once >1s old, while ps failure stays conservative', () => {
-    const sleeper = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
-    try {
-      expect(sleeper.pid).toBeDefined();
-      const pid = String(sleeper.pid!);
-
-      // Brand-new (<1s) lock with non-Node PID is still protected from premature removal (TC-NEG-001).
-      const brandNew = lockAt('reused-fresh.lock', pid, 0);
-      expect(startLockHolder(brandNew)).toMatchObject({ alive: false, orphan: false });
-      expect(removeOrphanStartLock(brandNew)).toBe(false);
-
-      // Aged (>1s) lock with live non-Node `/bin/sleep` PID is recognized as orphan and reclaimed immediately.
-      const reused = lockAt('reused-old.lock', pid, 5_000);
-      expect(startLockHolder(reused)).toMatchObject({ alive: false, orphan: true });
-      expect(removeOrphanStartLock(reused)).toBe(true);
-      expect(fs.existsSync(reused)).toBe(false);
-
-      // A-001 conservative guard: if `ps` fails or returns empty on a live PID, do NOT steal the lock.
-      const conservative = lockAt('reused-ps-failed.lock', pid, 5_000);
-      expect(startLockHolder(conservative, () => null)).toMatchObject({ alive: true, orphan: false });
-      expect(startLockHolder(conservative, () => '   ')).toMatchObject({ alive: true, orphan: false });
-      expect(removeOrphanStartLock(conservative, () => null)).toBe(false);
-      expect(isRelayHolderProcess(sleeper.pid!, () => '/opt/homebrew/bin/node /path/dist/mcp-server.js')).toBe(true);
-      expect(isRelayHolderProcess(sleeper.pid!, () => '/bin/sleep 30')).toBe(false);
-    } finally {
-      sleeper.kill('SIGKILL');
-    }
-  });
-});
 
 describe('sharedServerIdentity — who may share a server', () => {
   const base = identityOf(SESSION_ENV);

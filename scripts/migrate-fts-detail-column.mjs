@@ -8,7 +8,7 @@
  * detail=column re-reads document text (search.ts rank-budgets for this).
  *
  * Safety:
- *  - pid lockfile ('wx' atomic)
+ *  - one run at a time (migrate-fts-detail.lock)
  *  - the entire swap (flag off → DROP → CREATE detail=column → rebuild →
  *    flag on) runs in ONE BEGIN IMMEDIATE transaction: concurrent writers
  *    (whose triggers reference exchanges_fts) block instead of crashing on
@@ -21,7 +21,6 @@
 
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,22 +39,12 @@ const DRY = args.flags.has('--dry-run');
 
 const { getDbPath, getIndexDir } = await import(path.join(REPO, 'dist/paths.js'));
 const DB_PATH = getDbPath();
-const LOCK = path.join(getIndexDir(), 'migrate-fts-detail.lock');
-
-try {
-  fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-} catch {
-  try {
-    const pid = parseInt(fs.readFileSync(LOCK, 'utf-8'), 10);
-    process.kill(pid, 0);
-    console.error(`another FTS migration is running (pid ${pid}) — abort`);
-    process.exit(1);
-  } catch {
-    fs.unlinkSync(LOCK);
-    fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-  }
+const { lockUntilExit } = await import(path.join(REPO, 'dist/worker.js'));
+const lock = lockUntilExit(path.join(getIndexDir(), 'migrate-fts-detail.lock'));
+if (!lock.taken) {
+  console.error(`${lock.problem ?? 'another FTS migration is running'} — abort`);
+  process.exit(1);
 }
-process.on('exit', () => { try { fs.unlinkSync(LOCK); } catch { /* gone */ } });
 
 const db = new Database(DB_PATH);
 sqliteVec.load(db);

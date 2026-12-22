@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { appendSyncLog, syncLogPath, SYNC_LOG_ERROR_SAMPLES } from '../src/sync-log.js';
+import { appendSyncLog, SYNC_LOG_ERROR_SAMPLES } from '../src/sync-log.js';
 import { prepareArchiveIndex } from '../src/archive-io.js';
 
 // The hook starts the sync detached with stdio ignored: whatever it printed —
@@ -30,7 +30,6 @@ describe('sync log', () => {
   const lines = () => fs.readFileSync(path.join(cfg, 'conversation-index', 'logs', 'sync.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
   it('appends one JSON line per run with the counts', () => {
-    expect(syncLogPath()).toBe(path.join(cfg, 'conversation-index', 'logs', 'sync.jsonl'));
     appendSyncLog({ action: 'ran', version: '9.9.9', duration_ms: 1234, copied: 3, skipped: 10, indexed: 2, summarized: 1, errors: [] });
     appendSyncLog({ action: 'failed', version: '9.9.9', duration_ms: 5, error: 'boom' });
     const [a, b] = lines();

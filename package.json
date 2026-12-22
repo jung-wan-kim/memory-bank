@@ -78,6 +78,7 @@
     "@types/marked": "^5.0.2",
     "@types/node": "^24.7.0",
     "esbuild": "^0.25.11",
+    "fast-check": "^5.0.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
