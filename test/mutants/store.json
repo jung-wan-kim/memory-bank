@@ -755,8 +755,8 @@
     "test": "test/passages.test.ts",
     "name": "passages hold every character",
     "source": "src/passages.ts",
-    "from": "    const text = asStored(message);\n",
-    "to": "    const text = message;\n"
+    "from": "const text = asStored(role === 'user' ? userMessage : assistantMessage);",
+    "to": "const text = role === 'user' ? userMessage : assistantMessage;"
   },
   {
     "id": "characters-cut-in-half",
@@ -785,11 +785,11 @@
     "bugs": [
       "I-store-053"
     ],
-    "test": "test/passages.test.ts",
-    "name": "passages hold every character",
-    "source": "src/passages.ts",
-    "from": "message.start <= start).at(-1)",
-    "to": "message.start < start).at(-1)"
+    "test": "test/read.test.ts",
+    "name": "what was said anywhere",
+    "source": "src/passage-search.ts",
+    "from": "(b.weight > a.weight ? b : a)",
+    "to": "a"
   },
   {
     "id": "emptied-texts-unseen",
@@ -810,7 +810,7 @@
     "test": "test/passages.test.ts",
     "name": "whatever the index lacks",
     "source": "src/passage-backfill.ts",
-    "from": "\n  OR (o.lines <> ${LINES_NONE} AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.owner = o.n))",
+    "from": "\n  OR (o.answers IS NOT '${NO_PASSAGES}' AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.owner = o.n))",
     "to": ""
   },
   {

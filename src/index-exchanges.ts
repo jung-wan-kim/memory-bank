@@ -33,7 +33,7 @@ export async function indexExchanges(
   const result: IndexExchangesResult = { indexed: 0, unchanged: 0, filtered: 0, superseded: 0 };
   const hasText = db.prepare('SELECT 1 FROM exchanges WHERE id = ? AND user_message = ? AND assistant_message = ?');
   const store = (exchange: ConversationExchange): boolean =>
-    insertExchange(db, exchange, null, undefined, passagesOfTurn({ ...exchange, userLine: exchange.lineStart }));
+    insertExchange(db, exchange, null, undefined, passagesOfTurn(exchange));
   const withoutVector: string[] = [];
   let failed = true;
   try {

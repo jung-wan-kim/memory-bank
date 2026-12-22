@@ -47,7 +47,7 @@ const turnsOf = (db: Db): Record<string, unknown[]> => ({
   turns: db.prepare('SELECT * FROM exchanges ORDER BY id').all().map((row) => ({ ...row as object, last_indexed: 0 })),
   calls: db.prepare('SELECT * FROM tool_calls ORDER BY id').all(),
   vectors: db.prepare('SELECT id, hex(embedding) AS bytes FROM vec_exchanges ORDER BY id').all(),
-  passages: db.prepare(`SELECT o.exchange_id, o.version, o.lines, p.seq, p.role, p.char_start, p.char_end, p.line, hex(t.hash) AS text
+  passages: db.prepare(`SELECT o.exchange_id, o.version, o.answers, p.seq, p.role, p.char_start, p.char_end, hex(t.hash) AS text
     FROM passage_owners o LEFT JOIN passages p ON p.owner = o.n LEFT JOIN passage_texts t ON t.id = p.text_id ORDER BY 1, 4`).all(),
 });
 /** FTS5 compares the text index with the text of the turns. */
@@ -76,7 +76,7 @@ function stateOf({ question, parts }: Turn, { turn = 0, k, other }: Seen): Conve
   };
 }
 const put = (db: Db, exchange: ConversationExchange, vector: number[] | null = null): boolean =>
-  insertExchange(db, exchange, vector, undefined, passagesOfTurn({ ...exchange, userLine: exchange.lineStart }));
+  insertExchange(db, exchange, vector, undefined, passagesOfTurn(exchange));
 
 afterEach(() => {
   delete during.embedding;

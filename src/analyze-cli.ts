@@ -1,10 +1,9 @@
-import fs from 'fs';
+import fs from 'node:fs';
+import { parseArgs } from 'node:util';
 import { analyzeHistory, formatAnalysisMarkdown } from './analyze.js';
+import { messageOf } from './text.js';
 
-const args = process.argv.slice(2);
-
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`
+const USAGE = `
 Usage: memory-bank analyze [options]
 
 Analyze the ENTIRE indexed conversation history and print an organized
@@ -27,38 +26,29 @@ EXAMPLES:
 
   # Save full report with top 30 projects
   memory-bank analyze --top 30 --out ~/conversation-report.md
-`);
-  process.exit(0);
+`;
+
+function countOf(name: string, value: string): number {
+  if (!/^[1-9]\d{0,8}$/.test(value)) throw new Error(`${name} must be a positive integer (got ${JSON.stringify(value)})`);
+  return Number(value);
 }
 
-function intFlag(name: string, fallback: number): number {
-  const idx = args.indexOf(name);
-  if (idx === -1) return fallback;
-  const parsed = parseInt(args[idx + 1], 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+try {
+  const { json, out, top, months, help } = parseArgs({
+    options: {
+      json: { type: 'boolean' }, out: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+      top: { type: 'string', default: '15' }, months: { type: 'string', default: '12' },
+    },
+  }).values;
+  if (help) {
+    console.log(USAGE);
+  } else {
+    const report = await analyzeHistory({ topProjects: countOf('--top', top), timelineMonths: countOf('--months', months) });
+    const text = json ? JSON.stringify(report, null, 2) : formatAnalysisMarkdown(report);
+    if (out) fs.writeFileSync(out, text);
+    console.log(out ? `Report written to ${out}` : text);
+  }
+} catch (error) {
+  console.error('Error analyzing history:', messageOf(error));
+  process.exit(1);
 }
-
-function strFlag(name: string): string | undefined {
-  const idx = args.indexOf(name);
-  return idx === -1 ? undefined : args[idx + 1];
-}
-
-const asJson = args.includes('--json');
-const outFile = strFlag('--out');
-const topProjects = intFlag('--top', 15);
-const timelineMonths = intFlag('--months', 12);
-
-analyzeHistory({ topProjects, timelineMonths })
-  .then(report => {
-    const output = asJson ? JSON.stringify(report, null, 2) : formatAnalysisMarkdown(report);
-    if (outFile) {
-      fs.writeFileSync(outFile, output, 'utf-8');
-      console.log(`Report written to ${outFile}`);
-    } else {
-      console.log(output);
-    }
-  })
-  .catch(error => {
-    console.error('Error analyzing history:', error instanceof Error ? error.message : error);
-    process.exit(1);
-  });

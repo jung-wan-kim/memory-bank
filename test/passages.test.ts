@@ -2,6 +2,7 @@
  * The passage index: how a turn is cut (src/passages.ts) and how what is missing gets into it (src/passage-backfill.ts).
  * monotonicity-ok: emptied tables, older rules, unused texts and stopped runs are inputs of one property now.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -12,8 +13,8 @@ import { isNoiseExchange } from '../src/noise.js';
 import { parseConversation } from '../src/parser.js';
 import { cutPendingTurns, dropUnusedPassageTexts, passageBackfillPending, recordPassageLines } from '../src/passage-backfill.js';
 import {
-  asStored, isUnspaced, LINES_NONE, LINES_PENDING, LINES_RECORDED, LINES_UNAVAILABLE, PASSAGE_MAX_CHARS, PASSAGE_TARGET_CHARS, PASSAGE_VERSION,
-  passageHash, passagesOfTurn, passageTerms, writePassages,
+  asStored, isUnspaced, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_MAX_CHARS, PASSAGE_TARGET_CHARS, PASSAGE_VERSION, passageHash, passagesOfTurn,
+  passageTerms, splitPassages, writePassages,
 } from '../src/passages.js';
 import { ensureSchema } from '../src/schema.js';
 import type { Batches } from '../src/sql.js';
@@ -30,27 +31,34 @@ type Db = Database.Database;
 const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
 
 const anyPiece = fc.oneof(anyText, fc.string({ unit: 'binary', maxLength: 300 }),
-  fc.constantFrom('\n\n', '. ', '😀'.repeat(150), '한'.repeat(400), `${'x'.repeat(279)}\uD83D ${'x'.repeat(279)}\uDE00`));
-forAll('passages hold every character that is no space once and in order, are not too long, end where it is good, and know their line', [
+  fc.constantFrom('\n\n', '. ', '😀'.repeat(150), '한'.repeat(400), `${'x'.repeat(279)}\uD83D ${'x'.repeat(279)}\uDE00`, '漢字を書く。'.repeat(60), 'a/b.c'.repeat(90), '\u{20000}'.repeat(200), `x${'\u{20000}'.repeat(200)}`));
+forAll('passages hold every character that is no space once and in order and every term, are not too long, and end where it is good', [
   fc.array(anyPiece, { maxLength: 8 }),
 ], (pieces) => {
   const whole = pieces.join('\n\n');
-  const starts = pieces.map((_, i) => pieces.slice(0, i).reduce((at, piece) => at + piece.length + 2, 0));
-  const passages = passagesOfTurn({ userMessage: ' ', assistantMessage: whole, assistantLines: starts.map((start, line) => ({ start, line })) });
+  const passages = passagesOfTurn({ userMessage: ' ', assistantMessage: whole });
   const [text, isSpace] = [asStored(whole), (part: string) => part.trim() === ''];
   let at = 0;
-  for (const { start, end, text: passage, line } of passages) {
+  for (const { start, end, text: passage } of passages) {
     expect(start >= at && isSpace(text.slice(at, start)) && passage === text.slice(start, end)).toBe(true);
     expect(passage.length >= 1 && passage.length <= PASSAGE_MAX_CHARS && passage === passage.trim() && passage.isWellFormed()).toBe(true);
-    expect(line).toBe(starts.findLastIndex((from) => from <= start));
     const later = text.slice(start + PASSAGE_TARGET_CHARS / 2, start + PASSAGE_MAX_CHARS); // where the end is looked for, when the rest is too long
     const best = [/\n\s*\n/, /\n/, /\s/].find((kind) => kind.test(later));
     if (best && start + PASSAGE_MAX_CHARS < text.length) expect(/^\s*/.exec(text.slice(end))![0]).toMatch(best);
     at = end;
   }
   expect(isSpace(text.slice(at))).toBe(true);
+  // Only a run of letters that is longer than a passage may be is cut within a word.
+  const isWhole = !text.split(/[^\p{L}\p{N}\p{M}]/u).some((run) => run.length > PASSAGE_TARGET_CHARS / 2);
+  if (isWhole) expect(passages.flatMap(({ text: passage }) => passageTerms(passage))).toEqual(passageTerms(text));
   expect([asStored(text), Buffer.from(whole).toString()]).toEqual([text, text]);
 }, { runs: 600 });
+
+it('texts are cut as they were when the version of the rules got its number', () => {
+  const texts = ['한 문장이다. '.repeat(60), `${'word '.repeat(90)}\n\n${'x'.repeat(700)}`, '漢字を書く。'.repeat(80), 'a/b.c?d=1&'.repeat(70), `line one\nline two\n${'긴 줄 '.repeat(120)}`, 'Don\'t "stop". Éa 7z R2D2'];
+  const print = createHash('md5').update(JSON.stringify(texts.map((text) => [splitPassages(text), passageTerms(text)]))).digest('hex');
+  expect(print, 'Texts are cut otherwise now. Raise PASSAGE_VERSION, so that all are cut again, and put this here for it').toBe({ 1: '79a3bc64f28a2076ed5f951d87b360e3' }[PASSAGE_VERSION]);
+});
 
 it('the tokenizer of SQLite finds every letter and digit there is as the term it was given', () => {
   const db = emptyDb();
@@ -80,7 +88,7 @@ forAll('texts that differ in white space have the same terms and the same hash, 
 }, { runs: 300 });
 
 /** The passages of every turn, with `what` else is known of them, and the texts there are with the terms each is found by. */
-const indexOf = (db: Db, what = 'o.lines, p.line'): unknown => {
+const indexOf = (db: Db, what = 'o.answers'): unknown => {
   db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS temp.terms USING fts5vocab(main, passages_fts, 'instance')`);
   return {
     passages: db.prepare(`SELECT o.exchange_id, o.version, p.seq, p.role, p.char_start, p.char_end, hex(t.hash), ${what} FROM passage_owners o
@@ -113,11 +121,11 @@ forAll('whatever the index lacks, the next runs make it whole', [
   const index = (turn: ConversationExchange, n: number): void => {
     const way = ways[n % ways.length];
     const isLater = way === 'cut by later rules' && lost.length === 0;
-    const passages = isNoiseExchange(turn.userMessage, turn.isSidechain ? 1 : 0) ? [] : passagesOfTurn({ ...turn, userLine: turn.lineStart });
+    const passages = isNoiseExchange(turn.userMessage, turn.isSidechain ? 1 : 0) ? [] : passagesOfTurn(turn);
     for (const at of n === deleted ? [db] : [db, fresh]) {
       insertExchange(at, turn, null, undefined, way === 'not cut' && at === db ? undefined : passages);
       if (!isLater && !(way === 'cut by older rules' && at === db)) continue;
-      writePassages(at, turn.id, passages.map((passage) => ({ ...passage, text: `${way} ${passage.text}` }))); // another hash, other terms
+      writePassages(at, turn.id, passages.map((passage) => ({ ...passage, text: `${way} ${passage.text}` })), turn.assistantLines); // another hash, other terms
       at.prepare('UPDATE passage_owners SET version = version + ? WHERE exchange_id = ?').run(isLater ? 1 : -1, turn.id);
     }
   };
@@ -142,17 +150,16 @@ forAll('whatever the index lacks, the next runs make it whole', [
   if (passageBackfillPending(db)) await backfill(db);
   await backfill(fresh);
   expect(indexOf(db, '0')).toEqual(indexOf(fresh, '0'));
-  const known = db.prepare('SELECT DISTINCT lines FROM passage_owners').pluck().all();
-  const looked = { there: LINES_RECORDED, gone: LINES_UNAVAILABLE, closed: LINES_PENDING, another: LINES_UNAVAILABLE }[state];
-  expect([LINES_NONE, LINES_RECORDED, looked]).toEqual(expect.arrayContaining(known));
-  expect(passageBackfillPending(db)).toBe(known.includes(LINES_PENDING));
+  const known = db.prepare(`SELECT DISTINCT CASE WHEN answers LIKE '[[%' THEN 'lines' ELSE answers END FROM passage_owners`).pluck().all();
+  expect([NO_PASSAGES, LINES_UNAVAILABLE, 'lines', ...(state === 'closed' ? [null] : [])]).toEqual(expect.arrayContaining(known));
+  expect(passageBackfillPending(db)).toBe(known.includes(null));
   for (const file of state === 'closed' ? files : []) { // it can be read again
     fs.rmdirSync(file);
     fs.renameSync(`${file}.away`, file);
   }
   await backfill(db);
   if (state === 'there' || state === 'closed') expect(indexOf(db)).toEqual(indexOf(fresh));
-}, { runs: 250 });
+}, { runs: 250, examples: [[[[aTurn('a', 'x')], [aTurn('b', 'y')]], 'there', { ways: ['cut'], lost: ['passage_texts'], how: 'DELETE FROM', lostBefore: 1, deleted: 0, batches: 0 }]] });
 
 it('a turn that comes with a text while it is taken out has it in the index', async () => {
   const db = emptyDb();

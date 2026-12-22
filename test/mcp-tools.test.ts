@@ -1,3 +1,4 @@
+import { initDatabase } from '../src/db.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fc from 'fast-check';
 import fs from 'node:fs';
@@ -64,6 +65,7 @@ beforeAll(async () => {
   talk = path.join(home.archive, 'proj', 'talk.jsonl');
   fs.mkdirSync(path.dirname(talk), { recursive: true });
   fs.writeFileSync(talk, turn('how do we deploy?', 'with the release script'));
+  initDatabase().close();
   addTurn(getSearchDb(), { archivePath: talk, userMessage: 'how do we deploy?', assistantMessage: 'with the release script' });
   for (let i = 0; i < 5; i++) fact(`rule ${i} for the deploy`);
   tools = (await me.ask('tools/list', {})).result.tools;

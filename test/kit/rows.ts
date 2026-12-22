@@ -53,6 +53,6 @@ export function addTurn(db: Database.Database, turn: Partial<ConversationExchang
     archivePath: `/archive/-proj/${n}.jsonl`, lineStart: 1, lineEnd: 2, ...given,
   };
   insertExchange(db, exchange, vector ?? vectorOf(`User: ${exchange.userMessage}\n\nAssistant: ${exchange.assistantMessage}`), [],
-    passagesOfTurn({ ...exchange, userLine: exchange.lineStart }));
+    passagesOfTurn(exchange));
   return exchange.id;
 }

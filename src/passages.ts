@@ -5,8 +5,8 @@ import { hasTable } from './sql.js';
 /**
  * The passage index: every turn cut into short passages, each found by its words, so that a search can answer with the
  * passage and not with the beginning of the turn. No text is copied - a passage is a range of a message in `exchanges`.
- *  - `passage_owners`: a turn that has been cut, by which version of the rules, and whether the lines are known;
- *  - `passages`: its passages, in order, with the line of the transcript that holds each;
+ *  - `passage_owners`: a turn that has been cut, by which version of the rules, and the lines its answer is on;
+ *  - `passages`: its passages, in order;
  *  - `passage_texts`: one row for a text, however many turns repeat it (a third of all passages are repeated prompts);
  *  - `passages_fts`: the terms of each text, under the same id.
  */
@@ -15,19 +15,23 @@ import { hasTable } from './sql.js';
 export const PASSAGE_VERSION = 1;
 export const PASSAGE_TARGET_CHARS = 200; // configurable-ok: on-disk format, see PASSAGE_VERSION
 export const PASSAGE_MAX_CHARS = 280; // configurable-ok: on-disk format, see PASSAGE_VERSION
-/** What is known of the lines of a turn's passages: nothing yet, all, that they are not to be had, or that it has no passages. */
-export const LINES_PENDING = 0;
-export const LINES_RECORDED = 1;
-export const LINES_UNAVAILABLE = 2;
-export const LINES_NONE = 3;
+/**
+ * `passage_owners.answers`: where in the answer each of its messages starts, and its line, as JSON; NULL until that was
+ * looked for. A passage can hold the end of one message and the whole of the next, so it has no line of its own.
+ */
+export const LINES_UNAVAILABLE = '[]';
+/** Of a turn that has no passages: nothing is missing. */
+export const NO_PASSAGES = '';
 
 const ROLES = ['user', 'assistant'] as const;
 export type PassageRole = (typeof ROLES)[number];
-export const roleOfCode = (code: number): PassageRole => ROLES[code];
 export interface PassageSpan { start: number; end: number }
 
-/** Where a passage may end, best first: a blank line, a line end, a sentence end, a space. */
-const BREAKS = [/\n\s*\n/g, /\n/g, /[.!?。]["')\]]?\s/g, /\s/g];
+/**
+ * Where a passage may end, best first: a blank line, a line end, a sentence end, a space, a sign. All of them are
+ * between words, so a word that is found by its pairs of characters loses none - but in a run of letters without any.
+ */
+const BREAKS = [/\n\s*\n/g, /\n/g, /[.!?]["')\]]?\s|[。！？]["')\]」』]?/g, /\s/g, /[^\p{L}\p{N}\p{M}\p{Cs}]/gu];
 /** How much of a full window becomes one passage: up to the first good break past the target, else to the last one before it. */
 function lengthOfPassage(window: string, target: number): number {
   for (const kind of BREAKS) {
@@ -82,56 +86,40 @@ export const hasPassageTables = (db: Database.Database): boolean => hasTable(db,
 /** A text as it comes back from the database: half of a character is stored as U+FFFD. */
 export const asStored = (text: string): string => text.replace(/\p{Surrogate}/gu, '\uFFFD');
 
-/** The messages of a turn, with the lines of the transcript they came from when those are known. */
-export interface TurnText {
-  userMessage: string;
-  assistantMessage: string;
-  userLine?: number;
-  /** Where in `assistantMessage` each message of the answer starts, and its line, in order. */
-  assistantLines?: ReadonlyArray<{ start: number; line: number }>;
-}
 export interface PreparedPassage extends PassageSpan {
   role: PassageRole;
-  line: number | null;
   text: string;
 }
-
 /** Cut a turn: the question, then the answer. */
-export function passagesOfTurn({ userMessage, assistantMessage, userLine, assistantLines = [] }: TurnText): PreparedPassage[] {
-  const cut = (role: PassageRole, message: string, lineAt: (start: number) => number | undefined): PreparedPassage[] => {
-    const text = asStored(message);
-    return splitPassages(text).map((span) => ({ ...span, role, line: lineAt(span.start) ?? null, text: text.slice(span.start, span.end) }));
-  };
-  return [
-    ...cut('user', userMessage, () => userLine),
-    ...cut('assistant', assistantMessage, (start) => assistantLines.filter((message) => message.start <= start).at(-1)?.line),
-  ];
-}
+export const passagesOfTurn = ({ userMessage, assistantMessage }: { userMessage: string; assistantMessage: string }): PreparedPassage[] =>
+  ROLES.flatMap((role) => {
+    const text = asStored(role === 'user' ? userMessage : assistantMessage);
+    return splitPassages(text).map((span) => ({ ...span, role, text: text.slice(span.start, span.end) }));
+  });
 
-/** What follows from the passages: a turn whose lines were looked for in vain says so itself. */
-function linesOf(passages: readonly PreparedPassage[]): number {
-  if (passages.length === 0) return LINES_NONE;
-  return passages.every((passage) => passage.line !== null) ? LINES_RECORDED : LINES_PENDING;
-}
+/** Where in the answer of a turn each of its messages starts, and its line in the transcript, in order. */
+export type AnswerLines = ReadonlyArray<{ start: number; line: number }>;
+export const storedLines = (lines: AnswerLines): string => JSON.stringify(lines.map(({ start, line }) => [start, line]));
 
 /** Store the passages of a turn in the place of those it had, in the transaction that writes or has just read the turn. */
-export function writePassages(db: Database.Database, exchangeId: string, passages: readonly PreparedPassage[]): void {
+export function writePassages(db: Database.Database, exchangeId: string, passages: readonly PreparedPassage[], lines?: AnswerLines): void {
+  const answers = passages.length > 0 ? lines && storedLines(lines) : NO_PASSAGES;
   const owner = db.prepare(`
-    INSERT INTO passage_owners (exchange_id, version, lines) VALUES (?, ?, ?)
-    ON CONFLICT(exchange_id) DO UPDATE SET version = excluded.version, lines = excluded.lines RETURNING n
-  `).pluck().get(exchangeId, PASSAGE_VERSION, linesOf(passages)) as number;
+    INSERT INTO passage_owners (exchange_id, version, answers) VALUES (?, ?, ?)
+    ON CONFLICT(exchange_id) DO UPDATE SET version = excluded.version, answers = excluded.answers RETURNING n
+  `).pluck().get(exchangeId, PASSAGE_VERSION, answers) as number;
   db.prepare('DELETE FROM passages WHERE owner = ?').run(owner);
   const idOfText = db.prepare('SELECT id FROM passage_texts WHERE hash = ?').pluck();
   const addText = db.prepare('INSERT INTO passage_texts (hash) VALUES (?)');
   const addTerms = db.prepare('INSERT INTO passages_fts (rowid, terms) VALUES (?, ?)');
-  const addPassage = db.prepare('INSERT INTO passages (owner, seq, role, char_start, char_end, line, text_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  for (const [seq, { role, start, end, line, text }] of passages.entries()) {
+  const addPassage = db.prepare('INSERT INTO passages (owner, seq, role, char_start, char_end, text_id) VALUES (?, ?, ?, ?, ?, ?)');
+  for (const [seq, { role, start, end, text }] of passages.entries()) {
     const hash = passageHash(text);
     let id = idOfText.get(hash) as number | undefined;
     if (id === undefined) {
       id = Number(addText.run(hash).lastInsertRowid);
       addTerms.run(id, passageTerms(text).join(' '));
     }
-    addPassage.run(owner, seq, ROLES.indexOf(role), start, end, line, id);
+    addPassage.run(owner, seq, ROLES.indexOf(role), start, end, id);
   }
 }

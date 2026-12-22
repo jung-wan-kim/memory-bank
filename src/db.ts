@@ -144,7 +144,7 @@ export function insertExchange(
       embedding_version: vector ? EMBEDDING_VERSION : 0,
     });
     if (vector) putVector(db, 'vec_exchanges', exchange.id, vector);
-    if (passages) writePassages(db, exchange.id, passages);
+    if (passages) writePassages(db, exchange.id, passages, exchange.assistantLines);
     putRows(db, 'tool_calls', ...(exchange.toolCalls ?? []).map((call) => ({
       id: call.id,
       exchange_id: call.exchangeId,

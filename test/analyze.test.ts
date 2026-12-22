@@ -1,342 +1,174 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
-import Database from 'better-sqlite3';
-import { analyzeHistory, formatAnalysisMarkdown, projectSlug, isMainConversation } from '../src/analyze.js';
+/** What is counted of the index: `memory-bank analyze`, `memory-bank stats` (src/analyze.ts, src/stats.ts), and the numbers of the benches. */
+import fs from 'node:fs';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import * as fc from 'fast-check';
+import { beforeEach, expect, vi } from 'vitest';
+import { copyVectors } from '../bench/bench.mjs';
+import { invisibleToVectorSearch } from '../bench-perf.mjs';
+import { analyzeHistory, formatAnalysisMarkdown, mdCell } from '../src/analyze.js';
+import { summaryPathFor } from '../src/archive-io.js';
+import { EMBEDDING_VERSION } from '../src/embedding-version.js';
+import { getExtractionConfig, pendingExtractionCoreQuery } from '../src/pending-extraction.js';
+import { columnsOf } from '../src/sql.js';
+import { formatStats, getIndexStats } from '../src/stats.js';
+import { embeddingToVecBlob, factVecTableDdl, getVecQuant, nearest, putVector, storedVector } from '../src/vectors.js';
+import { unit } from './kit/embeddings.js';
+import { forAll } from './kit/property.js';
+import { addFact, addTurn, day, vecAt } from './kit/rows.js';
+import { emptyDb, tempDir } from './kit/world.js';
 
-function createSchema(db: Database.Database) {
-  db.exec(`
-    CREATE TABLE exchanges (
-      id TEXT PRIMARY KEY,
-      project TEXT NOT NULL,
-      timestamp TEXT NOT NULL,
-      user_message TEXT NOT NULL,
-      assistant_message TEXT NOT NULL,
-      archive_path TEXT NOT NULL,
-      line_start INTEGER NOT NULL,
-      line_end INTEGER NOT NULL,
-      is_sidechain BOOLEAN DEFAULT 0,
-      session_id TEXT,
-      cwd TEXT
-    );
-    CREATE TABLE extraction_log (
-      session_id TEXT PRIMARY KEY,
-      processed_at TEXT NOT NULL,
-      extracted INTEGER NOT NULL DEFAULT 0,
-      saved INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE facts (
-      id TEXT PRIMARY KEY,
-      fact TEXT NOT NULL,
-      category TEXT,
-      scope_type TEXT NOT NULL DEFAULT 'project',
-      scope_project TEXT,
-      is_active INTEGER DEFAULT 1,
-      ontology_category_id TEXT
-    );
-    CREATE TABLE ontology_domains (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL
-    );
-    CREATE TABLE ontology_categories (
-      id TEXT PRIMARY KEY,
-      domain_id TEXT NOT NULL,
-      name TEXT NOT NULL
-    );
-  `);
+vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
+const said: string[] = [];
+beforeEach(() => { vi.spyOn(console, 'error').mockImplementation((text) => { said.push(String(text)); }); });
+
+const PROJECTS = ['-w-app', '-w-a|b', '-w-c\\', '-w-d\r\n# x', '-w----'];
+const FOLDERS = ['/w/app', '/w/내 앱', null];
+/** The name Claude Code gives the folder with the transcripts of a project. */
+const slugOf = (folder: string): string => folder.replace(/[^a-zA-Z0-9]/g, '-');
+const FILES = ['c1.jsonl', 'c2.jsonl', 'agent-7.jsonl', 'rollout-1.jsonl', 's/subagents/x.jsonl'];
+const anyIndex = fc.record({
+  turns: fc.array(fc.record({
+    project: fc.nat(4), file: fc.nat(4), session: fc.option(fc.nat(3)), day: fc.option(fc.nat(70)), side: fc.boolean(),
+  }), { maxLength: 14 }),
+  summaries: fc.subarray(FILES),
+  states: fc.array(fc.tuple(fc.nat(3), fc.constantFrom(-4, -2, -1, 0, 3), fc.nat(3)), { maxLength: 4 }),
+  facts: fc.array(fc.record({ category: fc.constantFrom('decision', 'pattern', null), scope: fc.nat(2), active: fc.constantFrom(1, 1, 0, null), domain: fc.option(fc.nat(1)) }), { maxLength: 10 }),
+});
+const count = <T>(items: readonly T[], keyOf: (item: T) => string): Record<string, number> => {
+  const counts: Record<string, number> = {};
+  for (const item of items) counts[keyOf(item)] = (counts[keyOf(item)] ?? 0) + 1;
+  return counts;
+};
+const distinct = (values: readonly unknown[]): number => new Set(values.filter((value) => value !== null)).size;
+
+type Index = typeof anyIndex extends fc.Arbitrary<infer T> ? T : never;
+/** A database with this in it, and the transcripts and summaries next to it. */
+function make({ turns, summaries, states, facts }: Index): { db: Database.Database; archive: string; dbPath: string } {
+  const [db, archive] = [emptyDb(), tempDir('archive')];
+  for (const name of summaries) {
+    const file = summaryPathFor(path.join(archive, name));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'A summary.');
+  }
+  turns.forEach(({ project, file, session, day: at, side }, n) => addTurn(db, {
+    project: PROJECTS[project], archivePath: path.join(archive, FILES[file]), sessionId: session === null ? undefined : `s${session}`,
+    timestamp: at === null ? '' : day(at), isSidechain: side, lineStart: n * 5 + 1, lineEnd: n * 5 + 3, cwd: '/w',
+  }));
+  for (const [session, state, saved] of states) {
+    db.prepare('INSERT OR REPLACE INTO extraction_log (session_id, extracted, saved, processed_at) VALUES (?, ?, ?, ?)').run(`s${session}`, state, saved, day(0));
+  }
+  for (const domain of [0, 1]) {
+    db.prepare('INSERT INTO ontology_domains (id, name, created_at) VALUES (?, ?, ?)').run(`d${domain}`, `Domain | ${domain}`, day(0));
+    db.prepare('INSERT INTO ontology_categories (id, domain_id, name, created_at) VALUES (?, ?, ?, ?)').run(`c${domain}`, `d${domain}`, `C${domain}`, day(0));
+  }
+  facts.forEach(({ category, scope, active, domain }, n) => {
+    const id = addFact(db, { fact: `fact ${n}`, project: FOLDERS[scope] });
+    db.prepare('UPDATE facts SET category = ?, is_active = ?, ontology_category_id = ? WHERE id = ?').run(category, active, domain === null ? null : `c${domain}`, id);
+  });
+  return { db, archive, dbPath: path.join(archive, 'db.sqlite') };
 }
 
-describe('analyze', () => {
-  let testDir: string;
-  let dbPath: string;
-
-  beforeEach(() => {
-    testDir = mkdtempSync(join(tmpdir(), 'memory-bank-analyze-test-'));
-    dbPath = join(testDir, 'test.db');
+forAll('the numbers of the report are those of the index', [anyIndex], async (index) => {
+  const { turns, summaries, states, facts } = index;
+  const { db, dbPath } = make(index);
+  fs.writeFileSync(dbPath, db.serialize());
+  const report = await analyzeHistory({ dbPath, topProjects: 3 });
+  const { coverage } = report;
+  const files = [...new Set(turns.map(({ file }) => FILES[file]))];
+  const main = files.filter((file) => /^c\d/.test(file));
+  const times = turns.flatMap(({ day: at }) => (at === null ? [] : [day(at)])).sort();
+  const summarized = main.filter((file) => summaries.includes(file)).length;
+  expect([coverage.totalConversations, coverage.mainConversations, coverage.agentTranscripts]).toEqual([files.length, main.length, files.length - main.length]);
+  expect([coverage.totalExchanges, coverage.projectCount, coverage.totalSessions]).toEqual([turns.length, distinct(turns.map(({ project }) => project)), distinct(turns.map(({ session }) => session))]);
+  expect(coverage.summaries).toEqual({ withSummary: summarized, withoutSummary: main.length - summarized });
+  const { sql, params } = pendingExtractionCoreQuery(getExtractionConfig()); // what the backfill takes its sessions by
+  const last = new Map(states.map(([session, state]) => [session, state]));
+  const inState = (test: (state: number) => boolean): number => [...last.values()].filter(test).length;
+  expect(coverage.extraction).toEqual({
+    pending: db.prepare(sql).all(...params).length, processed: inState((state) => state >= 0), seeded: inState((state) => state === -1),
+    errors: inState((state) => state === -2), retrying: inState((state) => state === -4),
   });
+  const active = facts.filter((fact) => fact.active === 1);
+  expect([report.facts.active, report.facts.inactive]).toEqual([active.length, facts.filter((fact) => fact.active === 0).length]);
+  expect(Object.fromEntries(report.facts.byCategory.map((row) => [row.category, row.count]))).toEqual(count(active, ({ category }) => category ?? 'uncategorized'));
+  expect(Object.fromEntries(report.facts.byScope.map((row) => [row.scope, row.count]))).toEqual(count(active, ({ scope }) => (FOLDERS[scope] ? 'project' : 'global')));
+  expect(Object.fromEntries(report.domains.map((row) => [row.domain, row.facts]))).toEqual(count(active.filter(({ domain }) => domain !== null), ({ domain }) => `Domain | ${domain}`));
+  for (const row of report.projects) {
+    const own = turns.filter(({ project }) => PROJECTS[project] === row.project);
+    expect([row.exchanges, row.conversations, row.sessions]).toEqual([own.length, distinct(own.map(({ file }) => file)), distinct(own.map(({ session }) => session))]);
+    expect(row.facts).toBe(active.filter(({ scope }) => FOLDERS[scope] !== null && slugOf(FOLDERS[scope]!) === row.project).length);
+  }
+  expect(report.projects.length).toBe(Math.min(3, coverage.projectCount));
+  expect(Object.fromEntries(report.timeline.map((row) => [row.month, row.exchanges]))).toEqual(count(times, (time) => time.slice(0, 7)));
+  expect(said.splice(0)).toEqual([]);
 
-  afterEach(() => {
-    try {
-      rmSync(testDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
-    }
+  const text = formatAnalysisMarkdown(report);
+  const cells = text.split('\n').filter((line) => line.startsWith('|')).map((line) => line.replace(/\\./g, '').split('|').length);
+  const heads = text.split('\n').flatMap((line, i, all) => (all[i + 1]?.startsWith('|--') ? [line.split('|').length] : []));
+  expect(new Set(cells)).toEqual(new Set(heads)); // no name ends a cell or a row
+  expect(text.match(/^#+ /gm)).toHaveLength(4 + Number(report.domains.length > 0) + Number(turns.length > 0) + Number(times.length > 0));
+  if (coverage.totalExchanges > 0 && coverage.extraction.pending + coverage.extraction.errors + coverage.summaries.withoutSummary === 0) expect(text).toContain('coverage is complete');
+  else expect(text).not.toContain('coverage is complete');
+
+  const stats = await getIndexStats(dbPath);
+  expect(stats).toMatchObject({
+    totalConversations: files.length, totalExchanges: turns.length, projectCount: coverage.projectCount, conversationsWithSummaries: summarized, conversationsWithoutSummaries: main.length - summarized,
   });
+  expect(formatStats(stats)).toContain(`Total Exchanges: ${turns.length}\n`);
+}, { runs: 150 });
 
-  describe('projectSlug', () => {
-    it('converts filesystem paths to project slugs', () => {
-      expect(projectSlug('/Users/me/Project/app')).toBe('-Users-me-Project-app');
-    });
+const OPTIONAL = { exchanges: ['session_id', 'cwd', 'is_sidechain'], extraction_log: ['saved', 'processed_at', 'seen_exchanges'], facts: ['is_active', 'category', 'scope_project', 'ontology_category_id'] };
+const lacking = fc.record(Object.fromEntries(Object.entries(OPTIONAL).map(([table, columns]) => [table, fc.option(fc.subarray(columns), { freq: 3 })]))) as fc.Arbitrary<Record<string, string[] | null>>;
+forAll('a database of an older version is counted as far as it goes, and what cannot be counted is said and not called 0', [anyIndex, lacking], async (index, without) => {
+  const { db, dbPath } = make(index);
+  for (const [table, columns] of Object.entries(without)) {
+    const kept = columnsOf(db, table).filter((column) => !columns?.includes(column));
+    db.exec(columns === null ? `DROP TABLE ${table}` : `CREATE TABLE older AS SELECT ${kept} FROM ${table}; DROP TABLE ${table}; ALTER TABLE older RENAME TO ${table}`);
+  }
+  fs.writeFileSync(dbPath, db.serialize());
+  const report = await analyzeHistory({ dbPath });
+  await getIndexStats(dbPath);
+  const notes = said.splice(0).join('\n');
+  const { coverage, facts } = report;
+  expect(coverage.totalExchanges).toBe(without.exchanges === null ? 0 : index.turns.length);
+  if (without.exchanges === null) return;
+  if (without.exchanges.includes('session_id')) {
+    expect(coverage.totalSessions).toBe(coverage.totalConversations);
+    expect(notes).toMatch(/sessions cannot be counted in this database/);
+  }
+  const uncounted = /the sessions that wait for extraction cannot be counted/.test(notes);
+  if (uncounted) expect(coverage.extraction.pending).toBe(coverage.totalSessions);
+  if (without.extraction_log !== null && without.exchanges.length > 0) expect(uncounted).toBe(true);
+  if (without.facts?.includes('is_active')) {
+    expect(facts.active).toBe(0);
+    expect(notes).toMatch(/facts by state cannot be counted/);
+  }
+}, { runs: 150 });
 
-    it('converts dots as well as slashes', () => {
-      expect(projectSlug('/tmp/my.app')).toBe('-tmp-my-app');
-    });
+forAll('a cell holds its value on one line and nothing in it ends the cell', [fc.string({ unit: fc.constantFrom('a', '|', '\\', '\n', '\r', ' ', 'b'), maxLength: 12 })], (value) => {
+  const cell = mdCell(value);
+  expect(cell).not.toMatch(/[\r\n]/);
+  expect(`x | ${cell} | y`.replace(/\\[|\\]/g, '').split('|')).toHaveLength(3);
+  expect(cell.replace(/\\([|\\])/g, '$1')).toBe(value.replace(/[\r\n]+/g, ' '));
+}, { runs: 400 });
 
-    it('converts underscores per the canonical slug rule', () => {
-      expect(projectSlug('/Users/me/article21_admin')).toBe('-Users-me-article21-admin');
-    });
-
-    it('leaves existing slugs unchanged', () => {
-      expect(projectSlug('-Users-me-Project-app')).toBe('-Users-me-Project-app');
-    });
+forAll('the bench counts the turns no vector search can return, and copies a vector as the numbers it is', [
+  fc.array(fc.tuple(fc.constantFrom(1, 0, EMBEDDING_VERSION), fc.boolean()), { maxLength: 8 }), fc.nat(),
+  fc.constantFrom('int8' as const, 'FLOAT' as const), fc.constantFrom('int8' as const, 'FLOAT' as const),
+], (turns, seed, format, other) => {
+  const [db, copy] = [emptyDb(), emptyDb()];
+  turns.forEach(([version, hasVector], n) => {
+    const id = addTurn(db, { id: `t${n}`, vector: vecAt(n / 10) });
+    db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(version, id);
+    if (!hasVector) db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run(id);
   });
-
-  describe('isMainConversation', () => {
-    it('accepts UUID-named session files', () => {
-      expect(isMainConversation('/a/b/2b0b050f-a99d-43df-85d0-b507fe6fa611.jsonl')).toBe(true);
-    });
-
-    it('rejects subagent transcripts', () => {
-      expect(isMainConversation('/a/b/agent-abf9d54.jsonl')).toBe(false);
-    });
-
-    it('rejects non-jsonl names', () => {
-      expect(isMainConversation('/a/b/2b0b050f-a99d-43df-85d0-b507fe6fa611.txt')).toBe(false);
-    });
-  });
-
-  it('returns an empty report when database does not exist', async () => {
-    const report = await analyzeHistory({ dbPath: join(testDir, 'missing.db') });
-    expect(report.coverage.totalConversations).toBe(0);
-    expect(report.coverage.totalExchanges).toBe(0);
-    expect(report.projects).toEqual([]);
-    expect(report.timeline).toEqual([]);
-  });
-
-  it('returns an empty report when exchanges table is missing', async () => {
-    const db = new Database(dbPath);
-    db.exec('CREATE TABLE something_else (id TEXT)');
-    db.close();
-
-    const report = await analyzeHistory({ dbPath });
-    expect(report.coverage.totalConversations).toBe(0);
-  });
-
-  it('aggregates coverage, projects, facts, and timeline', async () => {
-    const db = new Database(dbPath);
-    createSchema(db);
-
-    const archiveDir = join(testDir, 'archive', 'proj-a');
-    mkdirSync(archiveDir, { recursive: true });
-    // Main-session conversations are UUID-named
-    const convA = join(archiveDir, '11111111-1111-1111-1111-111111111111.jsonl');
-    const convB = join(archiveDir, '22222222-2222-2222-2222-222222222222.jsonl');
-    writeFileSync(convA, '{}');
-    writeFileSync(convB, '{}');
-    // Only conversation A has a summary
-    writeFileSync(convA.replace('.jsonl', '-summary.txt'), 'summary A');
-
-    const insert = db.prepare(`
-      INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    // Project A: 2 main conversations, 2 sessions, 3 exchanges across 2 months
-    insert.run('e1', '-tmp-proj-a', '2026-05-01T10:00:00Z', 'q1', 'a1', convA, 1, 2, 0, 'sess-1');
-    insert.run('e2', '-tmp-proj-a', '2026-05-02T10:00:00Z', 'q2', 'a2', convA, 3, 4, 0, 'sess-1');
-    insert.run('e3', '-tmp-proj-a', '2026-06-01T10:00:00Z', 'q3', 'a3', convB, 1, 2, 0, 'sess-2');
-    // Project B: 1 main conversation + 1 agent transcript
-    const convC = join(testDir, '33333333-3333-3333-3333-333333333333.jsonl');
-    const agentConv = join(testDir, 'agent-abc1234.jsonl');
-    writeFileSync(convC, '{}');
-    writeFileSync(agentConv, '{}');
-    insert.run('e4', '-tmp-proj-b', '2026-06-15T10:00:00Z', 'q4', 'a4', convC, 1, 2, 0, 'sess-3');
-    // is_sidechain=0 — sess-3 이 워커의 최소 교환수(기본 2)를 충족해야 pending 이다.
-    // pending 판정이 단일 소스로 바뀌면서 이 수치는 "로그 행 없는 세션"이 아니라
-    // "워커가 실제로 집을 세션"이 됐으므로, 픽스처도 그 조건을 갖춰야 의미가 유지된다.
-    insert.run('e5', '-tmp-proj-b', '2026-06-15T11:00:00Z', 'q5', 'a5', agentConv, 1, 2, 0, 'sess-3');
-
-    // Extraction: sess-1 processed, sess-2 seeded, sess-3 pending
-    db.prepare("INSERT INTO extraction_log VALUES ('sess-1', '2026-06-01T00:00:00Z', 3, 2)").run();
-    db.prepare("INSERT INTO extraction_log VALUES ('sess-2', '2026-06-01T00:00:00Z', -1, -1)").run();
-
-    // Facts: 2 for project A (one via cwd path, one via slug), 1 global, 1 inactive
-    db.prepare(`INSERT INTO facts VALUES ('f1', 'Fact one', 'decision', 'project', '/tmp/proj-a', 1, 'cat-1')`).run();
-    db.prepare(`INSERT INTO facts VALUES ('f2', 'Fact two', 'pattern', 'project', '-tmp-proj-a', 1, 'cat-1')`).run();
-    db.prepare(`INSERT INTO facts VALUES ('f3', 'Fact three', 'preference', 'global', NULL, 1, NULL)`).run();
-    db.prepare(`INSERT INTO facts VALUES ('f4', 'Old fact', 'decision', 'project', '/tmp/proj-a', 0, NULL)`).run();
-
-    // Ontology: one domain with one category holding f1/f2
-    db.prepare("INSERT INTO ontology_domains VALUES ('dom-1', 'Infrastructure')").run();
-    db.prepare("INSERT INTO ontology_categories VALUES ('cat-1', 'dom-1', 'Databases')").run();
-
-    db.close();
-
-    const report = await analyzeHistory({ dbPath });
-
-    // Coverage
-    expect(report.coverage.totalConversations).toBe(4);
-    expect(report.coverage.mainConversations).toBe(3);
-    expect(report.coverage.agentTranscripts).toBe(1);
-    expect(report.coverage.totalSessions).toBe(3);
-    expect(report.coverage.totalExchanges).toBe(5);
-    expect(report.coverage.projectCount).toBe(2);
-    expect(report.coverage.dateRange?.earliest).toBe('2026-05-01T10:00:00Z');
-    expect(report.coverage.dateRange?.latest).toBe('2026-06-15T11:00:00Z');
-
-    // Extraction: 1 processed, 1 seeded, 0 errors, 1 pending (sess-3)
-    expect(report.coverage.extraction.processed).toBe(1);
-    expect(report.coverage.extraction.seeded).toBe(1);
-    expect(report.coverage.extraction.errors).toBe(0);
-    expect(report.coverage.extraction.pending).toBe(1);
-
-    // Summaries: 1 of 3 MAIN conversations (agent transcripts excluded)
-    expect(report.coverage.summaries.withSummary).toBe(1);
-    expect(report.coverage.summaries.withoutSummary).toBe(2);
-
-    // Facts
-    expect(report.facts.active).toBe(3);
-    expect(report.facts.inactive).toBe(1);
-    expect(report.facts.byCategory.find(c => c.category === 'decision')?.count).toBe(1);
-    expect(report.facts.byScope.find(s => s.scope === 'project')?.count).toBe(2);
-    expect(report.facts.byScope.find(s => s.scope === 'global')?.count).toBe(1);
-
-    // Domains
-    expect(report.domains).toEqual([{ domain: 'Infrastructure', facts: 2 }]);
-
-    // Projects: A first (more exchanges), facts matched via cwd→slug + slug
-    expect(report.projects[0].project).toBe('-tmp-proj-a');
-    expect(report.projects[0].conversations).toBe(2);
-    expect(report.projects[0].sessions).toBe(2);
-    expect(report.projects[0].exchanges).toBe(3);
-    expect(report.projects[0].facts).toBe(2);
-    expect(report.projects[1].project).toBe('-tmp-proj-b');
-    expect(report.projects[1].facts).toBe(0);
-
-    // Timeline: ascending months
-    expect(report.timeline.map(m => m.month)).toEqual(['2026-05', '2026-06']);
-    expect(report.timeline[0].exchanges).toBe(2);
-    expect(report.timeline[1].exchanges).toBe(3);
-    expect(report.timeline[1].sessions).toBe(2);
-
-    // Recommendations mention pending extraction and missing summaries
-    expect(report.recommendations.some(r => r.includes('backfill-extract-worker'))).toBe(true);
-    expect(report.recommendations.some(r => r.includes('memory-bank sync'))).toBe(true);
-  });
-
-  it('recommends nothing when coverage is complete', async () => {
-    const db = new Database(dbPath);
-    createSchema(db);
-
-    const conv = join(testDir, '44444444-4444-4444-4444-444444444444.jsonl');
-    writeFileSync(conv, '{}');
-    writeFileSync(conv.replace('.jsonl', '-summary.txt'), 'summary');
-
-    db.prepare(`
-      INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-      VALUES ('e1', 'p', '2026-06-01T00:00:00Z', 'q', 'a', ?, 1, 2, 0, 'sess-1')
-    `).run(conv);
-    db.prepare("INSERT INTO extraction_log VALUES ('sess-1', '2026-06-01T00:00:00Z', 1, 1)").run();
-    db.close();
-
-    const report = await analyzeHistory({ dbPath });
-    expect(report.coverage.extraction.pending).toBe(0);
-    expect(report.coverage.summaries.withoutSummary).toBe(0);
-    expect(report.recommendations).toEqual(['Analysis coverage is complete — no backfill needed.']);
-  });
-
-  it('respects topProjects and timelineMonths options', async () => {
-    const db = new Database(dbPath);
-    createSchema(db);
-    const insert = db.prepare(`
-      INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-    `);
-    for (let i = 0; i < 5; i++) {
-      insert.run(`e${i}`, `proj-${i}`, `2026-0${i + 1}-01T00:00:00Z`, 'q', 'a', join(testDir, `c${i}.jsonl`), 1, 2, `s${i}`);
-    }
-    db.close();
-
-    const report = await analyzeHistory({ dbPath, topProjects: 2, timelineMonths: 3 });
-    expect(report.projects).toHaveLength(2);
-    expect(report.timeline).toHaveLength(3);
-    // Most recent 3 months, ascending
-    expect(report.timeline.map(m => m.month)).toEqual(['2026-03', '2026-04', '2026-05']);
-  });
-
-  describe('formatAnalysisMarkdown', () => {
-    it('renders all sections with data', async () => {
-      const db = new Database(dbPath);
-      createSchema(db);
-      db.prepare(`
-        INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-        VALUES ('e1', 'proj-a', '2026-06-01T00:00:00Z', 'q', 'a', ?, 1, 2, 0, 'sess-1')
-      `).run(join(testDir, 'x.jsonl'));
-      db.prepare(`INSERT INTO facts VALUES ('f1', 'Fact', 'decision', 'project', 'proj-a', 1, NULL)`).run();
-      db.close();
-
-      const report = await analyzeHistory({ dbPath });
-      const md = formatAnalysisMarkdown(report);
-
-      expect(md).toContain('# Conversation History Analysis');
-      expect(md).toContain('## Coverage');
-      expect(md).toContain('| Fact extraction |');
-      expect(md).toContain('| Summaries (main sessions) |');
-      expect(md).toContain('## Facts');
-      expect(md).toContain('## Top Projects');
-      expect(md).toContain('proj-a');
-      expect(md).toContain('## Monthly Activity');
-      expect(md).toContain('## Recommendations');
-    });
-
-    it('escapes pipe characters from DB-sourced values in table cells', async () => {
-      const db = new Database(dbPath);
-      createSchema(db);
-      db.prepare(`
-        INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-        VALUES ('e1', 'evil | project', '2026-06-01T00:00:00Z', 'q', 'a', ?, 1, 2, 0, 'sess-1')
-      `).run(join(testDir, 'x.jsonl'));
-      db.prepare(`INSERT INTO facts VALUES ('f1', 'Fact', 'cat | injected', 'project', 'p', 1, NULL)`).run();
-      db.prepare("INSERT INTO facts VALUES ('f2', 'Fact2', 'cr' || char(13) || '## injected-heading', 'project', 'p', 1, NULL)").run();
-      db.close();
-
-      const report = await analyzeHistory({ dbPath });
-      const md = formatAnalysisMarkdown(report);
-      expect(md).toContain('evil \\| project');
-      expect(md).toContain('cat \\| injected');
-      expect(md).not.toContain('| evil | project |');
-      // lone \r must not survive as a line break either
-      expect(md).not.toMatch(/\r/);
-      expect(md).not.toMatch(/^## injected-heading/m);
-    });
-
-    it('escapes backslash-pipe sequences so `\\|` input cannot re-arm the pipe', async () => {
-      const db = new Database(dbPath);
-      createSchema(db);
-      db.prepare(`
-        INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end, is_sidechain, session_id)
-        VALUES ('e1', ?, '2026-06-01T00:00:00Z', 'q', 'a', ?, 1, 2, 0, 'sess-1')
-      `).run('evil \\| injected', join(testDir, 'x.jsonl'));
-      db.close();
-
-      const report = await analyzeHistory({ dbPath });
-      const md = formatAnalysisMarkdown(report);
-      // backslash doubled, pipe escaped: `evil \\\| injected`
-      expect(md).toContain('evil \\\\\\| injected');
-    });
-
-    it('renders an empty report without crashing', () => {
-      const md = formatAnalysisMarkdown({
-        generatedAt: '2026-07-03T00:00:00Z',
-        coverage: {
-          totalConversations: 0,
-          mainConversations: 0,
-          agentTranscripts: 0,
-          totalSessions: 0,
-          totalExchanges: 0,
-          projectCount: 0,
-          dateRange: null,
-          extraction: { processed: 0, seeded: 0, errors: 0, pending: 0 },
-          summaries: { withSummary: 0, withoutSummary: 0 },
-        },
-        facts: { active: 0, inactive: 0, byCategory: [], byScope: [] },
-        domains: [],
-        projects: [],
-        timeline: [],
-        recommendations: ['Analysis coverage is complete — no backfill needed.'],
-      });
-      expect(md).toContain('# Conversation History Analysis');
-      expect(md).toContain('0.0%');
-    });
-  });
-});
+  const found = nearest(db, 'vec_exchanges', vecAt(0), 50).filter(({ id }) => db.prepare('SELECT embedding_version FROM exchanges WHERE id = ?').pluck().get(id) === EMBEDDING_VERSION);
+  expect(invisibleToVectorSearch(db, EMBEDDING_VERSION)).toBe(turns.length - found.length);
+  for (const [at, as] of [[db, format], [copy, other]] as const) at.exec(`DROP TABLE vec_exchanges; ${factVecTableDdl('vec_exchanges', as)}`);
+  putVector(db, 'vec_exchanges', 'one', unit(Array.from({ length: 384 }, (_, i) => Math.sin(seed * 31 + i))));
+  copyVectors(db, copy, ['one', 'none']);
+  expect(getVecQuant(copy, 'vec_exchanges').dtype).toBe(other === 'int8' ? 'int8' : 'float32');
+  expect(Buffer.from(embeddingToVecBlob(storedVector(copy, 'vec_exchanges', 'one')!, getVecQuant(copy, 'vec_exchanges')))
+    .equals(Buffer.from(embeddingToVecBlob(storedVector(db, 'vec_exchanges', 'one')!, getVecQuant(copy, 'vec_exchanges'))))).toBe(true);
+}, { runs: 60 });

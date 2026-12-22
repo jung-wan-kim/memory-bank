@@ -6,7 +6,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { commandLineOf } from '../src/proc.js';
 import { sharedMode } from '../src/shared-mode.js';
-import { endAll, filesOf, installPlugin, serverLog, serversOf, Session, sessionEnv, shortDir } from './kit/sessions.js';
+import { configDir, endAll, filesOf, installPlugin, serverLog, serversOf, Session, sessionEnv, shortDir } from './kit/sessions.js';
 
 // monotonicity-ok: a server that is killed, hangs, is updated or rebuilt had a test each; now one session lives through all of
 // them. That ps shows a long command line and that an ending server leaves the socket of another is seen on the real servers
@@ -19,7 +19,7 @@ afterAll(endAll);
 
 describe('sessions and their shared server, as processes', () => {
   it('sessions that start at once share one server that knows each of them and nothing of what is theirs alone, and that ends after them', async () => {
-    const config = shortDir();
+    const config = configDir();
     const folders = [shortDir(), shortDir(), shortDir()];
     const own = { CLAUDE_CODE_SESSION_ID: 'mine', ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', LANG: 'ko_KR.UTF-8' };
     const all = await Promise.all(folders.map((folder, i) => session(config, i === 0 ? own : {}, folder).begin()));
@@ -39,7 +39,7 @@ describe('sessions and their shared server, as processes', () => {
   }, 600_000);
 
   it('a session goes on when its server is killed or hangs, after an update, and after a rebuild of the same version', async () => {
-    const config = shortDir();
+    const config = configDir();
     const one = await session(config, { MEMORY_BANK_RELAY_PING_AFTER_MS: '500', MEMORY_BANK_RELAY_STABLE_MS: '1' }).begin();
     await works(one);
     for (const end of ['SIGKILL', 'SIGSTOP'] as const) {
@@ -64,7 +64,7 @@ describe('sessions and their shared server, as processes', () => {
   }, 600_000);
 
   it('a server whose socket file was removed makes way for another, and does not take that one its name when it ends', async () => {
-    const config = shortDir();
+    const config = configDir();
     const one = await session(config).begin();
     const [first] = serversOf(config);
     fs.unlinkSync(filesOf(config, '.sock')[0]);
@@ -79,7 +79,7 @@ describe('sessions and their shared server, as processes', () => {
   }, 600_000);
 
   it('a server clears the start lock of a relay that was killed, not that of a living one, and says who answers the prompt hooks', async () => {
-    const config = shortDir();
+    const config = configDir();
     const one = await session(config).begin();
     const lock = filesOf(config, '.sock')[0].replace(/sock$/, 'lock');
     // Nobody has its pid any more, or a program that began after the lock was made. The clock was ahead once.
@@ -99,7 +99,7 @@ describe('sessions and their shared server, as processes', () => {
   }, 600_000);
 
   it('answers while another process has the write lock, also to the other sessions', async () => {
-    const config = shortDir();
+    const config = configDir();
     const [one, two] = await Promise.all([session(config).begin(), session(config).begin()]);
     await works(one);
     const db = new Database(path.join(config, 'conversation-index', 'db.sqlite'));
@@ -117,7 +117,7 @@ describe('sessions and their shared server, as processes', () => {
 
   it.each([[{}, 'stdin'], [{}, 'SIGTERM'], [{ MEMORY_BANK_SHARED_SERVER: '0' }, 'stdin']] as const)(
     'dist/mcp-server.js on its own is a server too, for the wrappers of older versions, and ends with 0 when it is told to: %o, %s', async (extra, end) => {
-      const one = await new Session(plugin.entry, sessionEnv(shortDir(), extra)).begin();
+      const one = await new Session(plugin.entry, sessionEnv(configDir(), extra)).begin();
       expect((await one.ask('tools/list')).result.tools).toHaveLength(11);
       expect(one.err.includes('shared server off: MEMORY_BANK_SHARED_SERVER is off')).toBe('MEMORY_BANK_SHARED_SERVER' in extra);
       if (end === 'stdin') one.child.stdin!.end();
@@ -127,7 +127,7 @@ describe('sessions and their shared server, as processes', () => {
 
   it('whatever else has the name of the socket is left alone, nothing is made where it points, and the session is told', async () => {
     await Promise.all(['a file', 'a folder', 'a link', 'a pipe'].map(async (what) => {
-      const config = shortDir();
+      const config = configDir();
       const mode = sharedMode({ entryUrl: `file://${plugin.entry}`, env: sessionEnv(config), cwd: '/tmp' });
       if (mode.kind !== 'shared') throw new Error(mode.reason);
       const { socketPath } = mode;
@@ -154,7 +154,7 @@ describe('sessions and their shared server, as processes', () => {
     const whole = fs.readFileSync(file, 'utf8');
     const finish = `disk.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(whole)});`;
     fs.writeFileSync(file, `import disk from 'node:fs'; ${finish} throw new Error('the rest was written only now');\n${whole}`);
-    const one = await new Session(half.wrapper, sessionEnv(shortDir())).begin();
+    const one = await new Session(half.wrapper, sessionEnv(configDir())).begin();
     await works(one);
     expect(one.err).toContain('server crashed (code=77 signal=null)');
     expect(one.err).not.toContain('rescue attempt');
@@ -164,7 +164,7 @@ describe('sessions and their shared server, as processes', () => {
     const broken = installPlugin();
     fs.unlinkSync(path.join(broken.root, 'node_modules'));
     fs.mkdirSync(path.join(broken.root, 'node_modules'));
-    const config = shortDir();
+    const config = configDir();
     const one = new Session(broken.wrapper, sessionEnv(config));
     expect((await one.ask('initialize')).error).toMatchObject({ code: -32003 });
     expect((await one.ended).code).toBe(70);

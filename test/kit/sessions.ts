@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { onLines } from '../../src/wrapper-core.js';
 import { commandLineOf } from '../../src/proc.js';
-import { REPO } from './world.js';
+import { emptyDb, REPO } from './world.js';
 
 /** A socket path has to be short, and the temp folder of a Mac is long. */
 export const shortDir = (): string => {
@@ -13,6 +13,13 @@ export const shortDir = (): string => {
   return dir;
 };
 const dirs: string[] = [];
+/** A config folder with an empty index in it. */
+export function configDir(): string {
+  const dir = shortDir();
+  fs.mkdirSync(path.join(dir, 'conversation-index'));
+  fs.writeFileSync(path.join(dir, 'conversation-index', 'db.sqlite'), emptyDb().serialize());
+  return dir;
+}
 const sessions: Session[] = [];
 
 export interface Plugin { root: string; wrapper: string; entry: string; setVersion(version: string): void }

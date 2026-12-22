@@ -73,11 +73,12 @@ const VIRTUAL_TABLES: Record<string, string> = {
 /** The passage index (passages.ts). The backfill can fill it again, so it is made anew when any part of it is missing or different. */
 const PASSAGE_TABLES: Record<string, string> = {
   passage_owners: `CREATE TABLE passage_owners (
-    n INTEGER PRIMARY KEY, exchange_id TEXT NOT NULL UNIQUE, version INTEGER NOT NULL, lines INTEGER NOT NULL)`,
+    n INTEGER PRIMARY KEY, exchange_id TEXT NOT NULL UNIQUE, version INTEGER NOT NULL, answers TEXT)`,
   passages: `CREATE TABLE passages (
     owner INTEGER NOT NULL, seq INTEGER NOT NULL, role INTEGER NOT NULL, char_start INTEGER NOT NULL, char_end INTEGER NOT NULL,
-    line INTEGER, text_id INTEGER NOT NULL, PRIMARY KEY (owner, seq)) WITHOUT ROWID`,
-  passage_texts: 'CREATE TABLE passage_texts (id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE)',
+    text_id INTEGER NOT NULL, PRIMARY KEY (owner, seq)) WITHOUT ROWID`,
+  // A number is never given again: what still names a text that was lost would get another one.
+  passage_texts: 'CREATE TABLE passage_texts (id INTEGER PRIMARY KEY AUTOINCREMENT, hash BLOB NOT NULL UNIQUE)',
   passages_fts: `CREATE VIRTUAL TABLE passages_fts USING fts5(terms, content='', contentless_delete=1, tokenize='unicode61')`,
 };
 

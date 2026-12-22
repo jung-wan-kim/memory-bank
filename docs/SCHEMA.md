@@ -71,7 +71,8 @@ CREATE TABLE passage_owners (      -- one row per indexed turn
   n INTEGER PRIMARY KEY,
   exchange_id TEXT NOT NULL UNIQUE,
   version INTEGER NOT NULL,        -- PASSAGE_VERSION; a turn with an older one is cut again, one with a newer one stays
-  lines INTEGER NOT NULL           -- transcript lines: 0 not looked up yet, 1 recorded, 2 not to be had, 3 no passages (machine noise)
+  answers TEXT                     -- where in the answer each of its messages starts, and its line in the transcript: [[0,4],[35,6]];
+                                   -- NULL not looked up yet, '[]' not to be had, '' the turn has no passages (machine noise)
 );
 CREATE TABLE passages (
   owner INTEGER NOT NULL,          -- passage_owners.n
@@ -79,12 +80,11 @@ CREATE TABLE passages (
   role INTEGER NOT NULL,           -- 0 user message, 1 answer
   char_start INTEGER NOT NULL,
   char_end INTEGER NOT NULL,
-  line INTEGER,                    -- line of the transcript the message is on
   text_id INTEGER NOT NULL,        -- passage_texts.id
   PRIMARY KEY (owner, seq)
 ) WITHOUT ROWID;
 CREATE TABLE passage_texts (       -- one row per distinct text, however many turns hold it
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never given again
   hash BLOB NOT NULL UNIQUE        -- of PASSAGE_VERSION and the text, so that no text keeps the terms of other rules
 );
 CREATE VIRTUAL TABLE passages_fts USING fts5(  -- rowid = passage_texts.id

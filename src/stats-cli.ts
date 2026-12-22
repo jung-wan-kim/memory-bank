@@ -1,9 +1,6 @@
-import { getIndexStats, formatStats } from './stats.js';
+import { formatStats, getIndexStats } from './stats.js';
 
-const args = process.argv.slice(2);
-
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`
+const USAGE = `
 Usage: memory-bank stats
 
 Display statistics about the indexed conversation archive.
@@ -18,15 +15,14 @@ Shows:
 EXAMPLES:
   # Show index statistics
   memory-bank stats
-`);
-  process.exit(0);
-}
+`;
 
-getIndexStats()
-  .then(stats => {
-    console.log(formatStats(stats));
-  })
-  .catch(error => {
+if (process.argv.slice(2).some((arg) => arg === '--help' || arg === '-h')) console.log(USAGE);
+else {
+  try {
+    console.log(formatStats(await getIndexStats()));
+  } catch (error) {
     console.error('Error getting stats:', error);
     process.exit(1);
-  });
+  }
+}
