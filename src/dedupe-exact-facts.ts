@@ -1,207 +1,130 @@
+import type Database from 'better-sqlite3';
+import { backupTableName, checkBackupTable, FACT_VECTOR_COLUMNS, factVectors, insertRow, putFactVectors, type FactVectors } from './cleanup-backup.js';
+import { orderFacts, saveStatementWindow } from './fact-chronology.js';
+import { ensureFactContentAtColumn, raiseFactContentTime, rowToFact } from './fact-db.js';
+import { sourceList } from './fact-sources.js';
+import { columnsOf } from './sql.js';
+import { sentenceKey } from './text.js';
+import type { Fact } from './types.js';
+import { dropVector } from './vectors.js';
+
 /**
- * One-time cleanup of EXACT duplicates: active facts of one scope whose
- * sentences are equal after collapsing whitespace and case — the same
- * identity the injection dedup uses (fact-text.ts factTextKey). Measured
- * 2026-11: 336 groups, 1,309 rows, 973 of them redundant, most from before the
- * consolidation cursor existed (those facts were never driven) or from groups
- * of 2–4 that the old candidate search could not see.
- *
- * No LLM and no vectors are involved: equal text is equal text. Per group the
- * OLDEST fact `(created_at, id)` stays — the same choice consolidation makes
- * for a DUPLICATE — and the others are deactivated (their vector rows go with
- * them, as deactivateFact does). Whether the survivor also takes the others'
- * confirmations is the caller's decision (`counts`): the largest groups are
- * session boilerplate ("the project is a git repository…" ×55), and a summed
- * count lifts exactly those to the top of the session-start facts. Sources are
- * always united. Ontology relations of a deactivated fact are NOT re-pointed.
- *
- * Finding the groups reads only (the script's dry run opens the database
- * read-only). Applying is one transaction that first copies every row it
- * changes into a backup table; `restoreExactDedupe` undoes it from there.
+ * Merge the active facts of one scope that say the same sentence, without asking a model. As in a consolidation, the
+ * oldest one stays and takes the sources of the others, which are switched off. Whether it takes their confirmations too
+ * is up to the caller: the largest groups are boilerplate, and summed counts would put those first at a session start.
  */
-import Database from 'better-sqlite3';
-import { getVecQuant, vecParamSql, type VecQuant } from './db.js';
+const BACKUP = 'dedupe_exact_backup_';
 
-export type DedupeCounts = 'sum' | 'keep';
+type Member = Pick<Fact, 'id' | 'fact' | 'scope_type' | 'scope_project'>;
 
-export interface ExactDuplicateGroup {
-  survivorId: string;
-  removedIds: string[];
-  scopeType: string;
-  scopeProject: string | null;
-  /** The normalized sentence the members share — the apply step re-checks it. */
-  sentenceKey: string;
-}
-
-/** Sentence identity: whitespace runs collapsed, trimmed, lower-cased. Nothing looser — "nearly the same" is the LLM's call. */
-export function exactSentenceKey(fact: string): string {
-  return fact.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-/** Groups of active facts with one scope and one sentence, oldest member first. Reads only. */
-export function findExactDuplicateGroups(db: Database.Database): ExactDuplicateGroup[] {
-  const rows = db.prepare(
-    'SELECT id, fact, scope_type, scope_project FROM facts WHERE is_active = 1 ORDER BY created_at ASC, id ASC'
-  ).all() as Array<{ id: string; fact: string; scope_type: string; scope_project: string | null }>;
-  const groups = new Map<string, ExactDuplicateGroup>();
-  for (const r of rows) {
-    const sentenceKey = exactSentenceKey(r.fact);
-    const k = JSON.stringify([r.scope_type, r.scope_project, sentenceKey]);
-    const g = groups.get(k);
-    if (g) g.removedIds.push(r.id);
-    else groups.set(k, { survivorId: r.id, removedIds: [], scopeType: r.scope_type, scopeProject: r.scope_project, sentenceKey });
+/** The groups, oldest fact first. */
+export function findExactDuplicateGroups(db: Database.Database): Member[][] {
+  const groups = new Map<string, Member[]>();
+  for (const fact of db.prepare('SELECT id, fact, scope_type, scope_project FROM facts WHERE is_active = 1 ORDER BY created_at, id').all() as Member[]) {
+    const key = JSON.stringify([fact.scope_type, fact.scope_project, sentenceKey(fact.fact)]);
+    groups.set(key, [...(groups.get(key) ?? []), fact]);
   }
-  return [...groups.values()].filter((g) => g.removedIds.length > 0);
+  return [...groups.values()].filter((group) => group.length > 1);
 }
 
-export interface ExactDedupeApply {
-  /** Groups merged. */
-  groups: number;
-  /** Facts deactivated. */
-  deactivated: number;
-  /** Groups left alone because a member changed (text, scope or active state) since they were found. */
-  groupsChangedSinceCheck: number;
-  /** Table holding the old values of every changed row; null when nothing changed. */
-  backupTable: string | null;
-}
-
-const BACKUP_RE = /^dedupe_exact_backup_\d{14}$/;
-
-function storedVec(db: Database.Database, table: 'vec_facts' | 'vec_facts_kr', id: string): Buffer | null {
-  const row = db.prepare(`SELECT embedding FROM ${table} WHERE id = ?`).get(id) as { embedding: Buffer } | undefined;
-  return row ? Buffer.from(row.embedding) : null;
-}
+type StoredFact = Omit<Fact, 'source_exchange_ids'> & { source_exchange_ids: string | null };
+const storedFact = (db: Database.Database, id: string) => db.prepare('SELECT * FROM facts WHERE id = ?').get(id) as StoredFact | undefined;
+const clockOf = (fact: StoredFact): string => JSON.stringify([fact.content_at ?? null, fact.statement_window ?? null]);
 
 /**
- * Merge every group into its oldest member. `counts: 'sum'` adds the removed
- * facts' consolidated_count to the survivor's, 'keep' leaves the survivor's
- * count alone. The survivor's updated_at is not touched (a cleanup is not a
- * new confirmation). One write transaction, the backup table included.
+ * The sentence was said as late as the latest of its facts says, and a contradiction goes by that. When none of them is
+ * the latest for certain, the window the survivor may have goes: its sources, united, are the evidence then.
  */
-export function applyExactDedupe(
-  db: Database.Database,
-  groups: ExactDuplicateGroup[],
-  opts: { counts: DedupeCounts; now?: Date },
-): ExactDedupeApply {
-  const result: ExactDedupeApply = { groups: 0, deactivated: 0, groupsChangedSinceCheck: 0, backupTable: null };
-  if (groups.length === 0) return result;
-  const now = opts.now ?? new Date();
-  const backupTable = `dedupe_exact_backup_${now.toISOString().replace(/[-:T]/g, '').slice(0, 14)}`;
-  type Row = { id: string; fact: string; scope_type: string; scope_project: string | null; is_active: number; consolidated_count: number; source_exchange_ids: string | null; updated_at: string };
+function carryLatestTime(db: Database.Database, facts: Fact[]): void {
+  const [survivor] = facts;
+  const latest = facts.reduce((newest, fact) => orderFacts(db, newest, fact).newer);
+  const orders = facts.filter((fact) => fact !== latest).map((fact) => orderFacts(db, latest, fact));
+  const window = orders.some((order) => order.uncertain) ? null : orders[0].window;
+  if (window) return saveStatementWindow(db, survivor.id, window);
+  if (survivor.statement_window) db.prepare('UPDATE facts SET statement_window = NULL WHERE id = ?').run(survivor.id);
+  raiseFactContentTime(db, survivor.id, facts.map((fact) => fact.content_at ?? fact.created_at).sort().at(-1)!);
+}
 
+/** Merge the groups in one transaction, with a copy of what it changes in a new table. */
+export function applyExactDedupe(db: Database.Database, groups: Member[][], { counts, now = new Date() }: { counts: 'sum' | 'keep'; now?: Date }) {
+  const result = { groups: 0, deactivated: 0, groupsChangedSinceCheck: 0, backupTable: null as string | null };
+  const table = backupTableName(BACKUP, now);
+  ensureFactContentAtColumn(db);
   db.transaction(() => {
-    const qF = getVecQuant(db, 'vec_facts');
-    const qK = getVecQuant(db, 'vec_facts_kr');
-    db.exec(`CREATE TABLE ${backupTable} (
-      id TEXT PRIMARY KEY, role TEXT NOT NULL, survivor_id TEXT NOT NULL,
-      consolidated_count INTEGER, source_exchange_ids TEXT, updated_at TEXT,
-      count_added INTEGER NOT NULL DEFAULT 0, sources_after TEXT, restore_done INTEGER NOT NULL DEFAULT 0,
-      vec BLOB, vec_kr BLOB, vec_quant TEXT NOT NULL, vec_kr_quant TEXT NOT NULL
-    )`);
-    const backup = db.prepare(`INSERT INTO ${backupTable}
-      (id, role, survivor_id, consolidated_count, source_exchange_ids, updated_at, count_added, sources_after, vec, vec_kr, vec_quant, vec_kr_quant)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const read = db.prepare('SELECT id, fact, scope_type, scope_project, is_active, consolidated_count, source_exchange_ids, updated_at FROM facts WHERE id = ?');
-    const quants = [JSON.stringify(qF), JSON.stringify(qK)] as const;
+    db.exec(`CREATE TABLE ${table} (
+      id TEXT PRIMARY KEY, role TEXT NOT NULL, survivor_id TEXT NOT NULL, consolidated_count INTEGER, source_exchange_ids TEXT, updated_at TEXT,
+      count_added INTEGER NOT NULL DEFAULT 0, sources_after TEXT, clock TEXT, clock_after TEXT, restore_done INTEGER NOT NULL DEFAULT 0,
+      ${FACT_VECTOR_COLUMNS})`);
+    const asFound = new Set(findExactDuplicateGroups(db).map((group) => JSON.stringify(group)));
+    for (const group of groups) {
+      if (!asFound.has(JSON.stringify(group))) {
+        result.groupsChangedSinceCheck++;
+        continue;
+      }
+      const facts = group.map(({ id }) => storedFact(db, id)!);
+      const [survivor, ...removed] = facts;
+      const sources = JSON.stringify([...new Set(facts.flatMap((fact) => sourceList(fact.source_exchange_ids)))]);
+      const added = counts === 'sum' ? removed.reduce((sum, fact) => sum + Math.max(1, fact.consolidated_count ?? 1), 0) : 0;
+      carryLatestTime(db, facts.map((fact) => rowToFact({ ...fact })));
+      db.prepare('UPDATE facts SET consolidated_count = consolidated_count + ?, source_exchange_ids = ? WHERE id = ?').run(added, sources, survivor.id);
 
-    for (const g of groups) {
-      const members = [g.survivorId, ...g.removedIds].map((id) => read.get(id) as Row | undefined);
-      const intact = members.every((m) => m !== undefined && m.is_active === 1
-        && m.scope_type === g.scopeType && m.scope_project === g.scopeProject && exactSentenceKey(m.fact) === g.sentenceKey);
-      if (!intact) { result.groupsChangedSinceCheck++; continue; }
-      const [survivor, ...removed] = members as Row[];
-
-      const countAdded = opts.counts === 'sum' ? removed.reduce((s, r) => s + Math.max(1, r.consolidated_count ?? 1), 0) : 0;
-      const sourcesAfter = JSON.stringify([...new Set(members.flatMap((m) => JSON.parse((m as Row).source_exchange_ids || '[]') as string[]))]);
-      backup.run(survivor.id, 'survivor', survivor.id, survivor.consolidated_count, survivor.source_exchange_ids, survivor.updated_at,
-        countAdded, sourcesAfter, null, null, ...quants);
-      db.prepare('UPDATE facts SET consolidated_count = consolidated_count + ?, source_exchange_ids = ? WHERE id = ?')
-        .run(countAdded, sourcesAfter, survivor.id);
-
-      for (const r of removed) {
-        backup.run(r.id, 'removed', survivor.id, r.consolidated_count, r.source_exchange_ids, r.updated_at,
-          0, null, storedVec(db, 'vec_facts', r.id), storedVec(db, 'vec_facts_kr', r.id), ...quants);
-        db.prepare('UPDATE facts SET is_active = 0, updated_at = ? WHERE id = ?').run(now.toISOString(), r.id);
-        db.prepare('DELETE FROM vec_facts WHERE id = ?').run(r.id);
-        db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(r.id);
+      const copy = ({ id, consolidated_count, source_exchange_ids, updated_at }: StoredFact, more: Record<string, unknown>): unknown =>
+        insertRow(db, table, { id, survivor_id: survivor.id, consolidated_count, source_exchange_ids, updated_at, ...factVectors(db, id), ...more });
+      const clocks = { clock: clockOf(survivor), clock_after: clockOf(storedFact(db, survivor.id)!) };
+      copy(survivor, { role: 'survivor', count_added: added, sources_after: sources, ...clocks });
+      for (const fact of removed) {
+        copy(fact, { role: 'removed' });
+        db.prepare('UPDATE facts SET is_active = 0, updated_at = ? WHERE id = ?').run(now.toISOString(), fact.id);
+        for (const vectors of ['vec_facts', 'vec_facts_kr']) dropVector(db, vectors, fact.id);
         result.deactivated++;
       }
       result.groups++;
     }
-    if (result.groups === 0) db.exec(`DROP TABLE ${backupTable}`);
-    else result.backupTable = backupTable;
+    if (result.groups === 0) db.exec(`DROP TABLE ${table}`);
+    else result.backupTable = table;
   }).immediate();
   return result;
 }
 
-export interface ExactDedupeRestore {
-  /** Deactivated facts switched back on, with their vector rows. */
-  reactivated: number;
-  /** Survivors whose count (and, when unchanged since, sources) went back. */
-  survivorsRestored: number;
-  /** Backed-up facts no longer in the state the cleanup left them — not touched. */
-  skippedChanged: number;
-}
+type KeptFact = StoredFact & FactVectors & { role: string; count_added: number; sources_after: string; clock?: string; clock_after?: string };
 
 /**
- * Undo applyExactDedupe from its backup table. A removed fact is switched back
- * on only if it is still inactive from this run; a survivor gives back exactly the count it
- * was given (later confirmations stay) and gets its old sources back only if
- * nothing was added to them since. Refuses when a vector table's dtype/scale
- * differs from the backup's. Each group is consumed once, including skipped
- * members: replaying an old backup must never undo a later cleanup.
+ * Undo a run from its table: the facts it switched off come back, and the survivor gives back the count, the sources and
+ * the time, all unless changed since. Each group is undone once: again would undo what a later clean-up did.
  */
-export function restoreExactDedupe(db: Database.Database, backupTable: string): ExactDedupeRestore {
-  if (!BACKUP_RE.test(backupTable)) throw new Error(`not a backup table of this script: ${backupTable}`);
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(backupTable)) {
-    throw new Error(`no such backup table: ${backupTable}`);
-  }
-  const result: ExactDedupeRestore = { reactivated: 0, survivorsRestored: 0, skippedChanged: 0 };
+export function restoreExactDedupe(db: Database.Database, table: string) {
+  checkBackupTable(db, BACKUP, table);
+  const time = table.slice(-14);
+  const result = { reactivated: 0, survivorsRestored: 0, skippedChanged: 0 };
   db.transaction(() => {
-    const runTime = backupTable.slice(-14);
-    if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'restore_done'").get(backupTable)) {
-      // Old clients left no receipt. Only undo a group if at least one of its
-      // removed facts still bears this run's UTC deactivation timestamp.
-      db.exec(`ALTER TABLE ${backupTable} ADD COLUMN restore_done INTEGER NOT NULL DEFAULT 0`);
-      result.skippedChanged = db.prepare(`UPDATE ${backupTable} SET restore_done = 1
-        WHERE survivor_id NOT IN (
-          SELECT b.survivor_id FROM ${backupTable} b JOIN facts f ON f.id = b.id
-          WHERE b.role = 'removed' AND f.is_active = 0 AND strftime('%Y%m%d%H%M%S', f.updated_at) = ?
-        )`).run(runTime).changes;
+    if (!columnsOf(db, table).includes('restore_done')) {
+      // Older versions left no record of an undo. A group none of whose facts bears the time of the run any more has been undone.
+      db.exec(`ALTER TABLE ${table} ADD COLUMN restore_done INTEGER NOT NULL DEFAULT 0`);
+      result.skippedChanged = db.prepare(`UPDATE ${table} SET restore_done = 1 WHERE survivor_id NOT IN (
+        SELECT b.survivor_id FROM ${table} b JOIN facts f ON f.id = b.id
+        WHERE b.role = 'removed' AND f.is_active = 0 AND strftime('%Y%m%d%H%M%S', f.updated_at) = ?)`).run(time).changes;
     }
-    const quants: Record<'vec_facts' | 'vec_facts_kr', VecQuant> = { vec_facts: getVecQuant(db, 'vec_facts'), vec_facts_kr: getVecQuant(db, 'vec_facts_kr') };
-    const rows = db.prepare(`SELECT * FROM ${backupTable} WHERE survivor_id IN (
-      SELECT id FROM ${backupTable} WHERE role = 'survivor' AND restore_done = 0
-    )`).all() as Array<{
-      id: string; role: string; consolidated_count: number; source_exchange_ids: string | null; updated_at: string;
-      count_added: number; sources_after: string | null; vec: Buffer | null; vec_kr: Buffer | null; vec_quant: string; vec_kr_quant: string;
-    }>;
-    for (const r of rows) {
-      for (const [table, recorded] of [['vec_facts', r.vec_quant], ['vec_facts_kr', r.vec_kr_quant]] as const) {
-        if (JSON.stringify(quants[table]) !== recorded) {
-          throw new Error(`${table} is ${JSON.stringify(quants[table])} now but the backup holds ${recorded} bytes — not restored`);
-        }
-      }
-      const current = db.prepare(`SELECT is_active, source_exchange_ids, strftime('%Y%m%d%H%M%S', updated_at) AS changed_at
-        FROM facts WHERE id = ?`).get(r.id) as { is_active: number; source_exchange_ids: string | null; changed_at: string | null } | undefined;
-      if (r.role === 'removed') {
-        if (!current || current.is_active !== 0 || current.changed_at !== runTime) { result.skippedChanged++; continue; }
-        db.prepare('UPDATE facts SET is_active = 1, updated_at = ? WHERE id = ?').run(r.updated_at, r.id);
-        for (const [table, bytes] of [['vec_facts', r.vec], ['vec_facts_kr', r.vec_kr]] as const) {
-          db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(r.id);
-          if (bytes) db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(quants[table])})`).run(r.id, bytes);
-        }
+    const isAsLeft = db.prepare(`SELECT 1 FROM facts WHERE id = ? AND is_active = 0 AND strftime('%Y%m%d%H%M%S', updated_at) = ?`);
+    const pending = `survivor_id IN (SELECT id FROM ${table} WHERE role = 'survivor' AND restore_done = 0)`;
+    for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${pending}`).all() as KeptFact[]) {
+      const fact = storedFact(db, row.id);
+      if (!fact || (row.role === 'removed' && !isAsLeft.get(row.id, time))) result.skippedChanged++;
+      else if (row.role === 'removed') {
+        db.prepare('UPDATE facts SET is_active = 1, updated_at = ? WHERE id = ?').run(row.updated_at, row.id);
+        putFactVectors(db, row.id, row);
         result.reactivated++;
       } else {
-        if (!current) { result.skippedChanged++; continue; }
-        db.prepare('UPDATE facts SET consolidated_count = MAX(1, consolidated_count - ?) WHERE id = ?').run(r.count_added, r.id);
-        if (current.source_exchange_ids === r.sources_after) {
-          db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ?').run(r.source_exchange_ids, r.id);
+        db.prepare('UPDATE facts SET consolidated_count = MAX(1, consolidated_count - ?) WHERE id = ?').run(row.count_added, row.id);
+        db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ? AND source_exchange_ids = ?').run(row.source_exchange_ids, row.id, row.sources_after);
+        if (row.clock && row.clock !== row.clock_after && clockOf(fact) === row.clock_after) {
+          const [contentAt, window] = JSON.parse(row.clock);
+          db.prepare('UPDATE facts SET content_at = ? WHERE id = ?').run(contentAt, row.id);
+          if ('statement_window' in fact) db.prepare('UPDATE facts SET statement_window = ? WHERE id = ?').run(window, row.id);
         }
         result.survivorsRestored++;
       }
     }
-    db.exec(`UPDATE ${backupTable} SET restore_done = 1 WHERE role = 'survivor' AND restore_done = 0`);
+    db.exec(`UPDATE ${table} SET restore_done = 1 WHERE role = 'survivor' AND restore_done = 0`);
   }).immediate();
   return result;
 }

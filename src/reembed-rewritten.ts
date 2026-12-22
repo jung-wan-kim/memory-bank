@@ -1,220 +1,89 @@
-/**
- * One-time repair for facts whose sentence consolidation rewrote before it
- * re-embedded rewritten sentences (≤1.7.9): the row holds the new sentence but
- * its stored embedding, its vec_facts row and its fact_kr still describe the
- * old one (measured 2026-11: 72 of 80 sampled rewritten facts; 713 active
- * facts carry a revision's sentence).
- *
- * Candidates are the active facts whose sentence is the `new_fact` of a
- * revision in their own scope — that is where consolidation writes a sentence:
- * EVOLUTION onto the revised fact itself, CONTRADICTION onto the surviving
- * fact of the same scope. Whether a candidate is really stale is MEASURED, not
- * inferred: its sentence is embedded again and compared with the stored
- * vector. A fact whose vector already matches is left alone.
- *
- * The check needs no write, so it runs on a read-only handle (the script's
- * dry run opens the database read-only). Applying writes, in one transaction:
- * a backup table with every changed row's old bytes, then the new vectors.
- * `updated_at` is not touched — a repair is not a new confirmation, and
- * updated_at feeds the "recently updated" bonus of the session-start facts.
- */
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import {
+  backupTableName, checkBackupTable, FACT_VECTOR_COLUMNS, factVectors, insertRow, putFactVectors, vectorBytes, type FactVectors,
+} from './cleanup-backup.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
-import { getVecQuant, embeddingToVecBlob, vecParamSql, type VecQuant } from './db.js';
+import { dropVector, embeddingToVecBlob, l2DistanceToSimilarity, putVector } from './vectors.js';
 
 /**
- * cos(stored, fresh) below this = the stored vector is not this sentence's.
- * Measured on a copy of a live DB (2026-11-10): 300 never-rewritten facts
- * re-embedded to 1.000000 each, and the 518 stale rewritten ones were all
- * ≤ 0.9969 — nothing lies between, so the exact value in that gap is not critical.
+ * Up to 1.7.9 a consolidation that rewrote the sentence of a fact left the vector and the Korean sentence of the old
+ * one with it. Which facts are concerned is measured: the sentence of every fact that holds one from a revision is
+ * embedded again and compared with what is stored. updated_at stays, for a repair is no new confirmation.
  */
-export const SAME_SENTENCE_MIN_COSINE = 0.9995;
+const BACKUP = 'reembed_rewritten_backup_';
 
-export type FactKrPolicy = 'clear' | 'keep';
+/** Below this the stored vector is of another sentence. Measured: the same one gives 1.000000, another at most 0.9969. */
+export const SAME_SENTENCE_MIN_COSINE = 0.9995; // configurable-ok
 
-export interface StaleRewrittenFact {
-  id: string;
-  /** The sentence that was embedded for the check — applied only if the row still holds it. */
-  fact: string;
-  embedding: number[];
-  cosine: number;
-  hasFactKr: boolean;
-}
+interface StoredFact { id: string; fact: string; fact_kr: string | null; embedding: Buffer | null }
+interface StaleFact { id: string; fact: string; embedding: number[] }
 
-export interface RewrittenFactsCheck {
-  /** Active facts, current embedding version, whose sentence is a revision's new sentence in their scope. */
-  candidates: number;
-  /** Candidates whose stored vector matches their sentence. */
-  current: number;
-  stale: StaleRewrittenFact[];
-  /** Candidates not checked: no stored embedding. */
-  skippedNoEmbedding: number;
-  /** Rewritten facts on an older embedding version — the re-embed worker rebuilds those. */
-  skippedOldVersion: number;
-}
-
-function cosine(a: Float32Array, b: number[]): number {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
-  return dot / Math.sqrt(na * nb);
-}
-
-function toFloat32(buf: Buffer): Float32Array {
-  return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-}
-
-/** Find the rewritten facts whose stored vector is not their sentence's. Reads only. */
-export async function checkRewrittenFacts(
-  db: Database.Database,
-  embed: (text: string) => Promise<number[]>,
-): Promise<RewrittenFactsCheck> {
-  const scopeKey = (scopeType: string, scopeProject: string | null, fact: string) => JSON.stringify([scopeType, scopeProject, fact]);
-  // Without the embedding column: only the candidates' vectors are read (below).
-  type Row = { id: string; fact: string; fact_kr: string | null; scope_type: string; scope_project: string | null; embedding_version: number };
-  const active = db.prepare(
-    'SELECT id, fact, fact_kr, scope_type, scope_project, embedding_version FROM facts WHERE is_active = 1'
-  ).all() as Row[];
-  const bySentence = new Map<string, Row[]>();
-  for (const f of active) {
-    const k = scopeKey(f.scope_type, f.scope_project, f.fact);
-    const list = bySentence.get(k);
-    if (list) list.push(f); else bySentence.set(k, [f]);
+export async function checkRewrittenFacts(db: Database.Database, embed: (text: string) => Promise<number[]>) {
+  const stale: Array<StaleFact & { hasFactKr: boolean }> = [];
+  let current = 0;
+  // A sentence is written onto the revised fact, or onto the one of the same scope that replaced it.
+  const rewritten = db.prepare(`
+    SELECT id, fact, fact_kr, embedding, embedding_version FROM facts f
+    WHERE is_active = 1 AND fact IN (SELECT new_fact FROM fact_revisions) AND EXISTS (
+      SELECT 1 FROM fact_revisions r JOIN facts revised ON revised.id = r.fact_id
+      WHERE r.new_fact = f.fact AND revised.scope_type = f.scope_type AND revised.scope_project IS f.scope_project)
+  `).all() as Array<StoredFact & { embedding_version: number }>;
+  // The re-embed worker sees to these two.
+  const ofThisVersion = rewritten.filter((fact) => fact.embedding_version === EMBEDDING_VERSION);
+  const embedded = ofThisVersion.filter((fact) => fact.embedding !== null);
+  for (const { id, fact, fact_kr, embedding: stored } of embedded) {
+    const before = new Float32Array(new Uint8Array(stored!).buffer);
+    const embedding = await embed(fact);
+    if (l2DistanceToSimilarity(Math.hypot(...embedding.map((x, i) => x - before[i]))) >= SAME_SENTENCE_MIN_COSINE) current++;
+    else stale.push({ id, fact, embedding, hasFactKr: Boolean(fact_kr) });
   }
-  // The scope of a revision is the scope of the fact it was recorded under.
-  const revisions = db.prepare(
-    'SELECT r.new_fact, f.scope_type, f.scope_project FROM fact_revisions r JOIN facts f ON f.id = r.fact_id'
-  ).all() as Array<{ new_fact: string; scope_type: string; scope_project: string | null }>;
-  const candidates = new Map<string, Row>();
-  for (const r of revisions) {
-    for (const f of bySentence.get(scopeKey(r.scope_type, r.scope_project, r.new_fact)) ?? []) candidates.set(f.id, f);
-  }
-
-  const out: RewrittenFactsCheck = { candidates: 0, current: 0, stale: [], skippedNoEmbedding: 0, skippedOldVersion: 0 };
-  for (const f of candidates.values()) {
-    if (f.embedding_version !== EMBEDDING_VERSION) { out.skippedOldVersion++; continue; }
-    const stored = (db.prepare('SELECT embedding FROM facts WHERE id = ?').get(f.id) as { embedding: Buffer | null }).embedding;
-    if (!stored) { out.skippedNoEmbedding++; continue; }
-    out.candidates++;
-    const fresh = await embed(f.fact);
-    const cos = cosine(toFloat32(stored), fresh);
-    if (cos >= SAME_SENTENCE_MIN_COSINE) out.current++;
-    else out.stale.push({ id: f.id, fact: f.fact, embedding: fresh, cosine: cos, hasFactKr: Boolean(f.fact_kr) });
-  }
-  return out;
-}
-
-export interface RewrittenFactsApply {
-  /** Rows given their sentence's vector. */
-  reembedded: number;
-  /** Of those, rows whose fact_kr (and Korean vector) was removed. */
-  factKrCleared: number;
-  /** Stale at check time, but the sentence changed before the write — left for the next run. */
-  changedSinceCheck: number;
-  /** Table holding the old bytes of every changed row; null when nothing changed. */
-  backupTable: string | null;
-}
-
-const BACKUP_PREFIX = 'reembed_rewritten_backup_';
-
-function storedVec(db: Database.Database, table: 'vec_facts' | 'vec_facts_kr', id: string): Buffer | null {
-  const row = db.prepare(`SELECT embedding FROM ${table} WHERE id = ?`).get(id) as { embedding: Buffer } | undefined;
-  return row ? Buffer.from(row.embedding) : null;
+  return {
+    candidates: embedded.length, current, stale,
+    skippedNoEmbedding: ofThisVersion.length - embedded.length, skippedOldVersion: rewritten.length - ofThisVersion.length,
+  };
 }
 
 /**
- * Give every stale fact its sentence's vector (facts.embedding + vec_facts).
- * `factKr: 'keep'` leaves fact_kr and its vec_facts_kr row as they are — the
- * choice to make unless a translation run follows. `'clear'` removes both (the
- * Korean sentence was written with the old sentence), and that is not undone
- * by waiting: the restore the script runs next (fact-kr-restore.ts — also run
- * by the consolidation worker, once per plugin version) brings back a Korean
- * sentence only where a merged, deactivated fact still holds one
- * for the same sentence — on a copy of a live DB 71 of the 624 rewritten
- * active facts left without one after `clear`; the 436 whose sentence is
- * English only stay without a Korean vector until scripts/translate-facts.mjs
- * (LLM, run by hand) translates them. There is no default here on purpose:
- * the caller always says which.
- * One write transaction, the backup table included: all of it or none.
+ * Give the facts the vector of their sentence, with a copy of what was there in a new table. Their Korean sentence is of
+ * the old one: 'keep' leaves it, for Korean queries; 'clear' takes it away, and most come back only by a translation run.
  */
 export function applyRewrittenFacts(
-  db: Database.Database,
-  stale: StaleRewrittenFact[],
-  opts: { factKr: FactKrPolicy; now?: Date },
-): RewrittenFactsApply {
-  const result: RewrittenFactsApply = { reembedded: 0, factKrCleared: 0, changedSinceCheck: 0, backupTable: null };
-  if (stale.length === 0) return result;
-  const stamp = (opts.now ?? new Date()).toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  const backupTable = `${BACKUP_PREFIX}${stamp}`;
-
+  db: Database.Database, stale: readonly StaleFact[], { factKr, now = new Date() }: { factKr: 'clear' | 'keep'; now?: Date },
+) {
+  const result = { reembedded: 0, factKrCleared: 0, changedSinceCheck: 0, backupTable: null as string | null };
+  const table = backupTableName(BACKUP, now);
   db.transaction(() => {
-    // dtype/scale read inside the write transaction (see fact-db.ts upsertFactVector).
-    const qF = getVecQuant(db, 'vec_facts');
-    const qK = getVecQuant(db, 'vec_facts_kr');
-    db.exec(`CREATE TABLE ${backupTable} (
-      id TEXT PRIMARY KEY, fact TEXT NOT NULL, fact_kr TEXT, embedding BLOB,
-      vec BLOB, vec_kr BLOB, vec_quant TEXT NOT NULL, vec_kr_quant TEXT NOT NULL
-    )`);
-    const backup = db.prepare(`INSERT INTO ${backupTable} (id, fact, fact_kr, embedding, vec, vec_kr, vec_quant, vec_kr_quant) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const s of stale) {
-      const row = db.prepare('SELECT fact, fact_kr, embedding FROM facts WHERE id = ? AND is_active = 1')
-        .get(s.id) as { fact: string; fact_kr: string | null; embedding: Buffer | null } | undefined;
-      if (!row || row.fact !== s.fact) { result.changedSinceCheck++; continue; }
-      backup.run(s.id, row.fact, row.fact_kr, row.embedding, storedVec(db, 'vec_facts', s.id), storedVec(db, 'vec_facts_kr', s.id),
-        JSON.stringify(qF), JSON.stringify(qK));
-      db.prepare('UPDATE facts SET embedding = ? WHERE id = ?').run(Buffer.from(new Float32Array(s.embedding).buffer), s.id);
-      db.prepare('DELETE FROM vec_facts WHERE id = ?').run(s.id);
-      db.prepare(`INSERT INTO vec_facts (id, embedding) VALUES (?, ${vecParamSql(qF)})`).run(s.id, embeddingToVecBlob(s.embedding, qF));
+    db.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY, fact TEXT NOT NULL, fact_kr TEXT, embedding BLOB, ${FACT_VECTOR_COLUMNS})`);
+    const read = db.prepare('SELECT id, fact, fact_kr, embedding FROM facts WHERE id = ? AND is_active = 1');
+    for (const { id, fact, embedding } of stale) {
+      const row = read.get(id) as StoredFact | undefined;
+      if (row?.fact !== fact) {
+        result.changedSinceCheck++;
+        continue;
+      }
+      insertRow(db, table, { ...row, ...factVectors(db, id) });
+      db.prepare('UPDATE facts SET embedding = ? WHERE id = ?').run(embeddingToVecBlob(embedding, { dtype: 'float32', scale: 1 }), id);
+      putVector(db, 'vec_facts', id, embedding);
       result.reembedded++;
-      if (opts.factKr === 'clear' && (row.fact_kr || storedVec(db, 'vec_facts_kr', s.id))) {
-        db.prepare('UPDATE facts SET fact_kr = NULL WHERE id = ?').run(s.id);
-        db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(s.id);
-        result.factKrCleared++;
-      }
+      if (factKr === 'keep' || !(row.fact_kr || vectorBytes(db, 'vec_facts_kr', id))) continue;
+      db.prepare('UPDATE facts SET fact_kr = NULL WHERE id = ?').run(id);
+      dropVector(db, 'vec_facts_kr', id);
+      result.factKrCleared++;
     }
-    if (result.reembedded === 0) db.exec(`DROP TABLE ${backupTable}`);
-    else result.backupTable = backupTable;
+    if (result.reembedded === 0) db.exec(`DROP TABLE ${table}`);
+    else result.backupTable = table;
   }).immediate();
   return result;
 }
 
-export interface RewrittenFactsRestore {
-  restored: number;
-  /** Backed-up rows whose sentence changed since (or that are gone): not overwritten. */
-  skippedChanged: number;
-}
-
-/**
- * Put back what applyRewrittenFacts changed, from its backup table: the stored
- * embedding, fact_kr and both vector rows, byte for byte. A row whose sentence
- * is no longer the backed-up one is left alone. Refuses when a vector table's
- * dtype/scale differs from the backup's (the bytes would be decoded wrongly).
- */
-export function restoreRewrittenFacts(db: Database.Database, backupTable: string): RewrittenFactsRestore {
-  if (!/^reembed_rewritten_backup_\d{14}$/.test(backupTable)) throw new Error(`not a backup table of this script: ${backupTable}`);
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(backupTable)) {
-    throw new Error(`no such backup table: ${backupTable}`);
-  }
-  const result: RewrittenFactsRestore = { restored: 0, skippedChanged: 0 };
-  db.transaction(() => {
-    const quants: Record<'vec_facts' | 'vec_facts_kr', VecQuant> = { vec_facts: getVecQuant(db, 'vec_facts'), vec_facts_kr: getVecQuant(db, 'vec_facts_kr') };
-    const rows = db.prepare(`SELECT * FROM ${backupTable}`).all() as Array<{
-      id: string; fact: string; fact_kr: string | null; embedding: Buffer | null; vec: Buffer | null; vec_kr: Buffer | null; vec_quant: string; vec_kr_quant: string;
-    }>;
-    for (const r of rows) {
-      for (const [table, recorded] of [['vec_facts', r.vec_quant], ['vec_facts_kr', r.vec_kr_quant]] as const) {
-        if (JSON.stringify(quants[table]) !== recorded) {
-          throw new Error(`${table} is ${JSON.stringify(quants[table])} now but the backup holds ${recorded} bytes — not restored`);
-        }
-      }
-      const current = db.prepare('SELECT fact FROM facts WHERE id = ?').get(r.id) as { fact: string } | undefined;
-      if (!current || current.fact !== r.fact) { result.skippedChanged++; continue; }
-      db.prepare('UPDATE facts SET embedding = ?, fact_kr = ? WHERE id = ?').run(r.embedding, r.fact_kr, r.id);
-      for (const [table, bytes] of [['vec_facts', r.vec], ['vec_facts_kr', r.vec_kr]] as const) {
-        db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(r.id);
-        if (bytes) db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(quants[table])})`).run(r.id, bytes);
-      }
-      result.restored++;
-    }
+/** Undo a run from its table. A fact with another sentence by now stays as it is. */
+export function restoreRewrittenFacts(db: Database.Database, table: string): { restored: number; skippedChanged: number } {
+  checkBackupTable(db, BACKUP, table);
+  return db.transaction(() => {
+    const rows = db.prepare(`SELECT * FROM ${table}`).all() as Array<StoredFact & FactVectors>;
+    const put = db.prepare('UPDATE facts SET embedding = ?, fact_kr = ? WHERE id = ? AND fact = ?');
+    const back = rows.filter((row) => put.run(row.embedding, row.fact_kr, row.id, row.fact).changes > 0);
+    for (const row of back) putFactVectors(db, row.id, row);
+    return { restored: back.length, skippedChanged: rows.length - back.length };
   }).immediate();
-  return result;
 }

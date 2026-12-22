@@ -2,7 +2,9 @@
 
 What each maintenance command reads, changes and refuses to do. One rule runs
 through all of them: **nothing is deleted without its own flag, and a backup is
-written and counted before any delete.**
+written and counted before any delete.** Of the exchanges only those go that
+the backup holds with the same text: a row that another process writes again
+in between stays.
 
 The database (`conversation-index/db.sqlite`) holds two things that are not
 alike:
@@ -14,22 +16,39 @@ alike:
 
 ## `index-conversations --verify`
 
-Read-only apart from opening the database. Reports five separate findings:
+Changes nothing in the database. Reports five separate findings:
 
 - **Not indexed** — an archive conversation with indexable exchanges and no row.
-- **Outdated** — changed after it was indexed *and* holding an exchange the
-  index lacks (a newer mtime alone is not enough), or holding a turn the index
-  has only a shorter snapshot of (whatever the mtime says).
-- **Missing summaries** — has something to summarize and no summary file.
-- **Index rows whose file is gone** — the file each indexed path points at is
-  checked on disk, plain and `.zst`, wherever it is (sub-folders included).
+- **Outdated** — holding a turn that the index lacks, or has only as it was
+  before its last answers. The times of the file and of the rows say nothing
+  about it: a conversation whose indexing was interrupted is found too.
+- **Missing summaries** — has something to summarize and no summary file. A
+  sub-agent's transcript is part of its session, which has the summary.
+- **Index rows whose file is gone** — the file each indexed path points at was
+  deleted: neither it nor its `.zst` is there, and its folder is. A folder that
+  cannot be entered and a link to a disk that is not connected say nothing about
+  the files behind them. An archive that is empty although rows of it are
+  indexed counts as a disk that is not there (it is under "unreadable").
 - **Unreadable files** — could not be read to the end; nothing else is
   concluded about them. A `.zst` archive that stops inside a frame is one of
   them: it is not read as a shorter conversation.
 
+The archive may be reached by another name than when it was indexed (a link to
+another disk): the rows are matched by the file they are of.
+
+What a conversation holds is remembered in
+`conversation-index/state/verified-files.json` (line numbers and ids of its
+turns, no text), by plugin version. A conversation that has not changed since
+is not read again: on an archive of 1,190 files and 3.8 GB the first run takes
+14 seconds of CPU, the next one half a second. The file can be deleted at any
+time.
+
 Conversations that carry an exclusion marker, and files that hold nothing
 indexable (no exchange yet, only the plugin's own worker prompts, only machine
-noise such as agent warm-up turns), are in none of the lists.
+noise such as agent warm-up turns), are in none of the lists. The marker works
+from then on: the conversation is not indexed, summarized or extracted from any
+more. What was made of it before - its rows, its summary, the facts drawn from
+it - stays until a command deletes it that has a flag of its own for that.
 
 One more line can appear above the results, and it is not a finding:
 
@@ -54,12 +73,17 @@ LLM calls), then:
 
 - re-indexes what is not indexed or outdated — through the same guards as sync
   (excluded project, exclusion marker, worker prompts, machine noise), skipping
-  exchanges that are already indexed;
+  exchanges that are already indexed. A conversation keeps the coding agent it
+  was indexed under, also when a rebuild was interrupted before;
 - writes the missing summaries (and refreshes the summary of an outdated
   conversation) unless `--no-summaries`;
 - **keeps** rows whose file is gone, unless `--prune-missing`: then they are
   copied to `conversation-index/backups/prune-missing-<timestamp>.sqlite`
-  (exchanges + tool calls), re-checked on disk, and deleted.
+  (exchanges + tool calls), re-checked on disk, and deleted. A row that has got
+  another text since it was copied stays;
+- makes the text index anew if it is marked as not built, which is how a
+  rebuild by a version up to 1.10 leaves it when it is interrupted. When there
+  is nothing else to repair, `node scripts/backfill-fts.mjs` does that.
 
 The plan is checked before anything changes. Each count has its own total, and
 a count over its limit stops the repair (`repair stopped before changing
@@ -83,14 +107,18 @@ mistyped flag stops the command.
 
 Empties the conversation index **in place** and re-creates it from the archive.
 The database file is never deleted. Of the fact layer one thing is written:
-source ids that name an older copy of a turn are moved to the copy that comes
-back (step 6) — no fact, relation, category or tag is added, removed or
-reworded.
+source ids that name a turn which gets another row are moved to that row (step
+6) — no fact, relation, category or tag is added, removed or reworded.
 
-**Close the other Claude Code sessions first.** A rebuild clears every row, and
-a session that keeps indexing meanwhile writes rows the rebuild has no copy of
-(see step 5); the step that resets the vector table also holds the write lock
-in one transaction (about 2 seconds on an index of 340,000 exchanges).
+Other sessions may stay open. What they write meanwhile stays: a fact or a
+marker is not touched, and an exchange that was indexed after the archive was
+read is not cleared. Rows and vectors are deleted in transactions of at most
+400 ms with a pause between them, so nobody waits long for the write lock. Only
+the consolidation has to wait: it asks the turns that two facts were drawn from
+which of them was said later, and those are away for a while. From step 3 on the
+rebuild holds its lock (`fact-consolidate.lock`), and while a consolidation is
+at work it does not begin (`rebuild not started — nothing was changed. Facts are
+being consolidated (pid …)`).
 
 1. Prints what is preserved and what is cleared — two different numbers:
 
@@ -107,14 +135,16 @@ in one transaction (about 2 seconds on an index of 340,000 exchanges).
 2. Without `--yes` (the `index-conversations` wrapper passes it after its
    confirmation prompt) it stops here: `rebuild not confirmed — nothing was
    changed`.
-3. Reads every archive conversation that has indexed rows **to its end**, the
-   way the re-index will (`Reading the indexed conversations of the archive
+3. Reads every archive conversation **to its end**, whatever verify remembers of
+   it, the way the re-index will (`Reading the indexed conversations of the archive
    before anything is cleared...`, one progress line per 5,000). A file that
    cannot be read to the end — a `.zst` the compressor was interrupted on — is
    printed (`cannot be read to the end: <path> (<error>)`) and its rows are
    counted as not re-creatable: its path being in the archive does not mean
-   its rows come back. This pass costs one read of those files (the re-index
-   reads them again).
+   its rows come back. A row that ends after the last line of its file is not
+   re-creatable either. This pass costs one read of those files (the re-index
+   reads them again). It also notes, of every indexed turn, its text (a digest),
+   its vector and the time it was indexed.
 4. If any indexed exchange could not be re-created, it stops here too
    (`rebuild refused — nothing was changed. N indexed exchange(s) from M
    file(s) cannot be re-created …`, with the damaged files counted
@@ -123,56 +153,49 @@ in one transaction (about 2 seconds on an index of 340,000 exchanges).
    and, with `--allow-index-loss`, the rows that will not come back to
    `backups/pre-rebuild-unreachable-exchanges-<timestamp>.sqlite`. Both copies
    read a snapshot and do not hold the write lock, so other processes keep
-   writing while they are made — which is why the rebuild then counts the rows
-   of those files again: if another process indexed one while its backup was
-   being written, the rebuild stops with
-
-   ```
-   rebuild stopped — nothing was cleared. N exchange(s) of the files that cannot be re-created were indexed while their backup was being written (another process is writing to this database). Close the other Claude Code sessions and run the rebuild again.
-   ```
-
-   The backups it had written stay (the message names them). A row of such a
-   file indexed later, *during* the clear, is cleared without a copy — the
-   reason to close the other sessions before starting.
-6. Points the facts that name an older copy of a turn at the copy the
-   re-index re-creates. A turn that an older build indexed while its answer
-   was still being written has several rows, each under its own id; the
-   re-index makes one row per turn — the fullest copy — so a source id that
-   names a shorter copy would point at nothing afterwards, and once the rows
-   are cleared nothing says which turn it was. This is the step
+   writing while they are made. Of the rows that will not come back only those
+   are cleared that the backup holds as they stand.
+6. Points the facts and fact revisions that name a turn which gets another id
+   at the row the re-index makes of it. That is every older copy of a turn that
+   an older build indexed while its answer was still being written, and the last
+   turn of a conversation that has grown since. Once the rows are cleared
+   nothing says which turn an id was. This is the step
    `dedupe-exchange-snapshots.mjs --apply` does, by the same function (the
-   facts are found without the write lock and written 500 per transaction):
+   facts are found without the write lock and written in short batches):
 
    ```
    Turns indexed more than once: T (R older copies) — F fact(s) that named an older copy now name the copy the re-index re-creates
    ```
 
-   Only `facts.source_exchange_ids` changes (`updated_at` stays), and the lists
-   as they were are in the fact-layer backup of step 5. If this step fails the
-   rebuild stops with nothing cleared. Running `dedupe-exchange-snapshots.mjs
-   --apply` before a rebuild is not needed for this; it does the same and also
-   removes the older copies, which the rebuild is about to clear anyway.
-7. Clears `passages`, `passage_owners` and `archive_progress` at once, then
-   `tool_calls` and `exchanges` in batches of 2,000, pausing for other
-   writers at least once a second; swaps `vec_exchanges` for an empty table of
-   the same definition and rebuilds the text index (two transactions); and
-   checks that the fact layer counts did not move.
-8. Re-indexes the archive through the repair path. No summary is written or
-   deleted (`--reset-summaries` deletes them all; sync and `--repair` write
-   them back, one LLM call each).
+   Only `facts.source_exchange_ids` and `fact_revisions.source_exchange_id`
+   change (`updated_at` stays), and the lists as they were are in the fact-layer
+   backup of step 5. Running `dedupe-exchange-snapshots.mjs --apply` before a
+   rebuild is not needed for this.
+7. Deletes the noted `exchanges`, each with its `tool_calls`, its vector, its
+   passages and its words in the text index, then the vectors that have no
+   exchange. The index is right after each of the transactions: whenever the
+   rebuild is interrupted, what a search finds is what the remaining rows say.
+8. Re-indexes the archive through the repair path. A turn whose text had a
+   vector gets that vector back and is not embedded again, and a turn that comes
+   back as it was keeps the time it was first indexed (`requeue-zero-markers.mjs`
+   tells by it which extractions can have read it). On a live index of 2,207
+   turns nothing but the reading and writing was left: 48 seconds of CPU. No
+   summary is written or deleted (`--reset-summaries` deletes them all; sync and
+   `--repair` write them back, one LLM call each).
 
-An interrupted rebuild is finished by running it again. Until then text search
-uses its slower scan path (the text index is marked "not built" for the
-duration of the clear), and what was not re-indexed yet shows up in `--verify`.
+An interrupted rebuild is finished by `--repair` or by running it again; what was
+not re-indexed yet shows up in `--verify`. The sources of the facts name the rows
+that are made then.
 
 ### What a re-index reads
 
-`--repair` and `--rebuild` read the `*.jsonl` / `*.jsonl.zst` files directly
-inside each project folder of the archive, minus excluded projects. Exchanges
-indexed from anywhere else — sub-agent transcripts under
-`<project>/<session>/subagents/`, files that are no longer in the archive — are
-left alone by verify and repair, and are exactly what `--rebuild` refuses to
-clear without `--allow-index-loss`.
+`--verify`, `--repair` and `--rebuild` read the same files as sync: the
+`*.jsonl` / `*.jsonl.zst` files directly inside each project folder of the
+archive and the sub-agent transcripts under `<project>/<session>/subagents/` at
+any depth, minus excluded projects. Exchanges indexed from anywhere else — files
+that are no longer in the archive, projects excluded since — are left alone by
+verify and repair, and are what `--rebuild` refuses to clear without
+`--allow-index-loss`.
 
 ## Session-start maintenance (automatic)
 
@@ -215,8 +238,16 @@ Run by hand; none of them runs automatically. Every one of them
 | `redact-secret-facts.mjs` | deactivates facts that carry a credential-shaped string | `--undo FILE` |
 | `dedupe-exact-facts.mjs` | deactivates same-scope facts with the same sentence | `--restore TABLE` |
 | `reembed-rewritten-facts.mjs` | rewrites the vector of facts whose sentence was rewritten | `--restore TABLE` |
+| `merge-singleton-categories.mjs` | merges categories with few facts into a near one of their domain | the table `category_merge_log` (no undo command): which facts moved, and what the category was |
 
-The last four take `--db PATH` for a database other than the live one.
+`requeue-zero-markers`, `redact-secret-facts`, `dedupe-exact-facts` and
+`reembed-rewritten-facts` take `--db PATH` for a database other than the live
+one; the others open the one the environment names, as every command does. Two
+more have no dry run, for they only fill in what is missing:
+`backfill-category-embeddings.mjs` and `translate-facts.mjs` (model calls; a
+translation is stored only with the sentence it was made of). A number in an
+environment variable of theirs that cannot be used is replaced by the default or
+the nearest bound, and one line says so.
 
 ### Conversation index
 
@@ -232,38 +263,34 @@ node scripts/dedupe-exchange-snapshots.mjs
 node scripts/dedupe-exchange-snapshots.mjs --apply [--create-index]
 ```
 
-**Run both with the other Claude Code sessions closed** (`--apply` only — the
-dry runs just read). Their deletes go in short batches — 2,000 rows or 400ms,
-whichever comes first, with a pause in between — so another process still
-gets the write lock while rows are deleted. What that does not cover is in
-each item below:
+Both copy their rows without the write lock and delete in short batches — 2,000
+rows or 400ms, whichever comes first, with a pause in between — so other
+processes keep writing. A row that one of them writes again after it was copied
+is not deleted:
 
 - `purge-llm-sessions.mjs --apply` appends the rows it deletes to
-  `conversation-index/purge-llm-backup.sqlite`, then looks the deleted ids up
-  again in `exchanges`, `tool_calls` and the vector index (exit 1 if anything
-  is left). Facts extracted from purged exchanges keep those ids in
-  `source_exchange_ids`; decide what to do with such facts first. Its backup
-  is copied under the write lock in one transaction: for a large purge that
-  is longer than the 5 seconds other processes wait, and their writes fail
-  with "database is locked" meanwhile.
+  `conversation-index/purge-llm-backup.sqlite` (every text of an id once,
+  however often it is run), then looks the deleted ids up again in `exchanges`,
+  `tool_calls` and the vector index (exit 1 if anything is left). The project
+  names are compared as the indexer compares them, letter by letter. Facts
+  extracted from purged exchanges keep those ids in `source_exchange_ids`;
+  decide what to do with such facts first.
 - `dedupe-exchange-snapshots.mjs --apply` keeps, per `(archive_path,
-  line_start)`, the row with the largest `line_end`, points facts that named a
-  removed row at it, and backs up rows, id map and the facts' original sources
-  to `backups/dedupe-snapshots-<timestamp>.sqlite`. The facts are found
-  without the write lock and written 500 per transaction (or until a batch has
-  taken 400ms), each read again inside its batch, with a pause between
-  batches — as one transaction that step held the write lock for 2 to 5
-  seconds on a database of 46,000 facts. A session that indexes
-  while it runs can leave duplicate rows the run did not see: it then ends
-  with `WARNING: duplicate rows remain … run again` and exit 1. `--create-index`
+  line_start)`, the row with the largest `line_end`, points facts and fact
+  revisions that named a removed row at it, and backs up rows, id map and the
+  original sources of both to `backups/dedupe-snapshots-<timestamp>.sqlite`.
+  The facts are found without the write lock and written in batches of at most
+  400ms, each read again inside its batch. A session that indexes while it runs
+  can leave duplicate rows the run did not see: it then ends with
+  `WARNING: duplicate rows remain … run again` and exit 1. `--create-index`
   also builds the `(archive_path, line_start)` index that new databases are
   created with — on a large index that reads the whole `exchanges` table under
   the write lock.
 
 Neither has an undo command: the deleted rows are in the backup file, and
 embeddings are not backed up (they are re-created from the text). After a large
-purge the freed pages stay in the file until a `VACUUM`, and `vec_exchanges`
-keeps its deleted slots (it is not compacted automatically).
+purge the freed pages stay in the file until a `VACUUM`. `vec_exchanges` gives a
+block of 1,024 vectors back once every one of them is deleted.
 
 ### Extraction queue: `requeue-zero-markers.mjs`
 
@@ -293,14 +320,12 @@ node scripts/requeue-zero-markers.mjs [--db PATH] --undo FILE                   
   refused). If the file cannot be written, no row changes.
 - `--undo FILE` puts the markers back for the sessions nothing has touched
   since (no marker and no claim today) and says how many it left alone.
-- The survey that finds the markers runs without the write lock. `--apply`
-  then judges the chosen sessions again under it — the same judgment, narrowed
-  to them — so a session claimed, extracted or given a fact since the survey is
-  left alone. Of the fact table that second judgment reads the rows stored
-  since the survey (`facts read again under the write lock: N stored since the
-  survey (of M)`); it reads every row again when a row the survey had read is
-  gone or replaced, or when a chosen session has an exchange the survey had not
-  seen (the line then says `all M` and why).
+- The survey that finds the markers runs without the write lock. What it says is
+  used if nobody has written to the database since; otherwise the chosen
+  sessions are looked at again, still without the lock, and at the fifth time
+  under it. So a session claimed, extracted or given a fact since the survey is
+  left alone, and the lock is held for the removal only (`facts read again under
+  the write lock: 0 stored since the survey (of M)`, or `all M` after five looks).
 - **Cost.** Each requeued session is extracted by the backfill worker: up to
   `MEMORY_BANK_MAX_EXTRACT_CALLS` extraction batches per session (default 12,
   at most 60; a batch that fails for a transient reason is tried again). The
@@ -355,10 +380,12 @@ node scripts/reembed-rewritten-facts.mjs [--db PATH] --restore TABLE
   `--counts sum` gives the survivor the removed facts' confirmations (the
   largest groups are session boilerplate — summed, exactly those rise to the
   top of the session-start facts), `--counts keep` leaves its own count.
-  Sources are united either way; ontology relations of a deactivated fact are
-  not re-pointed. Every changed row is copied to a backup table in the same
-  transaction (`dedupe_exact_backup_<UTC time>`, printed at the end);
-  `--restore TABLE` undoes the run, leaving alone the rows changed since.
+  Sources are united either way, and the survivor counts as said when the latest
+  of the group was said — a later contradiction is judged by that. Ontology
+  relations of a deactivated fact are not re-pointed. Every changed row is
+  copied to a backup table in the same transaction
+  (`dedupe_exact_backup_<UTC time>`, printed at the end); `--restore TABLE`
+  undoes the run, leaving alone the rows changed since.
 - `reembed-rewritten-facts.mjs` — up to 1.7.9 consolidation rewrote a fact's
   sentence without re-embedding it. The dry run embeds each candidate's
   sentence with the local model and compares it with the stored vector, so a

@@ -1,50 +1,29 @@
 #!/usr/bin/env node
 /**
- * Measure the deterministic reuse gate threshold on LIVE data (read-only).
+ * How near the nearest category has to be for the classifier to take it without asking a model: for classified facts,
+ * how often it is the one they have (or more often: it can be a double of that), at several thresholds. Reads only.
  *
- * Scaffold rule: absolute similarity thresholds are model-scale dependent and
- * must be measured on real DB data, never guessed. This samples classified
- * facts and asks: "if the gate had fired at threshold T, how often would the
- * top-1 nearest category have matched the LLM's actual assignment?"
- *
- * Interpretation: agreement is a LOWER bound on gate quality — with a sprawly
- * taxonomy the top-1 can be a near-duplicate of the assigned category that is
- * equally correct. Pick the smallest T with high agreement and enough volume.
- *
- * Usage: node scripts/measure-det-gate.mjs [sampleSize]
+ *   node scripts/measure-det-gate.mjs [number of facts, 400]
  */
-import { initDatabase } from '../dist/db.js';
-import { searchSimilarCategories } from '../dist/ontology-db.js';
+import { l2DistanceToSimilarity, nearest } from '../dist/vectors.js';
+import { numberSetting, withRepairDb } from './lib/repair.mjs';
 
-const SAMPLE = Number(process.argv[2]) > 0 ? Number(process.argv[2]) : 400;
+const facts = numberSetting('number of facts', process.argv[2], { fallback: 400, min: 1, max: 1_000_000 });
 
-const db = initDatabase();
-try {
-  const rows = db.prepare(`
-    SELECT id, embedding, ontology_category_id FROM facts
-    WHERE is_active = 1 AND ontology_category_id IS NOT NULL AND embedding IS NOT NULL
-    ORDER BY RANDOM() LIMIT ?
-  `).all(SAMPLE);
-
-  const samples = [];
-  for (const row of rows) {
-    if (!(row.embedding instanceof Buffer)) continue;
-    const emb = Array.from(new Float32Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength / 4));
-    const hits = searchSimilarCategories(db, emb, 1);
-    if (hits.length === 0) continue;
-    const sim = 1 - (hits[0].distance * hits[0].distance) / 2; // L2 → cosine (normalized embeddings)
-    samples.push({ sim, agree: hits[0].category.id === row.ontology_category_id });
-  }
+await withRepairDb('measure-det-gate', null, { write: false }, (db) => {
+  const samples = db.prepare(`
+    SELECT embedding, ontology_category_id AS category FROM facts
+    WHERE is_active = 1 AND ontology_category_id IS NOT NULL AND embedding IS NOT NULL ORDER BY random() LIMIT ?`).all(facts)
+    .flatMap(({ embedding, category }) => nearest(db, 'vec_categories', new Float32Array(new Uint8Array(embedding).buffer), 1)
+      .map(({ id, distance }) => ({ similarity: l2DistanceToSimilarity(distance), agrees: id === category })));
 
   console.log(`samples: ${samples.length}`);
   console.log('threshold | fired | agree | agreement% | fired%');
-  for (const t of [0.88, 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97]) {
-    const fired = samples.filter((s) => s.sim >= t);
-    const agree = fired.filter((s) => s.agree).length;
-    const pct = fired.length ? ((agree / fired.length) * 100).toFixed(1) : '-';
-    const vol = ((fired.length / samples.length) * 100).toFixed(1);
-    console.log(`${t.toFixed(2)}      | ${String(fired.length).padStart(5)} | ${String(agree).padStart(5)} | ${String(pct).padStart(9)}% | ${vol}%`);
+  for (const threshold of [0.88, 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97]) {
+    const fired = samples.filter(({ similarity }) => similarity >= threshold);
+    const agree = fired.filter(({ agrees }) => agrees).length;
+    const percent = (part, whole) => (whole > 0 ? ((part / whole) * 100).toFixed(1) : '-');
+    console.log(`${threshold.toFixed(2)}      | ${String(fired.length).padStart(5)} | ${String(agree).padStart(5)} | `
+      + `${percent(agree, fired.length).padStart(9)}% | ${percent(fired.length, samples.length)}%`);
   }
-} finally {
-  db.close();
-}
+});

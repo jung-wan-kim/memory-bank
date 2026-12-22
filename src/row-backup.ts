@@ -1,110 +1,123 @@
 import type Database from 'better-sqlite3';
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DELETE_BATCH_MAX_MS, deleteExchanges, pauseForOtherWriters } from './db.js';
+import { ensurePrivateFile } from './file-perms.js';
 import { getIndexDir } from './paths.js';
 
 /**
- * Row backups taken before a maintenance command deletes or empties something.
+ * Copies of the rows a maintenance command is about to delete, each in a plain sqlite file. The copy is written and
+ * counted first, and of the exchanges only those go that the file holds as they stand.
  *
- * A backup is a plain sqlite file holding copies of the rows (CREATE TABLE AS
- * SELECT — data only, no indexes or constraints). It is written and counted in
- * ONE transaction with the read of the source rows (one read snapshot — the
- * source's write lock is not taken), and the caller deletes only after this
- * returns: a copy that does not hold exactly the rows it was asked for throws,
- * and the half-written file is removed.
- *
- * Restore by hand: ATTACH the file and `INSERT INTO main.<table> SELECT * FROM
- * bak.<table>` (vectors are not in it — the re-embed worker rebuilds those).
+ * To restore by hand, ATTACH the file and INSERT INTO main.<table> SELECT * FROM bak.<table>. Vectors are not in it:
+ * the re-embed worker makes them from the text.
  */
+export const newBackupPath = (label: string): string =>
+  path.join(getIndexDir(), 'backups', `${label}-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`);
 
-export interface BackupCopy {
-  /** Table name inside the backup file. */
-  table: string;
-  /** SELECT producing the rows to copy (main DB; may read temp tables). */
-  select: string;
-  params?: unknown[];
-}
+/** A list of ids, however long, as one parameter: its JSON. */
+export const IN_LIST = 'IN (SELECT value FROM json_each(?))';
 
-/** `<indexDir>/backups/<label>-<timestamp>.sqlite` — never an existing file. */
-export function newBackupPath(label: string): string {
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  return path.join(getIndexDir(), 'backups', `${label}-${ts}.sqlite`);
-}
+export interface BackupCopy { table: string; select: string; /** The parameter of the statement. */ list?: readonly unknown[] }
 
-/** Copy the given SELECTs into a new sqlite file; returns rows copied per table. */
-export function writeRowBackup(
-  db: Database.Database,
-  backupPath: string,
-  copies: BackupCopy[],
-): Record<string, number> {
-  // Never clobber: a backup is the only copy of rows about to be deleted.
-  if (fs.existsSync(backupPath)) throw new Error(`backup already exists: ${backupPath}`);
-  fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+export const copiesOfExchanges = (ids: readonly string[]): BackupCopy[] => [
+  { table: 'exchanges', select: `SELECT * FROM main.exchanges WHERE id ${IN_LIST}`, list: ids },
+  { table: 'tool_calls', select: `SELECT * FROM main.tool_calls WHERE exchange_id ${IN_LIST}`, list: ids },
+];
 
-  const counts: Record<string, number> = {};
-  db.exec(`ATTACH DATABASE '${backupPath.replace(/'/g, "''")}' AS bak`);
-  try {
-    // A read snapshot of the source, NOT its write lock. The count and the
-    // copy below read the same snapshot (WAL: the transaction's first read
-    // pins it), so the copy is verified against exactly what it was taken
-    // from — as it was under BEGIN IMMEDIATE — while other processes keep
-    // writing. Under the write lock a large copy (measured: about a minute
-    // for 131,380 exchanges) failed every other process's write, and every
-    // DB open, with "database is locked" after their 5s wait. Only the backup
-    // file is written in this transaction.
-    // The snapshot does not stop rows from ARRIVING meanwhile: a caller that
-    // deletes by the ids it backed up needs nothing more; one that deletes
-    // more than that checks for late rows itself (rebuild:
-    // exchangesMissingFromBackup).
-    db.exec('BEGIN');
-    try {
-      for (const copy of copies) {
-        if (!/^[a-z_][a-z0-9_]*$/i.test(copy.table)) throw new Error(`invalid backup table name: ${copy.table}`);
-        const params = copy.params ?? [];
-        const expected = (db.prepare(`SELECT count(*) AS n FROM (${copy.select})`).get(...params) as { n: number }).n;
-        db.prepare(`CREATE TABLE bak.${copy.table} AS ${copy.select}`).run(...params);
-        const copied = (db.prepare(`SELECT count(*) AS n FROM bak.${copy.table}`).get() as { n: number }).n;
-        if (copied !== expected) {
-          throw new Error(`backup row mismatch for ${copy.table}: copied ${copied}, expected ${expected}`);
-        }
-        counts[copy.table] = copied;
-      }
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
-  } catch (e) {
-    try { db.exec('DETACH DATABASE bak'); } catch { /* reported below */ }
-    // A failed run must not leave a half-written file that looks like a backup.
-    try { fs.unlinkSync(backupPath); } catch { /* nothing was written */ }
-    throw e;
-  }
-  db.exec('DETACH DATABASE bak');
-  return counts;
+export function withBackup<T>(db: Database.Database, file: string, work: () => T): T {
+  db.prepare('ATTACH DATABASE ? AS bak').run(file);
+  try { return work(); } finally { db.exec('DETACH DATABASE bak'); }
 }
 
 /**
- * Back up the given exchanges with their tool calls. Returns how many rows of
- * each the file holds — an id that no longer exists is simply not in it, so
- * the caller compares the count with what it is about to delete.
+ * Copy rows into a new file, or with `append` into one that is there; returns how many of each table. All of them are
+ * read from one snapshot and without the write lock: a large copy takes a minute, and the others wait 5 s for the lock.
  */
-export function backupExchangeRows(
-  db: Database.Database,
-  ids: readonly string[],
-  backupPath: string,
-): { exchanges: number; toolCalls: number } {
-  db.exec('CREATE TEMP TABLE IF NOT EXISTS backup_ids (id TEXT PRIMARY KEY)');
-  db.exec('DELETE FROM temp.backup_ids');
-  const add = db.prepare('INSERT OR IGNORE INTO temp.backup_ids (id) VALUES (?)');
-  db.transaction(() => { for (const id of ids) add.run(id); })();
+export function writeRowBackup(db: Database.Database, file: string, copies: readonly BackupCopy[], { append = false } = {}): Record<string, number> {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // Made here or refused: of two runs with the same file name, the one that fails must not remove what the other has written.
+  if (!append) fs.closeSync(fs.openSync(file, 'wx', 0o600));
+  const copyRows = db.transaction(() => copies.map(({ table, select, list }) => {
+    const params = list ? [JSON.stringify(list)] : [];
+    const count = (rows: string, ...values: unknown[]) => db.prepare(`SELECT count(*) FROM (${rows})`).pluck().get(...values) as number;
+    db.prepare(`CREATE TABLE IF NOT EXISTS bak.${table} AS SELECT * FROM (${select}) LIMIT 0`).run(...params);
+    const before = count(`SELECT 1 FROM bak.${table}`);
+    db.prepare(`INSERT INTO bak.${table} ${select}`).run(...params);
+    const copied = count(`SELECT 1 FROM bak.${table}`) - before;
+    const expected = count(select, ...params);
+    if (copied !== expected) throw new Error(`backup row mismatch for ${table}: copied ${copied}, expected ${expected}`);
+    return [table, copied];
+  }));
   try {
-    const counts = writeRowBackup(db, backupPath, [
-      { table: 'exchanges', select: 'SELECT * FROM exchanges WHERE id IN (SELECT id FROM temp.backup_ids)' },
-      { table: 'tool_calls', select: 'SELECT * FROM tool_calls WHERE exchange_id IN (SELECT id FROM temp.backup_ids)' },
-    ]);
-    return { exchanges: counts.exchanges, toolCalls: counts.tool_calls };
-  } finally {
-    db.exec('DELETE FROM temp.backup_ids');
+    return Object.fromEntries(withBackup(db, file, () => copyRows()));
+  } catch (error) {
+    if (!append) fs.rmSync(file, { force: true });
+    throw error;
   }
+}
+
+/** The attached backup holds the row of `e` as it stands. Under the same id there can be another text than when it was copied. */
+export const HELD = `EXISTS (SELECT 1 FROM bak.exchanges b
+  WHERE b.id = e.id AND b.user_message = e.user_message AND b.assistant_message = e.assistant_message)`;
+
+/** What HELD looks rows up by. The unique indexes of older purge backups have no room for a second text under one id. */
+export const indexBackup = (db: Database.Database): unknown => db.exec(`
+  CREATE TABLE IF NOT EXISTS bak.exchanges AS SELECT * FROM main.exchanges LIMIT 0;
+  DROP INDEX IF EXISTS bak.purge_backup_exchanges_id;
+  DROP INDEX IF EXISTS bak.purge_backup_tool_calls_id;
+  CREATE INDEX IF NOT EXISTS bak.exchanges_by_id ON exchanges(id)`);
+
+/** Add exchanges to a file that several runs share. A row it holds as it stands is not written again. */
+export function addToBackup(db: Database.Database, ids: readonly string[], file: string): void {
+  ensurePrivateFile(file);
+  const missing = withBackup(db, file, () => {
+    indexBackup(db);
+    return db.prepare(`SELECT id FROM main.exchanges e WHERE id ${IN_LIST} AND NOT ${HELD}`).pluck().all(JSON.stringify(ids)) as string[];
+  });
+  writeRowBackup(db, file, copiesOfExchanges(missing), { append: true });
+}
+
+/** Told after each transaction how many items are done. */
+export interface Progress { onBatch?: (done: number) => void }
+
+/**
+ * Do something with every item, in short write transactions with a pause between them: other processes wait 5 s for
+ * the write lock and then fail. A transaction that throws is undone; the ones before it stay.
+ */
+export function inBatches<T>(db: Database.Database, items: readonly T[], act: (item: T) => void, { onBatch }: Progress = {}): void {
+  let done = 0;
+  const batch = db.transaction(() => {
+    const started = Date.now();
+    const end = Math.min(items.length, done + 2000); // 50,000 vectors deleted in one have broken a vector table
+    let next = done;
+    do act(items[next++]); while (next < end && Date.now() - started < DELETE_BATCH_MAX_MS);
+    return next;
+  });
+  while (done < items.length) {
+    done = batch.immediate();
+    onBatch?.(done);
+    if (done < items.length) pauseForOtherWriters();
+  }
+}
+
+/**
+ * Delete exchanges that are in a backup, with their tool calls and vectors; returns how many. One that was written
+ * again since the copy stays, and so does one whose file `spare` answers true for.
+ */
+export function deleteBackedUp(
+  db: Database.Database, ids: readonly string[], file: string, { spare, onBatch }: Progress & { spare?: (archivePath: string) => boolean } = {},
+): number {
+  return withBackup(db, file, () => {
+    indexBackup(db);
+    const fileOf = db.prepare(`SELECT archive_path FROM main.exchanges e WHERE id = ? AND ${HELD}`).pluck();
+    let deleted = 0;
+    inBatches(db, ids, (id) => {
+      const archivePath = fileOf.get(id) as string | undefined;
+      if (archivePath === undefined || spare?.(archivePath)) return;
+      deleteExchanges(db, [id]);
+      deleted++;
+    }, { onBatch });
+    return deleted;
+  });
 }
