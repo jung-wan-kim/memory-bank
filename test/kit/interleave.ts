@@ -151,11 +151,11 @@ const operations: Record<string, (...args: never[]) => unknown> = {
     if (text === null) throw new FsError('EISDIR', 'read', file);
     return text;
   },
-  writeFileSync: (file: string, text: string, options?: { flag?: string }) => {
+  writeFileSync: (file: string, text: string | Uint8Array, options?: { flag?: string }) => {
     const found = look(file, 'open');
     if (found && options?.flag === 'wx') throw new FsError('EEXIST', 'open', file);
     if (found?.text === null) throw new FsError('EISDIR', 'open', file);
-    put(file, String(text), found?.ino);
+    put(file, typeof text === 'string' ? text : new TextDecoder().decode(text), found?.ino);
   },
   linkSync: (from: string, to: string) => {
     const source = entry(from, 'link');

@@ -1,378 +1,208 @@
 #!/usr/bin/env node
-// Injection replay bench — sample, snapshot, replay (plan docs/plans/2026-10-19-memorilla-applicability.md).
+// Injection replay bench: the sample, the snapshot and the replay (docs/plans/2026-10-19-memorilla-applicability.md).
 //
-//   node bench/inject-replay.mjs --build               sample (inject log ∩ exchanges ∩ current gate) + snapshot DB
-//   node bench/inject-replay.mjs --replay              every variant over the sample → lines-<variant>.jsonl
-//   node bench/inject-replay.mjs --check-determinism   two separate replays per variant, byte-compared with each other and with the lines files
-//   node bench/inject-replay.mjs --add-revisions       copy fact rewrites (fact_revisions) into a snapshot built before --build did
+//   node bench/inject-replay.mjs --build               prompts that are in the log of the hook and in the index, and a snapshot of the facts
+//   node bench/inject-replay.mjs --replay              what each variant would have shown for them: lines-<variant>.jsonl
+//   node bench/inject-replay.mjs --check-determinism   two more replays, which have to make the same files
 //
-// The live DB is only ever opened read-only. Prompt and fact text stay under
-// .bench-out/ (gitignored); only aggregates leave it (inject-judge.mjs --report).
-// Run `npm run build` first: the selection is the dist/ code the live hook runs.
-
-import Database from 'better-sqlite3';
-import * as sqliteVec from 'sqlite-vec';
-import crypto from 'node:crypto';
+// The live database is only read. Prompts and facts stay in .bench-out/, which git ignores; inject-judge.mjs --report tells
+// numbers. Run `npm run build` first: the selection is the compiled code the hook runs.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
+import { initDatabase } from '../dist/db.js';
+import { EMBEDDING_MODEL } from '../dist/embedding-version.js';
+import { generateEmbedding, initEmbeddings, queryBaseline } from '../dist/embeddings.js';
+import { formatInjectBlock, selectInjectFacts } from '../dist/inject-select.js';
+import { getDbPath } from '../dist/paths.js';
+import { resolveRepoRoots, scopeMatcher } from '../dist/project-family.js';
+import { injectionQuery } from '../dist/prompt-gate.js';
+import { columnsOf } from '../dist/sql.js';
+import { getVecQuant, vecParamSql } from '../dist/vectors.js';
 import {
-  VARIANTS, REL_VARIANTS, PROJECT_FACTS_SQL, affectedReadings, determinismEntry, replayBinding, bindingDrift, recordRoots, widenedFactIds, alignWindow, buildFactIndex, extractIdentifiers, foldSample, kwLines, makeAsOf, searchedLogRows,
+  alignWindow, benchArgs, buildFactIndex, codeDigest, differing, extractIdentifiers, fileSha, foldSample, gitState, inputDigests, kwLines, makeAsOf,
+  REL_VARIANTS, REPO, searchedLogRows, sha256, VARIANTS,
 } from './inject-bench-lib.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const REPO = path.resolve(here, '..');
-const dist = (m) => path.join(REPO, 'dist', m);
-const { parseCliArgs, assertOnlyArgs } = await import(dist('cli-args.js'));
-
-let args;
-try {
-  args = parseCliArgs(process.argv.slice(2), {
-    values: ['--out', '--db', '--log', '--suffix', '--variants'],
-    flags: ['--build', '--replay', '--check-determinism', '--add-revisions'],
-  });
-} catch (e) {
-  console.error(`inject-replay: ${e.message}`);
-  process.exit(2);
-}
-const modes = ['--build', '--replay', '--check-determinism', '--add-revisions'].filter((m) => args.flags.has(m));
-if (modes.length !== 1) {
-  console.error('inject-replay: give exactly one of --build, --replay, --check-determinism, --add-revisions');
-  process.exit(2);
-}
-const mode = modes[0];
-try {
-  assertOnlyArgs(args, {
-    '--build': ['--build', '--out', '--db', '--log'],
-    '--replay': ['--replay', '--out', '--suffix', '--variants'],
-    '--check-determinism': ['--check-determinism', '--out'],
-    '--add-revisions': ['--add-revisions', '--out', '--db'],
-  }[mode], mode);
-} catch (e) {
-  console.error(`inject-replay: ${e.message}`);
-  process.exit(2);
-}
-
-const OUT = path.resolve(args.values['--out'] ?? path.join(REPO, '.bench-out', 'inject-replay'));
-const LIVE_DB = args.values['--db'] ?? path.join(os.homedir(), '.config', 'superpowers', 'conversation-index', 'db.sqlite');
-const LOG = args.values['--log'] ?? path.join(os.homedir(), '.config', 'superpowers', 'conversation-index', 'logs', 'inject-context.jsonl');
+const { mode, values, out: OUT } = benchArgs('inject-replay', process.argv.slice(2), {
+  '--build': ['--out', '--db', '--log'], '--replay': ['--out', '--suffix', '--variants'], '--check-determinism': ['--out'],
+});
+const LIVE_INDEX = path.join(os.homedir(), '.config/superpowers/conversation-index');
+const LIVE_DB = values['--db'] ?? path.join(LIVE_INDEX, 'db.sqlite');
+const LOG = values['--log'] ?? path.join(LIVE_INDEX, 'logs/inject-context.jsonl');
 const SNAPSHOT = path.join(OUT, 'snapshot.sqlite');
 const fail = (msg) => { console.error(`inject-replay: ${msg}`); process.exit(1); };
-const stamp = (p) => { const s = fs.statSync(p); return { mtimeMs: s.mtimeMs, size: s.size }; };
-const writeJson = (p, v) => fs.writeFileSync(p, JSON.stringify(v, null, 1) + '\n');
+const linesFile = (variant, suffix = '') => path.join(OUT, `lines-${variant}${suffix}.jsonl`);
+const readJson = (name) => JSON.parse(fs.readFileSync(path.join(OUT, name), 'utf8'));
+const writeJson = (name, value) => fs.writeFileSync(path.join(OUT, name), `${JSON.stringify(value, null, 1)}\n`);
+const stamp = (file) => { const { mtimeMs, size } = fs.statSync(file); return { mtimeMs, size }; };
 
 // ------------------------------------------------------------------ build
+
+/** A new database with the facts of the live one, their relations, changes and vectors, and the sessions each was said in. */
+function makeSnapshot(live) {
+  process.env.MEMORY_BANK_DB_PATH = SNAPSHOT;   // initDatabase makes and changes whatever this says
+  if (path.resolve(getDbPath()) !== SNAPSHOT) fail('the snapshot would be another database — refusing');
+  for (const end of ['', '-wal', '-shm']) fs.rmSync(SNAPSHOT + end, { force: true });
+  const snap = initDatabase();
+  const copied = {};
+  const fill = (table, columns, rows, valueOf = (column) => `@${column}`) => {
+    const insert = snap.prepare(`INSERT INTO ${table} (${columns}) VALUES (${columns.map(valueOf)})`);
+    copied[table] = 0;
+    snap.transaction(() => { for (const row of live.prepare(rows).iterate()) copied[table] += insert.run(row).changes; })();
+  };
+  for (const table of ['facts', 'ontology_relations', 'fact_revisions']) {
+    const known = columnsOf(snap, table);
+    const columns = columnsOf(live, table).filter((column) => known.includes(column) && !(table === 'facts' && column === 'embedding'));
+    fill(table, columns, `SELECT ${columns} FROM ${table}`);
+  }
+  for (const table of ['vec_facts', 'vec_facts_kr']) {
+    // In the format they are stored in there, whatever a new database would use.
+    const ddl = live.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`).pluck().get(table) ?? fail(`live DB has no ${table}`);
+    const quant = getVecQuant(live, table);
+    snap.exec(`DROP TABLE IF EXISTS ${table}; ${ddl}; DELETE FROM vec_int8_scale WHERE table_name = '${table}'`);
+    if (quant.dtype === 'int8') snap.prepare('INSERT INTO vec_int8_scale (table_name, scale) VALUES (?, ?)').run(table, quant.scale);
+    fill(table, ['id', 'embedding'], `SELECT id, embedding FROM ${table}`, (column) => (column === 'id' ? '@id' : vecParamSql(quant).replace('?', '@embedding')));
+  }
+  snap.exec('CREATE TABLE bench_fact_sessions (fact_id TEXT NOT NULL, session_id TEXT NOT NULL)');
+  const isList = `json_valid(source_exchange_ids) AND json_type(source_exchange_ids) = 'array'`;
+  fill('bench_fact_sessions', ['fact_id', 'session_id'], `SELECT DISTINCT f.id AS fact_id, e.session_id FROM facts f
+    JOIN json_each(CASE WHEN ${isList} THEN source_exchange_ids ELSE '[]' END) s JOIN exchanges e ON e.id = s.value WHERE e.session_id <> ''`);
+  snap.close();
+  return { ...copied, bad_source_exchange_ids: live.prepare(`SELECT count(*) FROM facts WHERE source_exchange_ids <> '' AND NOT (${isList})`).pluck().get() };
+}
 
 async function build() {
   if (!fs.existsSync(LIVE_DB)) fail(`no database at ${LIVE_DB}`);
   fs.mkdirSync(OUT, { recursive: true });
+  if (fs.existsSync(SNAPSHOT) && fs.realpathSync(LIVE_DB) === fs.realpathSync(SNAPSHOT)) fail('the snapshot would replace the database it is made from — refusing');
   const before = stamp(LIVE_DB);
-
-  const logRows = [];
-  for (const file of [`${LOG}.old`, LOG]) {
-    if (!fs.existsSync(file)) continue;
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try { logRows.push(JSON.parse(line)); } catch { /* torn line — counted below */ }
-    }
-  }
+  const logRows = [`${LOG}.old`, LOG].filter((file) => fs.existsSync(file)).flatMap((file) => fs.readFileSync(file, 'utf8').split('\n'))
+    .flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   const searched = searchedLogRows(logRows);
 
   const live = new Database(LIVE_DB, { readonly: true, fileMustExist: true });
   sqliteVec.load(live);
-  const { getVecQuant, vecParamSql } = await import(dist('db.js'));
-  const aligned = [];
-  live.exec('BEGIN'); // one read snapshot for alignment and every copied table
-  try {
-    const find = live.prepare(`
-      SELECT id, session_id, timestamp, user_message FROM exchanges
-      WHERE timestamp BETWEEN ? AND ? AND cwd = ? AND length(user_message) = ?
-      ORDER BY timestamp, id LIMIT 1`);
-    for (const r of searched) {
-      const [lo, hi] = alignWindow(r.ts);
-      const ex = find.get(lo, hi, r.project, r.prompt_len);
-      if (ex) aligned.push({ project: r.project, ts: ex.timestamp, sessionId: ex.session_id, exchangeId: ex.id, message: ex.user_message });
-    }
-    const { injectionQuery } = await import(dist('prompt-gate.js'));
-    const { sample, dropped } = foldSample(aligned, injectionQuery);
-    if (sample.length === 0) fail(`no log row aligned with an indexed prompt (log rows ${logRows.length}, searched ${searched.length})`);
-
-    // Snapshot: a fresh schema (the code's own migrations), then the rows the selection reads.
-    for (const f of [SNAPSHOT, `${SNAPSHOT}-wal`, `${SNAPSHOT}-shm`]) fs.rmSync(f, { force: true });
-    // initDatabase migrates and writes whatever getDbPath() names — make sure that is the snapshot.
-    process.env.MEMORY_BANK_DB_PATH = SNAPSHOT;
-    const { getDbPath } = await import(dist('paths.js'));
-    if (path.resolve(getDbPath()) !== SNAPSHOT || fs.realpathSync(LIVE_DB) === path.resolve(SNAPSHOT)) fail('snapshot path resolves to the live DB — refusing');
-    const { initDatabase } = await import(dist('db.js'));
-    const snap = initDatabase();
-    if (path.resolve(snap.name) !== SNAPSHOT) fail(`initDatabase opened ${snap.name}, not the snapshot`);
-    const copyTable = (table, skip = []) => {
-      const liveCols = live.prepare(`SELECT name FROM pragma_table_info(?)`).all(table).map((c) => c.name);
-      const snapCols = new Set(snap.prepare(`SELECT name FROM pragma_table_info(?)`).all(table).map((c) => c.name));
-      const cols = liveCols.filter((c) => snapCols.has(c) && !skip.includes(c));
-      const ins = snap.prepare(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
-      let n = 0;
-      const batch = snap.transaction((rows) => { for (const r of rows) ins.run(...cols.map((c) => r[c])); });
-      let buf = [];
-      for (const r of live.prepare(`SELECT ${cols.join(',')} FROM ${table}`).iterate()) {
-        buf.push(r);
-        if (buf.length >= 2000) { batch(buf); n += buf.length; buf = []; }
-      }
-      if (buf.length) { batch(buf); n += buf.length; }
-      return n;
-    };
-    const counts = {};
-    counts.facts = copyTable('facts', ['embedding']); // the legacy float column is read by no selection path
-    counts.ontology_relations = copyTable('ontology_relations');
-    counts.fact_revisions = copyTable('fact_revisions'); // as-of hides facts rewritten after a prompt
-    // The vector tables take the live DDL and int8 scale record, whatever the code's fresh-DB default is
-    // (live fact tables can be float32, int8@127 or int8@600 — the stored bytes are copied as they are).
-    const liveHasScale = live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_int8_scale'").get();
-    for (const table of ['vec_facts', 'vec_facts_kr']) {
-      const ddl = live.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table)?.sql;
-      if (!ddl) fail(`live DB has no ${table}`);
-      snap.exec(`DROP TABLE IF EXISTS ${table}`);
-      snap.exec(ddl);
-      snap.prepare('DELETE FROM vec_int8_scale WHERE table_name = ?').run(table);
-      const rec = liveHasScale ? live.prepare('SELECT scale FROM vec_int8_scale WHERE table_name = ?').get(table) : undefined;
-      if (rec) snap.prepare('INSERT INTO vec_int8_scale (table_name, scale) VALUES (?, ?)').run(table, rec.scale);
-      const lq = getVecQuant(live, table);
-      const sq = getVecQuant(snap, table);
-      if (lq.dtype !== sq.dtype || lq.scale !== sq.scale) {
-        fail(`vec quant differs for ${table}: live=${JSON.stringify(lq)} snapshot=${JSON.stringify(sq)}`);
-      }
-      const ins = snap.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(sq)})`);
-      const batch = snap.transaction((rows) => { for (const r of rows) ins.run(r.id, r.embedding); });
-      let buf = [];
-      let n = 0;
-      for (const r of live.prepare(`SELECT id, embedding FROM ${table}`).iterate()) {
-        buf.push(r);
-        if (buf.length >= 2000) { batch(buf); n += buf.length; buf = []; }
-      }
-      if (buf.length) { batch(buf); n += buf.length; }
-      counts[table] = n;
-    }
-    // Which session each fact was extracted in (as-of: a prompt never sees facts from its own session).
-    snap.exec('CREATE TABLE bench_fact_sessions (fact_id TEXT NOT NULL, session_id TEXT NOT NULL)');
-    const sessionOf = live.prepare('SELECT session_id FROM exchanges WHERE id = ?');
-    const insFs = snap.prepare('INSERT INTO bench_fact_sessions (fact_id, session_id) VALUES (?, ?)');
-    let fsRows = 0;
-    let badSourceIds = 0;
-    snap.transaction(() => {
-      for (const f of live.prepare('SELECT id, source_exchange_ids FROM facts').iterate()) {
-        let exIds = [];
-        try { exIds = JSON.parse(f.source_exchange_ids || '[]'); } catch { badSourceIds++; continue; }
-        if (!Array.isArray(exIds)) { badSourceIds++; continue; }
-        const seen = new Set();
-        for (const exId of exIds) {
-          const s = sessionOf.get(String(exId))?.session_id;
-          if (s && !seen.has(s)) { seen.add(s); insFs.run(f.id, s); fsRows++; }
-        }
-      }
-    })();
-    counts.fact_sessions = fsRows;
-    snap.exec('CREATE INDEX bench_fact_sessions_fact ON bench_fact_sessions(fact_id)');
-    snap.close();
-
-    writeJson(path.join(OUT, 'sample.json'), sample);
-    const after = stamp(LIVE_DB);
-    const report = {
-      generatedAt: new Date().toISOString(),
-      live: { path: LIVE_DB, before, after, live_unchanged: before.mtimeMs === after.mtimeMs && before.size === after.size, handle_readonly: live.readonly },
-      log: { rows: logRows.length, searched: searched.length },
-      aligned: aligned.length,
-      dropped,
-      sample: {
-        distinct_prompts: sample.length,
-        train: sample.filter((s) => s.split === 'train').length,
-        heldout: sample.filter((s) => s.split === 'heldout').length,
-        projects: new Set(sample.map((s) => s.project)).size,
-      },
-      snapshot: { path: SNAPSHOT, ...counts, bad_source_exchange_ids: badSourceIds },
-    };
-    writeJson(path.join(OUT, 'build.json'), report);
-    console.log(JSON.stringify({ live_unchanged: report.live.live_unchanged, handle_readonly: report.live.handle_readonly, distinct_prompts: sample.length, ...report.sample, snapshot: counts }));
-  } finally {
-    live.exec('COMMIT');
-    live.close();
-  }
-}
-
-// ------------------------------------------------------------------ add revisions
-
-/**
- * Snapshots built before --build copied fact_revisions hold an empty table, so as-of could not
- * see rewrites. Copy the live rows up to the snapshot's build time (later rewrites do not touch
- * the snapshot's text) — once; the live DB is opened read-only.
- */
-function addRevisions() {
-  const buildFile = path.join(OUT, 'build.json');
-  if (!fs.existsSync(buildFile) || !fs.existsSync(SNAPSHOT)) fail('no build.json / snapshot — run --build');
-  const buildInfo = JSON.parse(fs.readFileSync(buildFile, 'utf8'));
-  if (buildInfo.snapshot?.fact_revisions !== undefined) fail(`snapshot already holds fact revisions (${buildInfo.snapshot.fact_revisions})`);
-  const before = stamp(LIVE_DB);
-  const live = new Database(LIVE_DB, { readonly: true, fileMustExist: true });
-  const snap = new Database(SNAPSHOT, { fileMustExist: true });
-  try {
-    if (snap.prepare('SELECT COUNT(*) AS n FROM fact_revisions').get().n !== 0) fail('snapshot fact_revisions is not empty');
-    const bound = buildInfo.generatedAt;
-    const cols = live.prepare('SELECT name FROM pragma_table_info(?)').all('fact_revisions').map((c) => c.name)
-      .filter((c) => snap.prepare('SELECT name FROM pragma_table_info(?)').all('fact_revisions').some((x) => x.name === c));
-    const rows = live.prepare(`SELECT ${cols.join(',')} FROM fact_revisions WHERE created_at <= ?`).all(bound);
-    const ins = snap.prepare(`INSERT INTO fact_revisions (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
-    snap.transaction(() => { for (const r of rows) ins.run(...cols.map((c) => r[c])); })();
-    const after = stamp(LIVE_DB);
-    buildInfo.snapshot.fact_revisions = rows.length;
-    buildInfo.revisions = { added_at: new Date().toISOString(), bound, via: '--add-revisions', live_unchanged: before.mtimeMs === after.mtimeMs && before.size === after.size, handle_readonly: live.readonly };
-    writeJson(buildFile, buildInfo);
-    console.log(JSON.stringify({ fact_revisions: rows.length, bound, live_unchanged: buildInfo.revisions.live_unchanged }));
-  } finally {
-    live.close();
-    snap.close();
-  }
+  live.exec('BEGIN');   // everything is read as it is at one moment
+  const turnOf = live.prepare(`
+    SELECT id AS exchangeId, session_id AS sessionId, timestamp AS ts, user_message AS message FROM exchanges
+    WHERE timestamp BETWEEN ? AND ? AND cwd = ? AND length(user_message) = ? ORDER BY timestamp, id LIMIT 1`);
+  const aligned = searched.flatMap(({ ts, project, prompt_len }) => {
+    const turn = turnOf.get(...alignWindow(ts), project, prompt_len);
+    return turn ? [{ project, ...turn }] : [];
+  });
+  const { sample, dropped } = foldSample(aligned, injectionQuery);
+  if (sample.length === 0) fail(`no log row aligned with an indexed prompt (log rows ${logRows.length}, searched ${searched.length})`);
+  const snapshot = makeSnapshot(live);
+  live.exec('COMMIT');
+  live.close();
+  writeJson('sample.json', sample);
+  const after = stamp(LIVE_DB);
+  const about = {
+    live_unchanged: before.mtimeMs === after.mtimeMs && before.size === after.size, handle_readonly: live.readonly,
+    distinct_prompts: sample.length, train: sample.filter((p) => p.split === 'train').length, heldout: sample.filter((p) => p.split === 'heldout').length,
+    projects: new Set(sample.map((p) => p.project)).size,
+  };
+  writeJson('build.json', {
+    generatedAt: new Date().toISOString(), live: { path: LIVE_DB, before, after }, log: { rows: logRows.length, searched: searched.length },
+    aligned: aligned.length, dropped, sample: about, snapshot: { path: SNAPSHOT, ...snapshot },
+  });
+  console.log(JSON.stringify({ ...about, snapshot }));
 }
 
 // ------------------------------------------------------------------ replay
 
-const round6 = (x) => (x === null ? null : Math.round(x * 1e6) / 1e6);
-
 async function replay() {
-  for (const f of ['build.json', 'sample.json', 'snapshot.sqlite']) {
-    if (!fs.existsSync(path.join(OUT, f))) fail(`missing ${path.join(OUT, f)} — run --build first`);
-  }
-  const variants = args.values['--variants'] ? args.values['--variants'].split(',') : VARIANTS;
+  const missing = ['build.json', 'sample.json', 'snapshot.sqlite'].find((name) => !fs.existsSync(path.join(OUT, name)));
+  if (missing) fail(`missing ${path.join(OUT, missing)} — run --build first`);
+  const variants = values['--variants']?.split(',') ?? VARIANTS;
   const unknown = variants.filter((v) => !VARIANTS.includes(v));
   if (unknown.length) fail(`unknown variant(s): ${unknown.join(', ')}`);
-  const suffix = args.values['--suffix'] ?? '';
-  if (!/^[A-Za-z0-9._-]*$/.test(suffix)) fail('bad --suffix');
+  const suffix = values['--suffix'] ?? '';
+  if (!/^[\w.-]*$/.test(suffix)) fail('bad --suffix');
+  // What this run is made with, looked at before anything is read and again at the end: a build may come in between.
+  const digests = () => ({ inputs: inputDigests(OUT), code: { ...gitState(REPO), files: codeDigest(REPO, EMBEDDING_MODEL) } });
+  const bound = digests();
 
-  // Bound before anything is read and checked again at the end: the recorded inputs and code are the
-  // bytes this run used (a --build or a rebuild while it ran would otherwise be recorded as its own).
-  const { EMBEDDING_MODEL } = await import(dist('embedding-version.js'));
-  const bound = replayBinding(REPO, OUT, EMBEDDING_MODEL);
-  const sample = JSON.parse(fs.readFileSync(path.join(OUT, 'sample.json'), 'utf8'));
-  const buildInfo = JSON.parse(fs.readFileSync(path.join(OUT, 'build.json'), 'utf8'));
-  if (typeof buildInfo.snapshot?.fact_revisions !== 'number') fail('snapshot holds no fact revisions — as-of cannot hide rewritten facts; run --add-revisions');
+  const sample = readJson('sample.json');
   const db = new Database(SNAPSHOT, { readonly: true, fileMustExist: true });
   sqliteVec.load(db);
-  const { selectInjectFacts, formatInjectBlock } = await import(dist('inject-select.js'));
-  const { scopeMatcher, resolveRepoRoots } = await import(dist('project-family.js'));
-  const { generateEmbedding, initEmbeddings, queryBaseline } = await import(dist('embeddings.js'));
   const index = buildFactIndex(db);
-
-  // kw lane: identifier → active facts containing it (as-of + scope filtered per prompt)
-  const kwScan = db.prepare("SELECT id, fact, category, created_at, scope_type, scope_project FROM facts WHERE is_active = 1 AND instr(lower(fact), ?) > 0");
-  const kwCache = new Map();
-  const kwFacts = (ident) => { if (!kwCache.has(ident)) kwCache.set(ident, kwScan.all(ident)); return kwCache.get(ident); };
-  const byId = db.prepare('SELECT * FROM facts WHERE id = ?');
-
-  // C2 'affected', through the same predicate the selection uses: the family predicate is wider than the
-  // exact match and the widened paths hold facts. Registered reading (decides): the prompt's cwd has such
-  // facts active now. Post-hoc reading (reported, plan Deviations 2): facts this prompt could see (as-of).
-  const projectFacts = db.prepare(PROJECT_FACTS_SQL).all();
-  const widenedOf = new Map();
-  const rootsOf = {};   // family roots of each cwd as resolved now — the report groups by these, not by a later disk
-  const widened = (project) => {
-    if (!widenedOf.has(project)) {
-      const roots = recordRoots(rootsOf, project, resolveRepoRoots);
-      widenedOf.set(project, widenedFactIds(projectFacts, project, scopeMatcher(project, true), roots.length > 0));
-    }
-    return widenedOf.get(project);
-  };
-  const affected = new Set();
+  const scan = db.prepare('SELECT * FROM facts WHERE is_active = 1 AND instr(lower(fact), ?) > 0');
+  const found = new Map();
+  const factsWith = (identifier) => found.get(identifier) ?? found.set(identifier, scan.all(identifier)).get(identifier);
+  // C2: for each folder its roots as they are now, by which the report puts it into a repository, and the facts only the wider scope takes in.
+  const ofProjects = db.prepare(`SELECT id, scope_project FROM facts WHERE is_active = 1 AND scope_type = 'project'`).all();
+  const roots = {};
+  const widened = {};
+  for (const project of new Set(sample.map((p) => p.project))) {
+    const inFamily = scopeMatcher(project, true);
+    roots[project] = [...resolveRepoRoots(project)];
+    widened[project] = roots[project].length ? ofProjects.filter((f) => f.scope_project !== project && inFamily(f.scope_project)).map((f) => f.id) : [];
+  }
 
   await initEmbeddings();
-  const out = Object.fromEntries(variants.map((v) => [v, []]));
+  const rows = Object.fromEntries(variants.map((v) => [v, []]));
   const meta = { prompts: sample.length, hard: [], affectedRegistered: [], affectedAsOf: [], kw: { identifiers: 0, picked: 0, bypassSkipped: 0 } };
   for (const p of sample) {
-    const e = await generateEmbedding(p.query, 'query');
-    const baseline = await queryBaseline(e);
+    const embedding = await generateEmbedding(p.query, 'query');
+    const baseline = await queryBaseline(embedding);
     const asOf = makeAsOf(index, p);
-    const base = { relMargin: null, scopeFamily: false, visibleFactId: asOf.visibleFactId, visibleRelation: asOf.visibleRelation };
-    const shownOf = (selection, extra = []) => {
-      const items = [...selection.lines.map((l) => ({ fact: l.fact, note: l.note, origin: l.origin, margin: l.margin })), ...extra];
-      const { shown } = formatInjectBlock(items);
-      return items.slice(0, shown).map((l) => ({ id: l.fact.id, origin: l.origin, note: l.note, margin: round6(l.margin) }));
-    };
-    let v0Selection = null;
+    const select = (options) => selectInjectFacts(db, embedding, baseline, p.project, { relMargin: null, scopeFamily: false, ...asOf, ...options });
+    const v0 = select({});
     for (const v of variants) {
-      let selection;
-      let extra = [];
-      let info = {};
-      if (v === 'v0' || v === 'kw') {
-        v0Selection ??= selectInjectFacts(db, e, baseline, p.project, base);
-        selection = v0Selection;
-      } else if (v in REL_VARIANTS) {
-        selection = selectInjectFacts(db, e, baseline, p.project, { ...base, relMargin: REL_VARIANTS[v] });
-      } else if (v === 'family') {
-        selection = selectInjectFacts(db, e, baseline, p.project, { ...base, scopeFamily: true });
-      }
+      const selection = v in REL_VARIANTS ? select({ relMargin: REL_VARIANTS[v] }) : v === 'family' ? select({ scopeFamily: true }) : v0;
+      const items = [...selection.lines];
       if (v === 'kw') {
         const identifiers = extractIdentifiers(p.query, p.project);
         const inScope = scopeMatcher(p.project, false);
-        const matches = new Map(identifiers.map((ident) => [ident, kwFacts(ident).filter((f) =>
-          asOf.visibleFactId(f.id) && (f.scope_type !== 'project' || inScope(f.scope_project)))]));
-        const present = selection.lines.map((l) => l.fact.id);
-        const { picked, bypassSkipped } = kwLines(identifiers, matches, present);
-        extra = picked.map((f) => ({ fact: byId.get(f.id), note: '[kw]', origin: 'kw', margin: null }));
-        meta.kw.identifiers += identifiers.length; meta.kw.picked += picked.length; meta.kw.bypassSkipped += bypassSkipped;
-        info = { identifiers: identifiers.length };
+        const isThere = (f) => asOf.visibleFactId(f.id) && (f.scope_type !== 'project' || inScope(f.scope_project));
+        const { picked, bypassSkipped } = kwLines(identifiers, new Map(identifiers.map((word) => [word, factsWith(word).filter(isThere)])), items.map((l) => l.fact.id));
+        items.push(...picked.map((fact) => ({ fact, note: '[kw]', origin: 'kw', margin: null })));
+        for (const [what, n] of Object.entries({ identifiers: identifiers.length, picked: picked.length, bypassSkipped })) meta.kw[what] += n;
       }
-      const lines = shownOf(selection, extra);
-      out[v].push({
-        qid: p.qid, lines,
-        candidates: selection.candidates, gated: selection.gated.length,
-        rel_gated_out: selection.relGatedOut, rel_unscored: selection.relUnscored, ...info,
-      });
+      const lines = items.slice(0, formatInjectBlock(items).shown)
+        .map(({ fact, origin, note, margin }) => ({ id: fact.id, origin, note, margin: margin === null ? null : Math.round(margin * 1e6) / 1e6 }));
+      rows[v].push({ qid: p.qid, lines, candidates: selection.candidates, gated: selection.gated.length, rel_gated_out: selection.relGatedOut, rel_unscored: selection.relUnscored });
       if (v === 'v0' && lines.length === 0) meta.hard.push(p.qid);
     }
-    const reading = affectedReadings(widened(p.project), asOf.visibleFactId);
-    if (reading.registered) { affected.add(p.qid); meta.affectedRegistered.push(p.qid); }
-    if (reading.asOf) meta.affectedAsOf.push(p.qid);
+    if (widened[p.project].length > 0) meta.affectedRegistered.push(p.qid);
+    if (widened[p.project].some(asOf.visibleFactId)) meta.affectedAsOf.push(p.qid);
   }
   db.close();
   const hashes = {};
   for (const v of variants) {
-    const body = out[v].map((r) => JSON.stringify(r)).join('\n') + '\n';
-    fs.writeFileSync(path.join(OUT, `lines-${v}${suffix}.jsonl`), body);
-    hashes[v] = crypto.createHash('sha256').update(body).digest('hex');
+    const body = rows[v].map((row) => `${JSON.stringify(row)}\n`).join('');
+    fs.writeFileSync(linesFile(v, suffix), body);
+    hashes[v] = sha256(body);
   }
-  // The inputs and the code too: the report refuses lists made from another sample, snapshot or code.
-  const drift = bindingDrift(bound, replayBinding(REPO, OUT, EMBEDDING_MODEL));
+  const now = digests();
+  const drift = [...differing(bound.inputs, now.inputs), ...differing(bound.code.files, now.code.files)];
   if (drift.length) fail(`inputs or code changed while the replay ran (${drift.slice(0, 5).join(', ')}) — run it again`);
-  const { inputs, code } = bound;
-  if (!suffix) writeJson(path.join(OUT, 'replay-meta.json'), { ...meta, generatedAt: new Date().toISOString(), hashes, inputs, roots: rootsOf, code });
-  console.log(JSON.stringify({ prompts: sample.length, variants, hard: meta.hard.length, affected: affected.size, affectedAsOf: meta.affectedAsOf.length, kw: meta.kw, hashes }));
+  if (!suffix) writeJson('replay-meta.json', { ...meta, generatedAt: new Date().toISOString(), hashes, roots, ...bound });
+  console.log(JSON.stringify({
+    prompts: sample.length, variants, hard: meta.hard.length, affected: meta.affectedRegistered.length, affectedAsOf: meta.affectedAsOf.length, kw: meta.kw, hashes,
+  }));
 }
 
-// ------------------------------------------------------------------ determinism
-
+/** Two more replays, compared with the files the judge reads. */
 function checkDeterminism() {
-  // Order: --build → --replay → --check-determinism (it compares two fresh runs with the lines files the judge reads).
-  const missing = VARIANTS.filter((v) => !fs.existsSync(path.join(OUT, `lines-${v}.jsonl`)));
+  const missing = VARIANTS.filter((v) => !fs.existsSync(linesFile(v)));
   if (missing.length) fail(`no lines file for ${missing.join(', ')} in ${OUT} — run --replay first (order: --build → --replay → --check-determinism)`);
-  const self = fileURLToPath(import.meta.url);
-  for (const s of ['.det-a', '.det-b']) {
-    execFileSync(process.execPath, [self, '--replay', '--out', OUT, '--suffix', s], { stdio: ['ignore', 'ignore', 'inherit'] });
-  }
-  // Bound to the lines files the judge and report read: both re-runs must equal them, not just each other.
-  const variants = {};
-  for (const v of VARIANTS) {
-    const h = (s) => crypto.createHash('sha256').update(fs.readFileSync(path.join(OUT, `lines-${v}${s}.jsonl`))).digest('hex');
-    const a = h('.det-a');
-    const b = h('.det-b');
-    const used = h('');
-    variants[v] = determinismEntry(a, b, used);
-  }
-  const identical = Object.values(variants).every((x) => x.identical);
-  writeJson(path.join(OUT, 'determinism.json'), { generatedAt: new Date().toISOString(), identical, variants });
-  console.log(JSON.stringify({ identical, variants: Object.fromEntries(Object.entries(variants).map(([k, x]) => [k, x.identical])) }));
+  const again = ['.det-a', '.det-b'];
+  for (const suffix of again) execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--replay', '--out', OUT, '--suffix', suffix], { stdio: ['ignore', 'ignore', 'inherit'] });
+  const variants = Object.fromEntries(VARIANTS.map((v) => {
+    const [a, b, lines] = [...again, ''].map((suffix) => fileSha(linesFile(v, suffix)));
+    return [v, { a, b, lines, identical: a === b && a === lines }];
+  }));
+  const identical = Object.values(variants).every((v) => v.identical);
+  writeJson('determinism.json', { generatedAt: new Date().toISOString(), identical, variants });
+  console.log(JSON.stringify({ identical, variants: Object.fromEntries(Object.entries(variants).map(([v, x]) => [v, x.identical])) }));
   if (!identical) process.exit(1);
 }
 
-if (mode === '--build') await build();
-else if (mode === '--replay') await replay();
-else if (mode === '--add-revisions') addRevisions();
-else checkDeterminism();
+await { '--build': build, '--replay': replay, '--check-determinism': checkDeterminism }[mode]();

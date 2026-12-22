@@ -1,428 +1,380 @@
-import fs from 'fs';
-import path from 'path';
-import { initDatabase, getVecQuant, embeddingToVecBlob, vecParamSql } from './db.js';
-import { generateEmbedding, initEmbeddings, EMBEDDING_VERSION } from './embeddings.js';
-import { getSyncDir, ownExportStillInDb, syncFilesNotMatchingMeta } from './sync-export.js';
-import { getIndexDir } from './paths.js';
-import { canonicalizeProject } from './project-canon.js';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import { initDatabase } from './db.js';
+import { EMBEDDING_VERSION } from './embedding-version.js';
+import { deactivateFact, updateFact } from './fact-db.js';
 import { normalizeCategory, ontologyNameRejectReason } from './fact-validity.js';
-import { instructionLikeReason, recordImportedFact, syncFactRefusal, type ImportRejectReason } from './import-guard.js';
+import { appendJsonLog } from './files.js';
+import { instructionLikeReason, recordImportedFact, type SyncFactRefusal } from './import-guard.js';
+import { createRelation, ontologyNameKey, RelationRefusedError } from './ontology-db.js';
+import { canonicalizeProject } from './project-canon.js';
+import { ensureColumns, hasTable } from './sql.js';
+import { ownExportStillInDb } from './sync-export.js';
+import { CATEGORIES, DOMAINS, FACTS, getSyncDir, refusalOf, RELATIONS, rowOf, syncFilesNotMatchingMeta, type Row, type SyncFile } from './sync-files.js';
+import { messageOf, sentenceKey } from './text.js';
+import type { RelationType } from './types.js';
+import { putVector } from './vectors.js';
 
-interface SyncFact {
-  id: string;
-  fact: string;
-  fact_kr?: string | null;
-  category: string;
-  scope_type: string;
-  scope_project: string | null;
-  source_exchange_ids: string;
-  created_at: string;
-  updated_at: string;
-  consolidated_count: number;
-  ontology_category_id: string | null;
-}
+/** The confirmations of a fact put it ahead in the block a session starts with, so a line cannot claim just any number. */
+export const MAX_IMPORTED_CONSOLIDATED_COUNT = 100; // configurable-ok: no fact has more than half of it
 
-/**
- * The highest consolidated_count an imported fact is stored with. The count
- * orders the session-start block ("most confirmed first"), and the file value
- * was stored as it came: one line with 999999 put a planted fact on the first
- * line of every project. The highest count this install has reached itself is
- * 51 (2026-11-11), so the bound changes no real row. It is a sanity bound, not
- * a ranking defence — a planted line can still claim a count up to it.
- */
-export const MAX_IMPORTED_CONSOLIDATED_COUNT = 100; // configurable-ok: preserve the existing bound on imported ranking metadata
+/** Why a relation was not taken over: what happened to one of its facts, or that it contradicts what is here. */
+export type SkippedRelationReason =
+  'endpoint-refused' | 'endpoint-failed' | 'endpoint-duplicate' | 'endpoint-missing' | RelationRefusedError['reason'];
 
-/** The count to store for a sync-file value: an integer in 1..MAX_IMPORTED_CONSOLIDATED_COUNT. An absent value is 1. */
-function importedConsolidatedCount(value: unknown): { count: number; adjusted: boolean } {
-  if (value === undefined || value === null) return { count: 1, adjusted: false };
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return { count: 1, adjusted: true };
-  if (value > MAX_IMPORTED_CONSOLIDATED_COUNT) return { count: MAX_IMPORTED_CONSOLIDATED_COUNT, adjusted: true };
-  return { count: value, adjusted: false };
-}
+/** What became of the lines. Every line that says something is counted once, unless its row is here already. */
+const nothing = () => ({
+  newFacts: 0, newDomains: 0, newCategories: 0, newRelations: 0,
+  /** Facts here whose sentence was changed later, where the files come from. */
+  rewordedFacts: 0,
+  /** Lines that are no row at all: torn ones, or with a value no row can have. */
+  malformedLines: 0, malformedLinesByFile: {} as Record<string, number>,
+  /** Refused by the rules the export has too, and categories of a refused domain. */
+  rejectedJunk: 0, rejectedSecrets: 0, rejectedSecretReasons: {} as Record<string, number>,
+  rejectedInstructionLike: 0, rejectedInstructionLikeSamples: [] as string[],
+  /** The same sentence is here under another id. */
+  duplicateFacts: 0,
+  /** Switched off here and not said again since, but active in the files. */
+  inactiveHere: 0,
+  /** Could not be embedded or written; the next import tries again. */
+  failedFacts: 0, failedFactErrors: [] as string[],
+  skippedRelations: 0, skippedRelationReasons: {} as Partial<Record<SkippedRelationReason, number>>,
+  /** Of the new facts: those stored with another category name, another count, or without the category the line names. */
+  foldedCategories: 0, clampedCounts: 0, detachedCategoryRefs: 0,
+  filesNotMatchingMeta: [] as string[],
+});
+export type SyncImport = ReturnType<typeof nothing>;
 
-/**
- * Why a relation in the sync files was not imported: one of its two facts is not in this database.
- *  - endpoint-refused: the fact was refused by this import (validity, credential-shaped, instruction-like)
- *  - endpoint-failed: the fact failed to import this run (the next import retries both)
- *  - endpoint-duplicate: the same sentence is already here under another id, so the file's id was not imported
- *  - endpoint-missing: the fact is neither here nor importable from the file (a torn line, an inactive fact — the
- *    export lists active facts only)
- */
-export type SkippedRelationReason = 'endpoint-refused' | 'endpoint-failed' | 'endpoint-duplicate' | 'endpoint-missing';
+/** Which row here an id in the files means: null when that line was refused. */
+type Places = Map<string, string | null>;
 
-/**
- * logs/sync-import.jsonl — the file the SessionStart hook records its failures in. The hook runs async, so its
- * stderr goes nowhere; what an import skipped is recorded here by the import itself. Never throws.
- */
-function appendImportLog(entry: Record<string, unknown>): void {
-  try {
-    const dir = path.join(getIndexDir(), 'logs');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, 'sync-import.jsonl');
-    try { if (fs.statSync(file).size > 1024 * 1024) fs.renameSync(file, `${file}.1`); } catch { /* no file yet */ }
-    fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n', { mode: 0o600 });
-  } catch (e) {
-    console.error('sync-import: cannot write log:', e instanceof Error ? e.message : e);
+/** A sentence of a fact here: the one it has, or one it had until it was reworded, which counts as switched off then. */
+interface Here { id: string; fact: string; scope_type: string; scope_project: string | null; is_active: number; updated_at: string; worded_at: string }
+const keyOf = ({ fact, scope_type, scope_project }: Here | Row): string => JSON.stringify([sentenceKey(fact as string), scope_type, scope_project ?? '']);
+
+/** What a line means for the facts here; `id` is the fact here that has its sentence. */
+interface Found { is: 'new' | 'reworded' | 'here' | 'duplicate' | 'off'; id: string }
+
+class FactsHere {
+  private readonly byId = new Map<string, Here>();
+  private bySentence: Map<string, Here[]> | null = null; // made when a line is not here by its id
+
+  constructor(private readonly rows: Here[], private readonly now: string) {
+    for (const row of rows) if (!this.byId.has(row.id)) this.byId.set(row.id, row);
+  }
+
+  static read = (db: Database.Database): Here[] => db.prepare(`
+    SELECT id, fact, scope_type, scope_project, is_active, updated_at,
+           coalesce((SELECT max(created_at) FROM fact_revisions WHERE fact_id = facts.id), created_at) AS worded_at FROM facts
+    UNION ALL
+    SELECT f.id, previous_fact, scope_type, scope_project, 0, r.created_at, r.created_at FROM fact_revisions r JOIN facts f ON f.id = fact_id`).all() as Here[];
+
+  get = (id: string): Here | undefined => this.byId.get(id);
+
+  private link(row: Here): void {
+    const alike = this.bySentence!.get(keyOf(row));
+    if (alike) alike.push(row); else this.bySentence!.set(keyOf(row), [row]);
+  }
+
+  /** The active fact with the sentence of this line, or else the one that was switched off last. */
+  twinOf(line: Row): Here | undefined {
+    if (!this.bySentence) {
+      this.bySentence = new Map();
+      for (const row of this.rows) this.link(row);
+    }
+    const rank = (row: Here): string => `${row.is_active}${row.updated_at}`;
+    return this.bySentence.get(keyOf(line))?.reduce((a, b) => (rank(a) < rank(b) ? b : a));
+  }
+
+  find(line: Row): Found {
+    const id = line.id as string;
+    const same = this.byId.get(id);
+    if (same?.is_active === 0) return { is: 'off', id };
+    const at = line.reworded_at; // a moment that has not come yet says nothing about which wording is the later one
+    if (same && (line.fact === same.fact || at === null || at <= same.worded_at || at >= this.now)) return { is: 'here', id };
+    const twin = this.twinOf(line);
+    const saidAt = (line.statement_window as string | null)?.split('/')[1] ?? line.content_at ?? at ?? line.created_at!;
+    if (twin?.is_active === 0 && saidAt <= twin.updated_at) return { is: 'off', id: same ? id : twin.id };
+    if (same) return { is: 'reworded', id };
+    return twin?.is_active ? { is: 'duplicate', id: twin.id } : { is: 'new', id };
+  }
+
+  /** The sentence of this line is here now. */
+  add(line: Row): void {
+    const before = this.byId.get(line.id as string);
+    if (before) {
+      for (const [row, updated_at] of [[this.twinOf(line), this.now], [before, line.reworded_at]] as const) if (row?.is_active) Object.assign(row, { is_active: 0, updated_at });
+    }
+    const row = { ...line, is_active: 1, worded_at: line.reworded_at ?? line.created_at } as unknown as Here;
+    this.byId.set(row.id, row);
+    this.rows.push(row);
+    if (this.bySentence) this.link(row);
   }
 }
 
-const describeCounts = (counts: Record<string, number>): string =>
-  Object.entries(counts).map(([name, n]) => `${name} ${n}`).join(', ');
+function insert(db: Database.Database, table: string, row: Record<string, unknown>): void {
+  const names = Object.keys(row);
+  db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map((name) => `:${name}`).join(', ')})`).run(row);
+}
 
-/**
- * Import facts and ontology from sync/ JSONL files into local DB.
- * Only inserts records that don't already exist (by ID).
- * Generates embeddings for new facts.
- *
- * Nothing in the files is passed over silently: a row that is not imported —
- * other than one already here under its own id — is counted in the result by
- * cause, and the counts are written to logs/sync-import.jsonl (action
- * 'skipped' — counts and ids only, no text).
- */
-export async function importFromSync(): Promise<{
-  newFacts: number; newDomains: number; newCategories: number; newRelations: number;
-  rejectedJunk: number; duplicateFacts: number;
-  detachedCategoryRefs: number; failedFacts: number; failedFactErrors: string[];
-  rejectedSecrets: number; rejectedSecretReasons: Record<string, number>;
-  rejectedInstructionLike: number; rejectedInstructionLikeSamples: string[];
-  foldedCategories: number; clampedCounts: number;
-  malformedLines: number; malformedLinesByFile: Record<string, number>;
-  skippedRelations: number; skippedRelationReasons: Partial<Record<SkippedRelationReason, number>>;
-  filesNotMatchingMeta: string[];
-}> {
-  const syncDir = getSyncDir();
-  // rejectedJunk: rows in the sync files that fact-validity.ts refuses (template residue,
-  //   a copy of the extraction prompt's example, session-environment boilerplate),
-  //   plus categories under a rejected domain. They stay in the files until the
-  //   exporting device stops exporting them, so the count repeats per run.
-  // duplicateFacts: facts not imported because the same sentence in the same scope is already here under
-  //   another id, or came earlier in the same file (another device assigns its own ids to identical
-  //   facts). The lines stay in the file, so the count repeats per run. A relation that names one of
-  //   them is counted under skippedRelations as endpoint-duplicate.
-  // detachedCategoryRefs: imported facts whose ontology category does not exist
-  //   here (rejected above, or never exported) — stored unclassified so the
-  //   ontology backfill classifies them, instead of pointing at a missing row.
-  // failedFacts: facts whose embedding or write failed — retried by the next import (nothing was committed for them).
-  // failedFactErrors: the first few causes, so the hook's log says why, not only how many.
-  // rejectedSecrets: facts whose text carries a credential-shaped string (secret-scan.ts) —
-  //   never imported; like rejectedJunk the rows stay in the sync files until the exporting
-  //   device stops exporting them. rejectedSecretReasons counts them by kind (no text).
-  // rejectedInstructionLike: rows whose text is an instruction aimed at the model (import-guard.ts): a fact's
-  //   text or category, an ontology domain/category name, a relation's reasoning. Like rejectedJunk they stay
-  //   in the files, so the count repeats per run. Samples: the first few "id: reason" (facts), or
-  //   "domain|category|relation id: reason".
-  // foldedCategories: imported facts whose category was neither one of the five names nor a known alias —
-  //   stored as 'knowledge' (normalizeCategory). No file value is stored as a category as it came.
-  // clampedCounts: imported facts whose consolidated_count was not an integer in
-  //   1..MAX_IMPORTED_CONSOLIDATED_COUNT — stored as 1 (not a count) or as the bound (above it).
-  // malformedLines: lines that are not a JSON object (a line torn mid-write, a stray fragment) or whose row
-  //   the database could not take (wrong types, a category whose domain is not here). By file in
-  //   malformedLinesByFile. A file that arrives whole later is imported then — nothing is lost for good.
-  // skippedRelations: relations one of whose two facts is not in this database (SkippedRelationReason). The
-  //   lines stay in the file, so the count repeats per run until the fact is here or the line is gone.
-  // filesNotMatchingMeta: data files whose size is not the one meta.json declares — the folder was read
-  //   while it was still being delivered. The import goes on with what is there; the torn lines are counted above.
-  const result = {
-    newFacts: 0, newDomains: 0, newCategories: 0, newRelations: 0, rejectedJunk: 0, duplicateFacts: 0,
-    detachedCategoryRefs: 0, failedFacts: 0, failedFactErrors: [] as string[],
-    rejectedSecrets: 0, rejectedSecretReasons: {} as Record<string, number>,
-    rejectedInstructionLike: 0, rejectedInstructionLikeSamples: [] as string[],
-    foldedCategories: 0, clampedCounts: 0,
-    malformedLines: 0, malformedLinesByFile: {} as Record<string, number>,
-    skippedRelations: 0, skippedRelationReasons: {} as Partial<Record<SkippedRelationReason, number>>,
-    filesNotMatchingMeta: [] as string[],
-  };
-  const rejectedDomainIds = new Set<string>();
-  // Facts of the file that are not in this database after this run, by cause — what a relation's skip reason is read from.
-  const refusedFactIds = new Set<string>();
-  const duplicateFactIds = new Set<string>();
-  const failedFactIds = new Set<string>();
-  const malformed = (file: string): void => {
-    result.malformedLines++;
-    result.malformedLinesByFile[file] = (result.malformedLinesByFile[file] ?? 0) + 1;
-  };
-  /** The rows of a sync file, one JSON object per line. A line that is not one is counted, not thrown. */
-  function* rowsOf(file: string): Generator<Record<string, any>> {
-    const filePath = path.join(syncDir, file);
-    if (!fs.existsSync(filePath)) return;
-    for (const line of fs.readFileSync(filePath, 'utf-8').split('\n')) {
-      if (!line.trim()) continue;
-      let row: unknown;
-      try { row = JSON.parse(line); } catch { row = null; }
-      if (row === null || typeof row !== 'object' || Array.isArray(row)) { malformed(file); continue; }
-      yield row as Record<string, any>;
-    }
-  }
-  const refuseInstructionLike = (label: string, reason: ImportRejectReason): void => {
-    result.rejectedInstructionLike++;
-    if (result.rejectedInstructionLikeSamples.length < 5) result.rejectedInstructionLikeSamples.push(`${label}: ${reason}`);
-  };
+const confirmationsOf = ({ consolidated_count: said }: Row): number =>
+  (Number.isInteger(said) && Number(said) >= 1 ? Math.min(Number(said), MAX_IMPORTED_CONSOLIDATED_COUNT) : 1);
 
-  // Check if sync files exist
-  const factsPath = path.join(syncDir, 'facts.jsonl');
-  if (!fs.existsSync(factsPath)) {
-    result.filesNotMatchingMeta = syncFilesNotMatchingMeta(syncDir);
-    if (result.filesNotMatchingMeta.length) appendImportLog({ action: 'skipped', files_not_matching_meta: result.filesNotMatchingMeta });
-    return result;
+/** One import: names, then facts, then the relations between them. */
+class Intake {
+  private readonly now = new Date().toISOString();
+  /** The facts here, and what the database was when they were read: it is asked again before each write. */
+  private facts: FactsHere;
+  private seen: string;
+  /** For each fact in the files: the one here with that sentence, or why there is none. */
+  private readonly placed = new Map<string, { id: string } | { reason: SkippedRelationReason }>();
+
+  constructor(private readonly db: Database.Database, private readonly folder: string, private readonly result: SyncImport) {
+    this.seen = this.state();
+    this.facts = new FactsHere(FactsHere.read(db), this.now);
   }
 
-  const db = initDatabase();
+  /** Changes with every write, by whichever process. */
+  private state = (): string => this.db.prepare(`SELECT data_version || '/' || total_changes() FROM pragma_data_version`).pluck().get() as string;
 
-  try {
-    // sync/ is this install's own last export, untouched, and the DB has lost no row since:
-    // nothing to add — do not read the files (sync-export.ts ownExportStillInDb).
-    if (ownExportStillInDb(db, syncDir)) return result;
+  private count(by: 'malformedLinesByFile' | 'rejectedSecretReasons' | 'skippedRelationReasons', what: string): void {
+    const counts = this.result[by] as Record<string, number>;
+    counts[what] = (counts[what] ?? 0) + 1;
+  }
+  private unreadable(file: SyncFile): void {
+    this.result.malformedLines++;
+    this.count('malformedLinesByFile', file.name);
+  }
+  private refuse(label: string, { kind, reason }: SyncFactRefusal): void {
+    const { result } = this;
+    if (kind === 'validity') result.rejectedJunk++;
+    else if (kind === 'secret') {
+      result.rejectedSecrets++;
+      this.count('rejectedSecretReasons', reason);
+    } else if (++result.rejectedInstructionLike <= 5) result.rejectedInstructionLikeSamples.push(`${label}: ${reason}`);
+  }
 
-    result.filesNotMatchingMeta = syncFilesNotMatchingMeta(syncDir);
+  private *rowsIn(file: SyncFile): Generator<Row> {
+    const from = path.join(this.folder, file.name);
+    if (!fs.existsSync(from)) return;
+    for (const line of fs.readFileSync(from, 'utf8').split('\n')) {
+      if (line.trim() === '') continue;
+      const row = rowOf(line, file, this.now);
+      if (row) yield row; else this.unreadable(file);
+    }
+  }
 
-    // Import domains first (facts reference them via categories)
-    const domainExists = db.prepare('SELECT 1 FROM ontology_domains WHERE id = ?');
-    const insertDomain = db.prepare('INSERT INTO ontology_domains (id, name, description, created_at) VALUES (?, ?, ?, ?)');
-    for (const d of rowsOf('ontology-domains.jsonl')) {
-      try {
-        if (ontologyNameRejectReason(d.name)) { result.rejectedJunk++; rejectedDomainIds.add(String(d.id)); continue; }
-        const domainGuard = instructionLikeReason(d.name);
-        if (domainGuard) { refuseInstructionLike(`domain ${d.id}`, domainGuard); rejectedDomainIds.add(String(d.id)); continue; }
-        if (domainExists.get(d.id)) continue;
-        insertDomain.run(d.id, d.name, d.description, d.created_at);
-        result.newDomains++;
-      } catch {
-        malformed('ontology-domains.jsonl');
+  /**
+   * The domains, or the categories in `domains`. A name that is here already, or that was merged into another one here,
+   * means that row: it does not come back beside it.
+   */
+  takeNames(file: SyncFile, domains?: Places): Places {
+    const { db, result } = this;
+    const rows = db.prepare(`SELECT * FROM ${file.table} ORDER BY created_at DESC, id DESC`).all() as Row[];
+    const places: Places = new Map(rows.map(({ id }) => [id as string, id as string]));
+    if (domains && hasTable(db, 'category_merge_log')) {
+      const merges = db.prepare('SELECT source_id, target_id FROM category_merge_log ORDER BY rowid DESC').raw().all() as string[][];
+      for (const [from, into] of merges) if (!places.has(from) && places.has(into)) places.set(from, places.get(into)!);
+    }
+    const nameOf = (name: Row[string], domain: Row[string] = null): string => `${domain ?? ''}\n${ontologyNameKey(name as string)}`;
+    let byName: Map<string, string> | null = null;
+    for (const row of this.rowsIn(file)) {
+      const id = row.id as string;
+      if (places.has(id)) continue;
+      const domain = domains?.get(row.domain_id as string);
+      const junk = domain === null ? 'refused domain' : ontologyNameRejectReason(row.name);
+      const guard = junk ? null : instructionLikeReason(row.name);
+      if (junk ?? guard) {
+        this.refuse(`${domains ? 'category' : 'domain'} ${id}`, junk ? { kind: 'validity', reason: junk } : { kind: 'instruction-like', reason: guard! });
+        places.set(id, null);
+      } else if (domains && !domain) this.unreadable(file);
+      else {
+        byName ??= new Map(rows.map((r) => [nameOf(r.name, r.domain_id), r.id as string])); // the oldest of each name
+        const name = nameOf(row.name, domain);
+        if (!byName.has(name)) {
+          insert(db, file.table, domain ? { ...row, domain_id: domain } : row);
+          byName.set(name, id);
+          result[domains ? 'newCategories' : 'newDomains']++;
+        }
+        places.set(id, byName.get(name)!);
       }
     }
+    return places;
+  }
 
-    // Import categories
-    const categoryRowExists = db.prepare('SELECT 1 FROM ontology_categories WHERE id = ?');
-    const insertCategory = db.prepare('INSERT INTO ontology_categories (id, domain_id, name, description, created_at) VALUES (?, ?, ?, ?, ?)');
-    for (const c of rowsOf('ontology-categories.jsonl')) {
-      try {
-        if (ontologyNameRejectReason(c.name) || rejectedDomainIds.has(String(c.domain_id))) { result.rejectedJunk++; continue; }
-        const categoryGuard = instructionLikeReason(c.name);
-        if (categoryGuard) { refuseInstructionLike(`category ${c.id}`, categoryGuard); continue; }
-        if (categoryRowExists.get(c.id)) continue;
-        insertCategory.run(c.id, c.domain_id, c.name, c.description, c.created_at);
-        result.newCategories++;
-      } catch {
-        malformed('ontology-categories.jsonl'); // e.g. its domain is not here (a torn domains file)
-      }
-    }
-
-    // Import facts (need to generate embeddings for new ones)
-    const pending = new Map<string, SyncFact>();
-    const seenIds = new Map<string, string>();
-    const contentKey = (f: Pick<SyncFact, 'fact' | 'scope_type' | 'scope_project'>) =>
-      JSON.stringify([f.fact, f.scope_type, f.scope_project ?? '']);
-    const factExists = db.prepare('SELECT 1 FROM facts WHERE id = ?');
-    const activeFactWithText = db.prepare(`
-      SELECT id FROM facts
-      WHERE is_active = 1 AND fact = ? AND scope_type = ? AND COALESCE(scope_project, '') = ?
-    `);
-
-    for (const row of rowsOf('facts.jsonl')) {
-      try {
-        const f = row as SyncFact;
-        if (typeof f.id !== 'string' || !f.id.trim()) { malformed('facts.jsonl'); continue; }
-        if (factExists.get(f.id)) continue;
-        if ((f.ontology_category_id != null && typeof f.ontology_category_id !== 'string')
-            || (f.scope_project != null && typeof f.scope_project !== 'string')) {
-          malformed('facts.jsonl');
-          continue;
-        }
-        // The same judgment the export applies before it writes the file (import-guard.ts syncFactRefusal).
-        const refusal = syncFactRefusal(f);
-        if (refusal) {
-          refusedFactIds.add(String(f.id));
-          if (refusal.kind === 'validity') result.rejectedJunk++;
-          else if (refusal.kind === 'secret') {
-            result.rejectedSecrets++;
-            result.rejectedSecretReasons[refusal.reason] = (result.rejectedSecretReasons[refusal.reason] ?? 0) + 1;
-          } else refuseInstructionLike(String(f.id), refusal.reason as ImportRejectReason);
-          continue;
-        }
-
-        // Canonicalize scope before dedup/insert — other devices may still
-        // export slug-format project names.
-        if (f.scope_project) {
-          f.scope_project = canonicalizeProject(db, f.scope_project);
-        }
-
-        // Content-based dedup: re-exports from other devices assign new ids
-        // to identical facts, so id-only checks accumulate duplicates.
-        const key = contentKey(f);
-        const prior = seenIds.get(f.id);
-        if (prior !== undefined && prior !== key) { malformed('facts.jsonl'); continue; }
-        seenIds.set(f.id, key);
-        if (pending.has(key)) {
-          duplicateFactIds.add(String(f.id));
-          result.duplicateFacts++;
-          continue;
-        }
-        pending.set(key, f);
-      } catch {
-        malformed('facts.jsonl');
-      }
-    }
-
-    // For small inputs keep the scoped lookup. Large batches otherwise scan
-    // the same active rows once for every incoming id, including duplicates.
-    const discardDuplicate = (key: string): void => {
-      const duplicate = pending.get(key);
-      if (!duplicate) return;
-      duplicateFactIds.add(duplicate.id);
-      result.duplicateFacts++;
-      pending.delete(key);
-    };
-    if (pending.size > 32) {
-      const active = db.prepare('SELECT fact, scope_type, scope_project FROM facts WHERE is_active = 1');
-      for (const row of active.iterate()) {
-        discardDuplicate(contentKey(row as SyncFact));
-        if (pending.size === 0) break;
-      }
-    } else {
-      for (const [key, f] of pending) {
-        if (activeFactWithText.get(f.fact, f.scope_type, f.scope_project ?? '')) discardDuplicate(key);
-      }
-    }
-
-    const newFacts: SyncFact[] = [];
-    for (const f of pending.values()) {
-      try {
-        // The category and the count are stored from here on, never as the file wrote them:
-        // the category is one of the five names, the count an integer within the bound.
-        const folded = normalizeCategory(f.category);
-        if (!folded.known) result.foldedCategories++;
-        f.category = folded.category;
-        const count = importedConsolidatedCount(f.consolidated_count);
-        if (count.adjusted) result.clampedCounts++;
-        f.consolidated_count = count.count;
-        newFacts.push(f);
-      } catch {
-        malformed('facts.jsonl'); // a row whose values the lookups could not take (wrong types)
-      }
-    }
-
-    if (newFacts.length > 0) {
-      const categoryExists = db.prepare('SELECT 1 FROM ontology_categories WHERE id = ?');
-      for (const f of newFacts) {
-        if (f.ontology_category_id && !categoryExists.get(f.ontology_category_id)) {
-          f.ontology_category_id = null;
-          result.detachedCategoryRefs++;
-        }
-      }
-      await initEmbeddings();
-
-      // Row + vectors commit together under the write lock, and the table
-      // dtype/scale is read inside it: a vec table swap (compaction, int8
-      // migration/restore) can't land between the read and the write, and a
-      // failed vector write can't leave a committed row that the next import
-      // skips by id — that fact would be missing from vector search for good.
-      const writeFact = db.transaction((f: SyncFact, embedding: number[], embeddingKr: number[] | null) => {
-        db.prepare(`
-          INSERT INTO facts (id, fact, category, scope_type, scope_project, source_exchange_ids,
-            embedding, created_at, updated_at, consolidated_count, is_active, ontology_category_id,
-            fact_kr, embedding_version)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-        `).run(
-          f.id, f.fact, f.category, f.scope_type, f.scope_project, f.source_exchange_ids,
-          Buffer.from(new Float32Array(embedding).buffer),
-          f.created_at, f.updated_at, f.consolidated_count, f.ontology_category_id,
-          f.fact_kr ?? null, EMBEDDING_VERSION
-        );
-        recordImportedFact(db, f.id); // origin mark: this fact came from a sync file, not from this device's extraction
-
-        // Vector index (dtype/scale-aware: int8 tables need vec_int8()-wrapped
-        // blobs quantized at the table's scale — a raw float32 blob throws)
-        const qF = getVecQuant(db, 'vec_facts');
-        db.prepare('DELETE FROM vec_facts WHERE id = ?').run(f.id);
-        db.prepare(`INSERT INTO vec_facts (id, embedding) VALUES (?, ${vecParamSql(qF)})`).run(
-          f.id, embeddingToVecBlob(embedding, qF)
-        );
-
-        // Korean-text vector index (same-language matching for Korean queries)
-        if (embeddingKr) {
-          const qK = getVecQuant(db, 'vec_facts_kr');
-          db.prepare('DELETE FROM vec_facts_kr WHERE id = ?').run(f.id);
-          db.prepare(`INSERT INTO vec_facts_kr (id, embedding) VALUES (?, ${vecParamSql(qK)})`).run(
-            f.id, embeddingToVecBlob(embeddingKr, qK)
-          );
-        }
+  private store(line: Row, category: string | null, embedding: number[], embeddingKr: number[] | null) {
+    const { db } = this;
+    // Asked again: another import may have been faster while the sentence was embedded.
+    const rows = this.state() === this.seen ? null : FactsHere.read(db);
+    const facts = rows ? new FactsHere(rows, this.now) : this.facts;
+    const found = facts.find(line);
+    const { id, reworded_at, ...columns } = line as Row & { id: string };
+    if (found.is === 'new') {
+      insert(db, 'facts', {
+        id, ...columns, category: normalizeCategory(line.category as string).category, consolidated_count: confirmationsOf(line), ontology_category_id: category,
+        embedding: Buffer.from(new Float32Array(embedding).buffer), embedding_version: EMBEDDING_VERSION,
       });
-
-      for (const f of newFacts) {
-        try {
-          const embedding = await generateEmbedding(f.fact);
-          const embeddingKr = f.fact_kr ? await generateEmbedding(f.fact_kr) : null;
-          writeFact.immediate(f, embedding, embeddingKr);
-
-          result.newFacts++;
-        } catch (e) {
-          result.failedFacts++;
-          failedFactIds.add(String(f.id));
-          const msg = e instanceof Error ? e.message : String(e);
-          if (result.failedFactErrors.length < 5) result.failedFactErrors.push(`${f.id}: ${msg}`);
-          console.error(`sync-import: failed to import fact ${f.id}:`, msg);
-        }
-      }
+      putVector(db, 'vec_facts', id, embedding);
+      if (embeddingKr) putVector(db, 'vec_facts_kr', id, embeddingKr);
+    } else if (found.is === 'reworded') {
+      const twin = facts.twinOf(line);
+      if (twin?.is_active) deactivateFact(db, twin.id);
+      updateFact(db, id, { fact: line.fact as string, embedding, fact_kr: line.fact_kr as string | null, embedding_kr: embeddingKr });
+      // As where it was changed: at that moment, and with no category and no relation that was judged for the old sentence.
+      insert(db, 'fact_revisions', {
+        id: randomUUID(), fact_id: id, previous_fact: facts.get(id)!.fact, new_fact: line.fact, reason: 'reworded on another device',
+        source_exchange_id: null, created_at: reworded_at,
+      });
+      db.prepare(`UPDATE facts SET updated_at = :updated_at, content_at = :content_at, statement_window = :statement_window,
+                  ontology_category_id = NULL, ontology_attempts = 0 WHERE id = :id`).run(line);
+      db.prepare(`DELETE FROM ontology_relations WHERE (source_fact_id = :id OR target_fact_id = :id) AND relation_type <> 'SUPERSEDES'`).run(line);
     }
+    if (found.is === 'new' || found.is === 'reworded') recordImportedFact(db, id);
+    return { found, rows, seen: this.state() };
+  }
 
-    // Import relations. A relation needs both of its facts here (foreign keys): one that does not is
-    // counted by cause instead of being left to fail the INSERT — that failure used to be swallowed.
-    const relationExists = db.prepare('SELECT 1 FROM ontology_relations WHERE id = ?');
-    const insertRelation = db.prepare(`
-      INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, reasoning, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    const endpointSkipReason = (factId: unknown): SkippedRelationReason | null => {
-      const key = String(factId);
-      if (refusedFactIds.has(key)) return 'endpoint-refused';
-      if (factExists.get(factId)) return null;
-      if (failedFactIds.has(key)) return 'endpoint-failed';
-      if (duplicateFactIds.has(key)) return 'endpoint-duplicate';
-      return 'endpoint-missing';
-    };
-    for (const r of rowsOf('ontology-relations.jsonl')) {
-      try {
-        if (relationExists.get(r.id)) continue;
-        const reasoningGuard = instructionLikeReason(r.reasoning);
-        if (reasoningGuard) { refuseInstructionLike(`relation ${r.id}`, reasoningGuard); continue; }
-        const skip = endpointSkipReason(r.source_fact_id) ?? endpointSkipReason(r.target_fact_id);
-        if (skip) {
-          result.skippedRelations++;
-          result.skippedRelationReasons[skip] = (result.skippedRelationReasons[skip] ?? 0) + 1;
+  async takeFacts(categories: Places): Promise<void> {
+    const { db, placed, result } = this;
+    const store = db.transaction((...given: Parameters<Intake['store']>) => this.store(...given));
+    let model: typeof import('./embeddings.js') | null = null;
+    const sentences = new Map<string, Row['fact']>();
+    for (const line of this.rowsIn(FACTS)) {
+      const id = line.id as string;
+      if (sentences.has(id)) {
+        if (sentences.get(id) === line.fact) result.duplicateFacts++; else this.unreadable(FACTS);
+        continue;
+      }
+      sentences.set(id, line.fact);
+      if (line.scope_project) line.scope_project = canonicalizeProject(db, line.scope_project as string);
+      let found = this.facts.find(line);
+      if (found.is === 'new' || found.is === 'reworded') {
+        const refusal = refusalOf(line);
+        if (refusal) {
+          this.refuse(id, refusal);
+          placed.set(id, { reason: 'endpoint-refused' });
           continue;
         }
-        insertRelation.run(r.id, r.source_fact_id, r.relation_type, r.target_fact_id, r.reasoning, r.created_at);
-        result.newRelations++;
-      } catch {
-        malformed('ontology-relations.jsonl');
+        if (!model) { // loaded when there is something to embed: that takes longer than all the rest
+          model = await import('./embeddings.js');
+          await model.initEmbeddings();
+          ensureColumns(db, 'facts', { content_at: 'TEXT', statement_window: 'TEXT', review_history: 'TEXT' });
+        }
+        const category = categories.get(line.ontology_category_id as string) ?? null;
+        try {
+          const embedding = await model.generateEmbedding(line.fact as string);
+          const stored = store.immediate(line, category, embedding, line.fact_kr ? await model.generateEmbedding(line.fact_kr as string) : null);
+          if (stored.rows) this.facts = new FactsHere(stored.rows, this.now);
+          ({ found, seen: this.seen } = stored);
+        } catch (error) {
+          placed.set(id, { reason: 'endpoint-failed' });
+          if (++result.failedFacts <= 5) result.failedFactErrors.push(`${id}: ${messageOf(error)}`);
+          console.error(`sync-import: failed to import fact ${id}:`, messageOf(error));
+          continue;
+        }
+        if (found.is === 'new' || found.is === 'reworded') this.facts.add(line);
+        if (found.is === 'new') {
+          if (!normalizeCategory(line.category as string).known) result.foldedCategories++;
+          if (confirmationsOf(line) !== line.consolidated_count) result.clampedCounts++;
+          if (line.ontology_category_id && !category) result.detachedCategoryRefs++;
+        }
+      }
+      placed.set(id, { id: found.id });
+      if (found.is !== 'here') result[COUNTER[found.is]]++;
+    }
+  }
+
+  /** The relations between the facts here that have the sentences of the two in the file. */
+  takeRelations(): void {
+    const { db, placed, result } = this;
+    const known = new Set(db.prepare('SELECT id FROM ontology_relations').pluck().all() as string[]);
+    const triple = 'source_fact_id = ? AND relation_type = ? AND target_fact_id = ?';
+    const add = db.transaction((row: Row, source: string, target: string): boolean => {
+      const type = row.relation_type as RelationType;
+      if (db.prepare(`SELECT 1 FROM ontology_relations WHERE ${triple}`).get(source, type, target)) return false;
+      createRelation(db, source, type, target, (row.reasoning as string | null) ?? undefined);
+      db.prepare(`UPDATE ontology_relations SET id = ?, created_at = ? WHERE ${triple}`).run(row.id, row.created_at, source, type, target);
+      return true;
+    });
+    const skip = (reason: SkippedRelationReason): void => {
+      result.skippedRelations++;
+      this.count('skippedRelationReasons', reason);
+    };
+    for (const row of this.rowsIn(RELATIONS)) {
+      if (known.has(row.id as string)) continue;
+      known.add(row.id as string);
+      const reason = instructionLikeReason(row.reasoning);
+      if (reason) { this.refuse(`relation ${row.id}`, { kind: 'instruction-like', reason }); continue; }
+      const [source, target] = [row.source_fact_id as string, row.target_fact_id as string].map((id) =>
+        placed.get(id) ?? (this.facts.get(id) ? { id } : { reason: 'endpoint-missing' as const }));
+      if ('reason' in source) skip(source.reason);
+      else if ('reason' in target) skip(target.reason);
+      else if (source.id === target.id) skip('endpoint-duplicate');
+      else try {
+        if (add.immediate(row, source.id, target.id)) result.newRelations++;
+      } catch (error) {
+        if (!(error instanceof RelationRefusedError)) throw error;
+        skip(error.reason);
       }
     }
-
-    // What was passed over, by cause. The hook's own log entries cover credential-shaped and
-    // instruction-like rows and failed facts; everything else an import skips is recorded here.
-    const skipped: Record<string, unknown> = {};
-    if (result.malformedLines > 0) skipped.malformed_lines = result.malformedLinesByFile;
-    if (result.skippedRelations > 0) skipped.skipped_relations = result.skippedRelationReasons;
-    if (result.rejectedJunk > 0) skipped.rejected_validity = result.rejectedJunk;
-    if (result.duplicateFacts > 0) skipped.duplicate_facts = result.duplicateFacts;
-    if (result.foldedCategories > 0) skipped.folded_categories = result.foldedCategories;
-    if (result.clampedCounts > 0) skipped.clamped_counts = result.clampedCounts;
-    if (result.detachedCategoryRefs > 0) skipped.detached_category_refs = result.detachedCategoryRefs;
-    if (result.filesNotMatchingMeta.length > 0) skipped.files_not_matching_meta = result.filesNotMatchingMeta;
-    if (Object.keys(skipped).length > 0) {
-      appendImportLog({ action: 'skipped', ...skipped });
-      const parts: string[] = [];
-      if (result.malformedLines > 0) parts.push(`${result.malformedLines} unreadable line(s) (${describeCounts(result.malformedLinesByFile)})`);
-      if (result.duplicateFacts > 0) parts.push(`${result.duplicateFacts} fact(s) whose sentence is already here under another id`);
-      if (result.skippedRelations > 0) parts.push(`${result.skippedRelations} relation(s) whose fact is not here (${describeCounts(result.skippedRelationReasons as Record<string, number>)})`);
-      if (result.foldedCategories > 0) parts.push(`${result.foldedCategories} fact(s) stored as 'knowledge' (category outside the five names)`);
-      if (result.clampedCounts > 0) parts.push(`${result.clampedCounts} confirmation count(s) out of range`);
-      if (result.filesNotMatchingMeta.length > 0) parts.push(`size differs from meta.json: ${result.filesNotMatchingMeta.join(', ')}`);
-      if (parts.length > 0) console.error(`sync-import: passed over ${parts.join('; ')} — recorded in logs/sync-import.jsonl`);
-    }
-
-    return result;
-  } finally {
-    db.close();
   }
+}
+
+const COUNTER = { new: 'newFacts', reworded: 'rewordedFacts', duplicate: 'duplicateFacts', off: 'inactiveHere' } as const;
+
+/**
+ * What was passed over goes to logs/sync-import.jsonl, by cause and without the text of any fact: nobody sees the
+ * output of the hook. Most of it stays in the files and is told again at every import, until the device that writes
+ * them stops.
+ */
+function tell(r: SyncImport): void {
+  const counts = (by: object): string => Object.entries(by).map(([name, n]) => `${name} ${n}`).join(', ');
+  const causes: Array<[count: number, name: string, recorded: unknown, said: string]> = [
+    [r.failedFacts, 'failed_facts', { count: r.failedFacts, errors: r.failedFactErrors }, 'fact(s) that could not be stored: the next import tries again'],
+    [r.rejectedSecrets, 'rejected_secrets', r.rejectedSecretReasons, `fact(s) with a credential-shaped string (${counts(r.rejectedSecretReasons)})`],
+    [r.rejectedInstructionLike, 'refused_instruction_like', { count: r.rejectedInstructionLike, samples: r.rejectedInstructionLikeSamples },
+      `instruction-like row(s), that is facts, ontology names and reasons of relations (${r.rejectedInstructionLikeSamples.join(', ')})`],
+    [r.rejectedJunk, 'rejected_validity', r.rejectedJunk, 'row(s) that say nothing (template residue, prompt example, session environment)'],
+    [r.malformedLines, 'malformed_lines', r.malformedLinesByFile, `unreadable line(s) (${counts(r.malformedLinesByFile)})`],
+    [r.skippedRelations, 'skipped_relations', r.skippedRelationReasons, `relation(s) whose fact is not here (${counts(r.skippedRelationReasons)})`],
+    [r.duplicateFacts, 'duplicate_facts', r.duplicateFacts, 'fact(s) whose sentence is already here under another id'],
+    [r.inactiveHere, 'inactive_here', r.inactiveHere, 'fact(s) that are switched off on this device only'],
+    [r.foldedCategories, 'folded_categories', r.foldedCategories, "fact(s) stored as 'knowledge' (category outside the five names)"],
+    [r.clampedCounts, 'clamped_counts', r.clampedCounts, 'confirmation count(s) out of range'],
+    [r.detachedCategoryRefs, 'detached_category_refs', r.detachedCategoryRefs, 'fact(s) whose category is missing here: they are classified again'],
+    [r.filesNotMatchingMeta.length, 'files_not_matching_meta', r.filesNotMatchingMeta, `file(s) of another size than meta.json says (${r.filesNotMatchingMeta.join(', ')})`],
+  ];
+  const told = causes.filter(([count]) => count > 0);
+  if (told.length === 0) return;
+  console.error(`sync-import: passed over ${told.map(([count, , , said]) => `${count} ${said}`).join('; ')}`);
+  try {
+    appendJsonLog('sync-import', { action: 'skipped', new_facts: r.newFacts, ...Object.fromEntries(told.map(([, name, recorded]) => [name, recorded])) });
+  } catch (error) {
+    console.error('sync-import: cannot write log:', messageOf(error));
+  }
+}
+
+/**
+ * Take over what another device put into sync/: facts whose sentence is not here, later wordings of those that are,
+ * and the ontology around them. The files are not trusted, and doing it twice changes nothing.
+ */
+export async function importFromSync(): Promise<SyncImport> {
+  const folder = getSyncDir();
+  const result = nothing();
+  if (fs.existsSync(path.join(folder, FACTS.name))) {
+    const db = initDatabase();
+    try {
+      if (ownExportStillInDb(db, folder)) return result;
+      result.filesNotMatchingMeta = syncFilesNotMatchingMeta(folder);
+      const intake = new Intake(db, folder, result);
+      const domains = intake.takeNames(DOMAINS);
+      await intake.takeFacts(intake.takeNames(CATEGORIES, domains));
+      intake.takeRelations();
+    } finally {
+      db.close();
+    }
+  } else result.filesNotMatchingMeta = syncFilesNotMatchingMeta(folder);
+  tell(result);
+  return result;
 }

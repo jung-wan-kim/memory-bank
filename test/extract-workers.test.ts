@@ -12,7 +12,7 @@ import type { PreindexResult } from '../src/session-preindex.js';
 import { model } from './kit/llm.js';
 import { forAll } from './kit/property.js';
 import { turn } from './kit/transcript.js';
-import { emptyDb, machine, REPO, runNode, type Machine } from './kit/world.js';
+import { emptyDb, jsonLines, machine, REPO, runNode, type Machine } from './kit/world.js';
 
 vi.mock('../src/llm.js', async (real) => ({ ...(await real<object>()), callHaiku: (await import('./kit/llm.js')).callHaiku }));
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -270,6 +270,10 @@ describe('the programs', () => {
     expect(said()).not.toContain('extracted=');
     for (let i = 0; i < 1200 && !said().includes('extracted='); i++) await new Promise((resolve) => { setTimeout(resolve, 25); });
     expect(said()).toMatch(new RegExp(`extracting session=${SID} project=/p reason=exit[^]*extracted=1 saved=1`));
+    // What this session has said is on its way to the other devices now, not after the next one.
+    for (let i = 0; i < 400 && !said().includes('sync-export:'); i++) await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(said()).toContain('sync-export: 1 facts, 0 domains, 0 relations (wrote facts.jsonl,');
+    expect(jsonLines(path.join(place.index, 'sync/facts.jsonl'))).toEqual([expect.objectContaining({ fact: A_FACT.fact })]);
   }, 60_000);
 
   it('none of them fails, whatever they are given', () => {

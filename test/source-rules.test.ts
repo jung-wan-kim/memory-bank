@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { isUtf8 } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
@@ -101,6 +103,14 @@ describe('in the whole source', () => {
   it('nothing is loaded with require, which a bundle of modules does not have, except the native module that may not fit', () => {
     const uses = under('src').filter((file) => linesOf(file).some((line) => /\brequire\s*\(|\bcreateRequire\b/.test(line)));
     expect(uses).toEqual(['src/node-abi.ts']);
+  });
+
+  it('every file is text, which a search and a comparison show, unless it is a picture, a film or a font', () => {
+    const names = execFileSync('git', ['-C', REPO, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0')
+      .filter((name) => name && fs.existsSync(path.join(REPO, name)) && !/\.(png|jpe?g|gif|ico|webp|mp4|mov|woff2?|ttf|pdf)$/i.test(name));
+    const isText = (bytes: Buffer): boolean => isUtf8(bytes) && !bytes.includes(0);
+    expect(names.length).toBeGreaterThan(200);
+    expect(names.filter((name) => !isText(fs.readFileSync(path.join(REPO, name))))).toEqual([]);
   });
 
   it('what a session was shown is noted only after it was shown, and forgotten only after a compaction', () => {

@@ -22,7 +22,7 @@ export function summaryPathFor(archivePath: string): string {
   return `${conversation.slice(0, -'.jsonl'.length)}-summary.txt`;
 }
 
-export const writeSummary = (file: string, summary: string): void => replaceFile(file, summary);
+export const writeSummary = (file: string, summary: string): void => { replaceFile(file, summary); };
 
 /** Undefined when there is none. In whole numbers: `fs.Stats` rounds a large inode, to that of another file maybe. */
 export const statOf = (file: string): fs.BigIntStats | undefined => fs.statSync(file, { bigint: true, throwIfNoEntry: false });
