@@ -3,17 +3,10 @@ export interface IntentPrediction {
         tool: string;
         frequency: number;
     }>;
+    /** Two tools of which the second was used right after the first, at least three times. */
     commonPatterns: string[];
     projectProfile: string;
 }
-/**
- * Predict user intent based on historical tool usage patterns for a project.
- *
- * Analyzes: "In this project, the user usually does X, Y, Z"
- * This helps Claude proactively prepare relevant context.
- */
+/** How a project was worked on so far: its size, the tools it uses, and in what order. */
 export declare function predictIntent(project: string): IntentPrediction;
-/**
- * Format intent prediction for context injection.
- */
-export declare function formatIntentContext(prediction: IntentPrediction): string;
+export declare function formatIntentContext({ likelyTools, commonPatterns, projectProfile }: IntentPrediction): string;

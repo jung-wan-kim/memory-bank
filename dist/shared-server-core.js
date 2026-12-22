@@ -1,375 +1,155 @@
-import net from 'node:net';
 import fs from 'node:fs';
-import path from 'node:path';
-import { sessionContext, validSessionCwd, validSessionLocale } from './session-context.js';
-import { sharedPidPath, validChildEnv, validChildEnvMissing } from './shared-identity.js';
+import net from 'node:net';
+import { validSessionCwd, validSessionLocale } from './session-context.js';
+import { validChildEnv, validChildEnvMissing } from './shared-identity.js';
 import { CONTROL_PREFIX } from './shared-protocol.js';
 import { SocketTransport } from './socket-transport.js';
-import { nameExists, probeSocket, removeIfDead, socketIdentity } from './unix-socket.js';
-import { LineSplitter } from './wrapper-core.js';
+import { nameExists, probeSocket, socketIdentity } from './unix-socket.js';
+import { onLines } from './wrapper-core.js';
 /**
- * The shared MCP server: one process serving every session that has the same identity.
- *
- *   session ─ wrapper ─ relay ──┐
- *   session ─ wrapper ─ relay ──┼── unix socket ── this process (database, embedding model, tools)
- *   session ─ wrapper ─ relay ──┘
- *
- * What keeps sessions apart:
- *  - A connection's first line (the hello) declares the session's working directory and the identity it
- *    expects. A hello that is malformed, names another identity, or has no usable working directory is
- *    refused before any tool can be reached.
- *  - Every accepted connection gets an MCP server instance of its own, made for that working directory.
- *    Nothing here or below reads this process's working directory (test/server-scope-guard.test.ts).
- *
- * Lifecycle (this plugin has an orphan-flood history, so it is spelled out):
- *  - One server per name. A second one that finds the name served answers 'name-taken' and goes away.
- *  - It ends when no session has been connected for `idleMs`. Prompt-injection requests do not count: a
- *    server no session uses must not live on because hooks keep finding its inject socket.
- *  - Every `tickMs` it looks at itself: its socket name gone or taken by another file, the plugin version on
- *    disk changed, or the compiled code changed → it retires — serves the sessions it has, and ends shortly
- *    after the last one leaves.
- *  - A server whose name was taken never closes its listener: libuv unlinks a socket BY NAME on close, which
- *    would delete the successor's socket. It just exits.
+ * One server for every session with the same identity. A connection says which session it is in its first line and gets
+ * an MCP server of its own, made for that session. The caller has the lock on the socket's name for as long as this
+ * server has the name, so a file nobody listens on is always a dead server's.
  */
-/** Check a connection's first line. The session context it declares, or why it is refused. */
+/** Check the first line of a connection. Everything it is to say has to be there: a server has no setting to lend. */
 export function readHello(line, own) {
-    let hello;
+    let h = null;
     try {
-        hello = JSON.parse(line);
+        h = JSON.parse(line);
     }
-    catch {
-        return { error: 'bad-hello' };
-    }
-    if (typeof hello !== 'object' || hello === null || Array.isArray(hello))
-        return { error: 'bad-hello' };
-    const h = hello;
-    if (h.mb_relay !== 1 || typeof h.identity !== 'string' || typeof h.version !== 'string')
+    catch { /* not a hello */ }
+    if (h?.mb_relay !== 1 || typeof h.identity !== 'string' || typeof h.version !== 'string')
         return { error: 'bad-hello' };
     if (h.identity !== own.identity || h.version !== own.version)
         return { error: 'identity-mismatch' };
-    // `cwd` must be stated: an absolute path, or an explicit null. A hello without it is not "no project".
-    if (!('cwd' in h) || (h.cwd !== null && !validSessionCwd(h.cwd)))
+    if (h.cwd !== null && !validSessionCwd(h.cwd))
         return { error: 'bad-cwd' };
-    // So must what else is the session's alone. A hello without them is not "use the server's": the server
-    // has no account or model setting of its own to lend. `locale: null` is a statement too — a session with
-    // no locale variables — and such a session gets the runtime's default formatting: the server process is
-    // started without locale variables (they are session settings, `serverEnvFor` leaves them out), so that
-    // default is never another session's choice.
     if (!validChildEnv(h.env))
         return { error: 'bad-env' };
     if (!validChildEnvMissing(h.envMissing, h.env))
         return { error: 'bad-env' };
-    if (!('locale' in h) || (h.locale !== null && !validSessionLocale(h.locale)))
+    if (h.locale !== null && !validSessionLocale(h.locale))
         return { error: 'bad-env' };
-    return { ctx: sessionContext(h.cwd, { childEnv: h.env, childEnvMissing: h.envMissing, ...(h.locale === null ? {} : { locale: h.locale }) }) };
+    return { ctx: { cwd: h.cwd, childEnv: h.env, childEnvMissing: h.envMissing, locale: h.locale ?? undefined } };
 }
-/**
- * The first line of a connection may be this long. A hello is a few hundred bytes plus the session's child
- * environment, which is capped at 32 KB (shared-identity.ts CHILD_ENV_MAX_TOTAL_BYTES) and measured at 1.3 KB
- * at most on a machine with 20 sessions: 64 KB holds the largest hello a relay can send (that cap, a 4 KB
- * working directory, a few hundred bytes of the rest) with room to spare.
- */
-const HELLO_MAX_BYTES = 64 * 1024;
-/**
- * A dead socket file younger than this may be a server between bind() and listen(). Node does both in one
- * call, so the gap is normally too short to see; two seconds allows for a process held up in between on a
- * loaded machine, and is the wait a start right after a crash pays once (measured: about 3 s from a killed
- * server to its replacement answering).
- */
-const OWN_SOCKET_MIN_AGE_MS = 2_000;
-function listenOnce(server, socketPath) {
-    return new Promise((resolve) => {
-        const onError = (err) => { server.off('listening', onListening); resolve(err); };
-        const onListening = () => { server.off('error', onError); resolve(null); };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(socketPath);
+/** A line of a session may be this long: a longer one ends its connection, not the memory of all sessions. */
+const MAX_LINE_CHARS = 16 * 1024 * 1024; // configurable-ok
+/** How soon a server sees that its socket file is gone, and gives the name to a new one. */
+const NAME_CHECK_MS = 5_000; // configurable-ok
+/** Listen on the name. False when somebody who has no lock on it answers there. */
+async function listen(listener, socketPath) {
+    if (nameExists(socketPath) && !socketIdentity(socketPath))
+        throw new Error('something that is not a socket has the name of the socket');
+    const before = await probeSocket(socketPath);
+    if (before === 'alive')
+        return false;
+    if (before === 'dead')
+        fs.unlinkSync(socketPath);
+    await new Promise((resolve, reject) => {
+        listener.once('error', reject);
+        listener.listen(socketPath, () => { listener.off('error', reject); resolve(); });
     });
+    return true;
 }
-/**
- * Bind `socketPath`, or say who has it. Never removes a file somebody answers on.
- *
- * A file nobody answers on is either a killed server's leftover or a server about to listen. The two cannot
- * be told apart while the file is fresh, so this waits (up to `waitMs`) until removeIfDead may judge it — a
- * session whose server was killed moments after it started gets its replacement from this one start, not
- * from a run of starts that each give up.
- */
-async function bind(server, socketPath, waitMs) {
-    const until = Date.now() + waitMs;
-    const pause = () => new Promise((resolve) => { setTimeout(resolve, 250); });
-    for (;;) {
-        // Something that is not a socket sits on the name (a plain file, a symlink): never bound through — bind()
-        // follows a dangling symlink and would create the socket wherever it points — and never removed.
-        if (nameExists(socketPath) && socketIdentity(socketPath) === null) {
-            if (Date.now() > until)
-                return { retry: 'the socket name is taken by something that is not a socket' };
-            await pause();
-            continue;
-        }
-        if ((await probeSocket(socketPath)) === 'alive')
-            return 'name-taken';
-        const err = await listenOnce(server, socketPath);
-        if (err === null)
-            return 'bound';
-        if (err.code !== 'EADDRINUSE')
-            return { retry: `listen failed: ${err.code ?? err.message}` };
-        if ((await probeSocket(socketPath)) === 'alive')
-            return 'name-taken';
-        if (await removeIfDead(socketPath, OWN_SOCKET_MIN_AGE_MS))
-            continue; // a dead server's leftover — gone now
-        if (!nameExists(socketPath))
-            continue; // whoever had it left
-        if (Date.now() > until)
-            return { retry: 'the socket name is held by a socket file that cannot be confirmed dead' };
-        await pause();
-    }
-}
-function writePidFile(socketPath) {
-    const file = sharedPidPath(socketPath);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${process.pid}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, file);
-}
-function removeOwnPidFile(socketPath) {
-    const file = sharedPidPath(socketPath);
-    try {
-        if (fs.readFileSync(file, 'utf8').trim() === String(process.pid))
-            fs.unlinkSync(file);
-    }
-    catch { /* not there, or not ours */ }
-}
-/**
- * Start serving on `socketPath`. Resolves once the server is reachable ('serving'), or with the reason it is
- * not: another live server has the name ('name-taken'), or the name could not be had right now ('retry').
- */
+/** Serve on the socket until nobody needs it. Null when another process answers there; throws when it cannot listen. */
 export async function startSharedServer(o) {
-    const log = o.log ?? (() => { });
-    // A retired server stays for a session that is between two connections. A relay connects again the moment
-    // it loses one, so this only has to outlast a relay that was held up for a moment: 5 s.
-    const retireGraceMs = o.retireGraceMs ?? 5_000;
-    // A relay writes its hello the moment it connects. 10 s is not a slow relay, it is a connection that will
-    // never say hello — the same line the wrapper draws for a child that never came up.
-    const helloTimeoutMs = o.helloTimeoutMs ?? 10_000;
-    const listener = net.createServer();
-    // Long enough to outwait OWN_SOCKET_MIN_AGE_MS and the confirmation that a socket file is dead more than
-    // once, and no longer than the 8 s after which the relay that started this process is no longer "just
-    // started" and would stop exiting for its wrapper.
-    const bound = await bind(listener, o.socketPath, o.bindWaitMs ?? 8_000);
-    if (bound === 'name-taken')
-        return { kind: 'name-taken' };
-    if (bound !== 'bound')
-        return { kind: 'retry', why: bound.retry };
-    try {
-        fs.chmodSync(o.socketPath, 0o600);
-    }
-    catch { /* best-effort — the index dir is owner-only */ }
-    const id = socketIdentity(o.socketPath);
-    const own = id ? { ino: id.ino, ctimeMs: id.ctimeMs } : null;
-    try {
-        writePidFile(o.socketPath);
-    }
-    catch (err) {
-        log(`pid file not written: ${err.message}`);
-    }
-    /** Sockets that have not said hello yet. */
-    const greeting = new Set();
-    /** Accepted sessions. */
+    /** Every connection, and those that said which session they are. */
+    const connections = new Set();
     const sessions = new Map();
     let retiring = null;
-    /** Why the server stopped taking sessions — null while it still takes them. */
-    let stopReason = null;
-    let listenerClosed = false;
-    let finished = false;
-    let idleTimer = null;
-    let graceTimer = null;
-    let resolveFinished;
-    const whenFinished = new Promise((resolve) => { resolveFinished = resolve; });
-    const ownsName = () => {
-        if (!own)
-            return false;
-        const now = socketIdentity(o.socketPath);
-        return now !== null && now.ino === own.ino && now.ctimeMs === own.ctimeMs;
-    };
-    const finish = async (reason) => {
-        if (finished)
-            return;
-        finished = true;
-        clearInterval(tick);
-        if (idleTimer)
-            clearTimeout(idleTimer);
-        if (graceTimer)
-            clearTimeout(graceTimer);
-        removeOwnPidFile(o.socketPath);
-        log(`stopped: ${reason}`);
-        try {
-            await o.onStop({ reason, listenerClosed });
-        }
-        finally {
-            resolveFinished();
-        }
-    };
-    /** Stop taking sessions. The server ends when the ones it has are gone. */
-    const stop = (reason) => {
-        if (stopReason !== null)
-            return;
-        stopReason = reason;
-        if (ownsName()) {
-            // Closing unlinks the socket by name — ours. New sessions now start a new server.
-            listener.close();
-            listenerClosed = true;
-        }
-        else {
-            // The name belongs to a successor. Do not close — the process exits with the listener open.
-            listener.unref();
-        }
-        maybeFinish();
-    };
-    /**
-     * A stopped server ends once nobody is connected. A relay that connected just before the listener closed is
-     * still served: its hello is accepted and the server waits for that session too.
-     */
-    const maybeFinish = () => {
-        if (stopReason !== null && sessions.size === 0 && greeting.size === 0)
-            void finish(stopReason);
-    };
-    const armIdle = () => {
-        if (idleTimer)
-            clearTimeout(idleTimer);
-        idleTimer = null;
-        if (graceTimer)
-            clearTimeout(graceTimer);
-        graceTimer = null;
-        if (stopReason !== null || sessions.size > 0)
-            return;
-        if (retiring !== null) {
-            graceTimer = setTimeout(() => { if (sessions.size === 0)
-                stop(`retired (${retiring})`); }, retireGraceMs);
-            return;
-        }
-        idleTimer = setTimeout(() => { if (sessions.size === 0)
-            stop('idle'); }, o.idleMs);
-    };
-    const tick = setInterval(() => {
-        if (stopReason !== null || retiring !== null)
-            return;
-        const why = !ownsName() ? 'socket name lost' : (o.staleReason?.() ?? null);
-        if (why === null)
-            return;
-        retiring = why;
-        log(`retiring: ${why} — ${sessions.size} session(s) still connected`);
-        armIdle();
-    }, o.tickMs);
-    listener.on('connection', (socket) => {
-        socket.setEncoding('utf8');
+    let stopped = null;
+    let ending;
+    const listener = net.createServer((socket) => {
+        connections.add(socket);
+        const answer = (reply) => { socket.write(`${JSON.stringify(reply)}\n`); };
+        const helloTimer = setTimeout(() => socket.destroy(), o.helloTimeoutMs ?? 10_000);
+        let receive = (line) => {
+            clearTimeout(helloTimer);
+            const hello = readHello(line, o);
+            if ('error' in hello) {
+                receive = () => { }; // whatever else it says reaches no tool
+                answer({ mb_relay: 1, ok: false, error: hello.error });
+                socket.destroySoon();
+                return;
+            }
+            const transport = new SocketTransport(socket);
+            const server = o.createServer(hello.ctx);
+            sessions.set(socket, server);
+            armEnd();
+            answer({ mb_relay: 1, ok: true, pid: process.pid, version: o.version });
+            void server.connect(transport);
+            receive = (next) => {
+                if (!next.startsWith(CONTROL_PREFIX))
+                    return transport.receive(next);
+                const ping = /"ping":(\d+)/.exec(next);
+                if (ping)
+                    socket.write(`{"mb_relay":1,"pong":${ping[1]}}\n`);
+            };
+        };
+        onLines(socket, (line) => receive(line), MAX_LINE_CHARS);
         socket.on('error', () => { });
-        greeting.add(socket);
-        const splitter = new LineSplitter();
-        let helloBytes = 0;
-        const helloTimer = setTimeout(() => socket.destroy(), helloTimeoutMs);
-        const refuse = (error) => {
-            const reply = { mb_relay: 1, ok: false, error };
-            socket.end(JSON.stringify(reply) + '\n');
-            // Whatever else this connection sends is dropped: it never reaches a tool.
-            socket.removeAllListeners('data');
-            socket.resume();
-        };
-        socket.on('data', (chunk) => {
-            const session = sessions.get(socket);
-            if (!session && greeting.has(socket)) {
-                helloBytes += Buffer.byteLength(chunk);
-                const lines = splitter.push(chunk);
-                if (lines.length === 0) {
-                    if (helloBytes > HELLO_MAX_BYTES)
-                        refuse('bad-hello');
-                    return;
-                }
-                clearTimeout(helloTimer);
-                const [first, ...rest] = lines;
-                const hello = Buffer.byteLength(first) > HELLO_MAX_BYTES ? { error: 'bad-hello' } : readHello(first, o);
-                if ('error' in hello) {
-                    refuse(hello.error);
-                    return;
-                }
-                let mcp;
-                try {
-                    mcp = o.createServer(hello.ctx);
-                }
-                catch (err) {
-                    log(`could not make a server for a session: ${err.message}`);
-                    refuse('bad-hello');
-                    return;
-                }
-                const transport = new SocketTransport(socket);
-                greeting.delete(socket);
-                sessions.set(socket, { transport, mcp });
-                armIdle();
-                const reply = { mb_relay: 1, ok: true, pid: process.pid, version: o.version };
-                socket.write(JSON.stringify(reply) + '\n');
-                void mcp.connect(transport).catch((err) => {
-                    log(`session connect failed: ${err.message}`);
-                    socket.destroy();
-                });
-                for (const line of rest)
-                    route(transport, line);
-                return;
-            }
-            if (session)
-                for (const line of splitter.push(chunk))
-                    route(session.transport, line);
-        });
-        const route = (transport, line) => {
-            // Control lines of the relay protocol never reach MCP.
-            if (line.startsWith(CONTROL_PREFIX)) {
-                try {
-                    const control = JSON.parse(line);
-                    if (typeof control.ping === 'number')
-                        socket.write(JSON.stringify({ mb_relay: 1, pong: control.ping }) + '\n');
-                }
-                catch { /* not a control line after all — drop it */ }
-                return;
-            }
-            transport.receive(line);
-        };
         socket.on('close', () => {
             clearTimeout(helloTimer);
-            greeting.delete(socket);
-            const session = sessions.get(socket);
-            if (session) {
-                sessions.delete(socket);
-                session.transport.peerClosed();
-                void session.mcp.close().catch(() => { });
-            }
-            if (stopReason !== null)
-                maybeFinish();
-            else
-                armIdle();
+            connections.delete(socket);
+            void sessions.get(socket)?.close();
+            if (sessions.delete(socket))
+                armEnd();
+            endWhenEmpty();
         });
     });
-    armIdle();
-    log(`serving ${path.basename(o.socketPath)}`);
+    listener.on('error', (error) => o.log(`a connection could not be taken: ${error.message}`));
+    if (!(await listen(listener, o.socketPath)))
+        return null;
+    const own = socketIdentity(o.socketPath);
+    const hasName = () => own !== null && socketIdentity(o.socketPath)?.id === own.id;
+    const stop = (reason) => {
+        if (stopped !== null)
+            return;
+        stopped = reason;
+        // Closing unlinks the socket by name. A server that lost its name must not do that to its successor.
+        if (hasName())
+            listener.close();
+        else
+            listener.unref();
+        o.releaseName();
+        endWhenEmpty();
+    };
+    /** A session that connected just before the end is served too. */
+    const endWhenEmpty = () => {
+        if (stopped === null || connections.size > 0)
+            return;
+        checks.forEach(clearInterval);
+        o.onStop(stopped);
+    };
+    const armEnd = () => {
+        clearTimeout(ending);
+        if (stopped !== null || sessions.size > 0)
+            return;
+        const reason = retiring === null ? 'idle' : `retired (${retiring})`;
+        ending = setTimeout(() => stop(reason), retiring === null ? o.idleMs : o.retireGraceMs);
+    };
+    const retireIf = (why) => {
+        if (why === null || retiring !== null || stopped !== null)
+            return;
+        retiring = why;
+        o.log(`retiring: ${why} — ${sessions.size} session(s) still connected`);
+        armEnd();
+    };
+    const checks = [
+        setInterval(() => {
+            if (hasName())
+                return;
+            retireIf('socket name lost');
+            o.releaseName();
+        }, Math.min(o.tickMs, NAME_CHECK_MS)),
+        setInterval(() => retireIf(o.staleReason()), o.tickMs),
+    ];
+    armEnd();
     return {
-        kind: 'serving',
-        handle: {
-            socketPath: o.socketPath,
-            connections: () => sessions.size,
-            retiring: () => retiring,
-            close: async () => {
-                if (!listenerClosed && !finished) {
-                    if (ownsName()) {
-                        listener.close();
-                        listenerClosed = true;
-                    }
-                    else {
-                        // The name is a successor's: closing would unlink ITS socket. Let go of the handle instead.
-                        listener.unref();
-                    }
-                }
-                stopReason ??= 'closed';
-                for (const socket of [...greeting, ...sessions.keys()])
-                    socket.destroy();
-                maybeFinish();
-                await whenFinished;
-            },
+        close() {
+            stop('closed');
+            for (const socket of connections)
+                socket.destroy();
         },
     };
 }

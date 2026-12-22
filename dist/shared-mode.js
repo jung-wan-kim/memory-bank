@@ -2,45 +2,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { indexDirOf } from './paths.js';
+import { packageAt } from './proc.js';
 import { distFingerprint, serverEnvFor, sharedServerIdentity, sharedSocketPathIn } from './shared-identity.js';
-import { ownPackageVersion } from './version-guard.js';
-/**
- * A session's decision: talk to a shared server, or run a server of its own.
- *
- * This is the session's side of shared-identity.ts — it reads the session's own switch and environment — and
- * is kept out of the modules a server loads (test/server-scope-guard.test.ts).
- */
 /** A file with this name in the index dir turns the shared server off for every session that starts after it. */
 export const SHARED_SWITCH_FILE = 'shared-server.off';
-const SWITCH_OFF_RE = /^(0|false|off|no)$/i;
 /**
- * Whether the session whose entry file is `entryUrl` talks to a shared server, or runs a server of its own.
- * Decides only — no directory is created, nothing is started.
+ * Whether the session whose entry file is `entryUrl` uses a shared server, and which, from what is on disk now. Creates
+ * and starts nothing. The switches come first: they are the way to run without the rest.
  */
-export function sharedMode(o) {
+export function sharedMode({ entryUrl, env, cwd, platform = process.platform }) {
     const local = (reason) => ({ kind: 'session-local', reason });
-    if (SWITCH_OFF_RE.test(o.env.MEMORY_BANK_SHARED_SERVER ?? ''))
+    if (/^(0|false|off|no)$/i.test(env.MEMORY_BANK_SHARED_SERVER ?? ''))
         return local('switch-off');
-    if ((o.platform ?? process.platform) === 'win32')
+    if (platform === 'win32')
         return local('windows');
-    // The server is plain compiled output next to the entry file; a source run (tsx) has none to start.
-    const entry = fileURLToPath(o.entryUrl);
-    const distDir = path.dirname(entry);
-    const serverEntry = path.join(distDir, 'shared-server.js');
+    const entry = fileURLToPath(entryUrl);
     if (path.extname(entry) !== '.js')
         return local('source-run');
-    // The user's "off" comes before anything about the install: either form of it is a choice to run without
-    // the parts checked below.
-    const serverEnv = serverEnvFor(o.env, o.cwd);
-    const indexDir = serverEnv === null ? null : indexDirOf(serverEnv);
-    if (indexDir !== null && fs.existsSync(path.join(indexDir, SHARED_SWITCH_FILE)))
+    const serverEnv = serverEnvFor(env, cwd);
+    const indexDir = serverEnv && indexDirOf(serverEnv);
+    if (indexDir && fs.existsSync(path.join(indexDir, SHARED_SWITCH_FILE)))
         return local('switch-off-file');
+    const distDir = path.dirname(entry);
+    const serverEntry = path.join(distDir, 'shared-server.js');
     if (!fs.existsSync(serverEntry))
         return { kind: 'broken', reason: 'server-file-missing' };
-    const version = o.version === undefined ? ownPackageVersion() : o.version;
-    if (!version)
+    const version = packageAt(path.join(distDir, '..'))?.version;
+    if (typeof version !== 'string' || version === '')
         return { kind: 'broken', reason: 'no-version' };
-    if (serverEnv === null || indexDir === null)
+    if (!serverEnv || !indexDir)
         return local('relative-path');
     const identity = sharedServerIdentity({ version, fingerprint: distFingerprint(distDir), serverEnv });
     const socketPath = sharedSocketPathIn(indexDir, version, identity);

@@ -8,5 +8,5 @@ export function head(text, max) {
 }
 /** At most `max` characters; the last one is "…" when something is left out. */
 export const clip = (text, max) => (text.length <= max ? text : `${head(text, max - 1)}…`);
-/** Two sentences are the same sentence when this is the same. */
-export const sentenceKey = (sentence) => oneLine(sentence).toLowerCase();
+/** Two sentences are the same sentence when this is the same: case, white space and the Unicode form do not count. */
+export const sentenceKey = (sentence) => oneLine(sentence.normalize('NFC')).toLowerCase();

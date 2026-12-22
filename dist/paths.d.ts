@@ -1,97 +1,35 @@
-/**
- * Get the personal superpowers directory
- *
- * Precedence:
- * 1. MEMORY_BANK_CONFIG_DIR env var (if set, for testing)
- * 2. PERSONAL_SUPERPOWERS_DIR env var (if set)
- * 3. XDG_CONFIG_HOME/superpowers (if XDG_CONFIG_HOME is set)
- * 4. ~/.config/superpowers (default)
- */
-export declare function getSuperpowersDir(): string;
-/**
- * The directory an environment selects, by the precedence above — nothing is created. For code that has to
- * know where another process will keep its files (the relay, deciding which shared server to talk to).
- */
+/** The folder an environment keeps everything in: the first of these settings that has a value says which. Nothing is made. */
 export declare function superpowersDirOf(env: NodeJS.ProcessEnv): string;
-/** The index directory an environment selects — nothing is created (see superpowersDirOf). */
-export declare function indexDirOf(env: NodeJS.ProcessEnv): string;
+export declare const indexDirOf: (env: NodeJS.ProcessEnv) => string;
 /**
- * Get conversation archive directory
+ * Make a folder that nobody but its owner can look into, for in these is all that was ever said. One that is there
+ * stays as it is (file-perms.ts closes those of older versions). Throws when there can be none.
  */
-export declare function getArchiveDir(): string;
-/**
- * Get conversation index directory
- */
-export declare function getIndexDir(): string;
-/**
- * Get database path
- */
-export declare function getDbPath(): string;
-/**
- * Get exclude config path
- */
-export declare function getExcludeConfigPath(): string;
-/**
- * Known coding agent source directories.
- * Maps source directory paths to coding agent identifiers.
- * Used during sync to auto-detect which agent generated a conversation.
- */
+export declare function privateDir(dir: string): string;
+export declare const getIndexDir: () => string;
+export declare const getArchiveDir: () => string;
+export declare const getDbPath: () => string;
+/** Where Claude Code keeps its transcripts. */
+export declare const getProjectsDir: () => string;
+/** A coding agent, and the folder that has its conversations. */
 export interface AgentSource {
     name: string;
     sourceDir: string;
 }
 /**
- * Get the list of coding agent sources to sync from.
- * Default: Claude Code only. Additional agents configured via
- * MEMORY_BANK_AGENT_SOURCES env var (JSON) or agent-sources.json config file.
- *
- * Format: [{"name": "codex", "sourceDir": "/path/to/codex/conversations"}]
+ * The agents whose conversations are indexed: Claude Code, and those of MEMORY_BANK_AGENT_SOURCES or, without that, of
+ * agent-sources.json in the index folder: [{"name": "codex", "sourceDir": "/path/to/its/conversations"}].
  */
 export declare function getAgentSources(): AgentSource[];
-/**
- * Detect coding agent from a source directory path.
- * Returns the agent name if the path matches a known source, 'claude-code' otherwise.
- */
-export declare function detectCodingAgent(sourcePath: string): string;
-/**
- * Claude Code transcripts root (~/.claude/projects). TEST_PROJECTS_DIR
- * override matches the long-standing indexer test convention.
- */
-export declare function getProjectsDir(): string;
-/**
- * Reserved basename of the isolated working directory that llm.ts gives to
- * headless Agent SDK sessions (see LLM_WORKDIR in llm.ts). Every Haiku
- * classification call spawns a one-shot CLI session whose transcript lands in
- * ~/.claude/projects/<slug-of-that-cwd>/ — those slugs always end with this
- * name (current fixed dir and legacy mkdtemp variants alike). They are
- * ephemeral worker state, not knowledge: indexing them polluted the
- * conversation index with 6.4k exchanges (observed 2026-07-08).
- */
+/** The projects that are not indexed: those of CONVERSATION_SEARCH_EXCLUDE_PROJECTS or, without that, of exclude.txt, one in a line. */
+export declare function getExcludedProjects(): string[];
+/** The folder in which this plugin asks a model (llm.ts). The transcripts of that are no conversations of the user. */
 export declare const LLM_WORKDIR_BASENAME = "memory-bank-llm";
+/** `project` is the name of a folder of transcripts: a path in which every "/" has become a "-". */
+export declare const isExcludedProject: (project: string, excluded?: string[]) => boolean;
 /**
- * True if a project slug (directory name under ~/.claude/projects) must be
- * skipped by indexing/sync. Combines the user-configured exact-match list
- * with the built-in exclusion of the plugin's own LLM worker sessions.
- */
-export declare function isExcludedProject(project: string, excluded?: string[]): boolean;
-/**
- * Exact leading text of the plugin's own Haiku worker prompts. Sessions from
- * BEFORE the fixed LLM workdir existed ran query() with the CALLER project's
- * cwd, so their transcripts sit in REAL project archives and can never be
- * excluded by slug — the slug is a legitimate project's. Content is the only
- * discriminator. Kept as full first sentences so a prefix can't match
- * ordinary human text by accident (measured pollution: 59,940 exchanges /
- * ~16% of one production corpus before this guard existed).
+ * How the prompts of this plugin begin. Old versions asked the model in the folder of the user's project, so of those
+ * transcripts only the text tells what they are. Whole sentences, so that nothing a person writes begins like one.
  */
 export declare const WORKER_PROMPT_PREFIXES: readonly string[];
-/**
- * True if a user message is one of the plugin's own LLM worker prompts —
- * such an exchange is ephemeral worker state, never knowledge, and must not
- * be indexed (searchable) regardless of which project slug it sits under.
- */
-export declare function isWorkerPromptMessage(userMessage: string | null | undefined): boolean;
-/**
- * Get list of projects to exclude from indexing
- * Configurable via env var or config file
- */
-export declare function getExcludedProjects(): string[];
+export declare const isWorkerPromptMessage: (message: string | null | undefined) => boolean;

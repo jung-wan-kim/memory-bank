@@ -1,14 +1,12 @@
-import { ConversationExchange } from './types.js';
-export declare function formatConversationText(exchanges: ConversationExchange[]): string;
+import type { ConversationExchange } from './types.js';
+type Turn = Pick<ConversationExchange, 'userMessage' | 'assistantMessage'>;
+/** The turns as the model gets them. When they are too long together, each message is cut to its share. */
+export declare function formatConversationText(turns: readonly Turn[]): string;
 /**
- * Written as the summary of a conversation the model declines to summarize.
- * Writing nothing would have sync retry it on every run, and sync summarizes at
- * most `summaryLimit` files per run in directory order — conversations that are
- * declined every time would hold those slots for good. The marker stays until
- * a rebuild (conversations still in the projects dir) or a repair after the
- * conversation changed; whether a refusal repeats was not measured.
- * Failures that may pass (outage, API error, no result) still throw and write
- * nothing, so they retry.
+ * Written as the summary of a conversation that the model declines to summarize: without a file it would be asked again
+ * by every sync. Any other failure throws and leaves nothing, so that the conversation is tried again.
  */
 export declare const REFUSED_SUMMARY = "[No summary: the model declined to summarize this conversation.]";
-export declare function summarizeConversation(exchanges: ConversationExchange[], sessionId?: string): Promise<string>;
+/** The summary of a conversation. Throws when there is none now but may be one later. */
+export declare function summarizeConversation(turns: readonly Turn[]): Promise<string>;
+export {};

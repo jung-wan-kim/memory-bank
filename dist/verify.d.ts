@@ -1,122 +1,109 @@
-export interface VerificationResult {
-    /** Conversations with something to summarize and no summary file. Fixing one is an LLM call. */
-    missingSummary: Array<{
-        path: string;
-    }>;
-    /** Conversations with indexable exchanges and no row in the index. */
-    notIndexed: Array<{
-        path: string;
-    }>;
-    /**
-     * Index rows whose archive file is gone from disk (neither `.jsonl` nor
-     * `.jsonl.zst`). Reported only — repair deletes them just with pruneMissing.
-     */
-    orphaned: Array<{
-        uuid: string;
-        path: string;
-    }>;
-    /**
-     * Conversations holding an exchange the index does not have as it stands:
-     * changed after they were indexed, or indexed with a shorter snapshot of a
-     * turn than the file holds.
-     */
-    outdated: Array<{
-        path: string;
-        fileTime: number;
-        dbTime: number;
-    }>;
-    /** Files that could not be read to the end — never re-indexed, never judged "clean". */
-    corrupted: Array<{
-        path: string;
-        error: string;
-    }>;
-    /**
-     * Readable `.zst` files with bytes after their last complete zstd frame that
-     * begin no frame (how many bytes). The conversation is read up to that frame
-     * — these are not "unreadable" and nothing is repaired — but the ignored
-     * tail is told, in one line of the verify output (count and size range).
-     */
-    trailingBytes: Array<{
-        path: string;
-        bytes: number;
-    }>;
-    /**
-     * What the repair thresholds are measured against: indexed exchanges, the
-     * conversation files walked, and — of those files — the ones that hold
-     * something to index (not excluded, at least one indexable exchange).
-     */
-    totals: VerificationTotals;
-}
-export interface VerificationTotals {
-    exchanges: number;
-    conversations: number;
-    indexable: number;
-}
-/**
- * The conversation files verify, repair and rebuild look at: every `.jsonl`
- * (plain or `.zst`, canonical name) directly inside a project folder of the
- * archive that is not excluded. Sub-folders are not descended into — rows
- * indexed from files below that level are never judged by this listing (their
- * file is checked on disk instead) and never re-created by a re-index.
- */
-export declare function listArchiveConversations(opts?: {
-    onExcludedProject?: (project: string) => void;
-}): Array<{
+import type Database from 'better-sqlite3';
+/** `index --verify` and `--repair`: does the index hold what the archive holds, and make it so. */
+export interface Found {
     project: string;
     path: string;
-}>;
-export declare function verifyIndex(): Promise<VerificationResult>;
-export interface RepairOptions {
-    /** Delete index rows whose archive file is gone (backed up first). Default: report them only. */
-    pruneMissing?: boolean;
-    /** Make no summary (LLM) call. */
-    noSummaries?: boolean;
-    /** Go ahead although a count of the plan is over its threshold. */
-    yes?: boolean;
+    /** Whose conversation it is. Only the index says so, and nobody when it is Claude Code's. */
+    agent?: string;
 }
-/** A count needs `yes` when it is over BOTH this share of the total and the floor. */
-export declare const REPAIR_THRESHOLD_RATIO = 0.05;
-/** Chosen, not measured: below this many items a share of a small index means nothing. */
-export declare const REPAIR_THRESHOLD_FLOOR = 20;
+export interface Failure {
+    path: string;
+    error: string;
+}
 /**
- * Summary (LLM) calls a repair starts without `yes`, whatever share of the
- * archive they are. Chosen, not measured: each call is a headless model
- * session of 10-14s, so 100 is about 20 minutes of account usage.
+ * The conversations of the archive, each under the path its rows have, and the paths in the index that are none of
+ * them. The archive can be reached by more than one path (a link to another disk), and read under another one a turn
+ * would get another id and a second row.
  */
-export declare const REPAIR_LLM_CALLS_MAX = 100;
-export interface RepairPlan {
-    /** Rows whose file is gone. */
-    missingFileRows: number;
-    /** Of those, rows this run deletes (0 unless pruneMissing). */
-    deleteRows: number;
-    /** Conversations to parse and index (not indexed + outdated). */
-    reindexFiles: number;
-    /** Summary (LLM) calls: no summary file + outdated (0 with noSummaries). */
-    summaryCalls: number;
-    totals: VerificationTotals;
-    /** One line per count over its threshold; empty = the plan runs without `yes`. */
-    overThreshold: string[];
-}
-export declare function planRepair(issues: VerificationResult, opts?: RepairOptions): RepairPlan;
-export declare function formatRepairPlan(plan: RepairPlan, opts?: RepairOptions): string[];
-/** Thrown before anything is changed when the plan is over a threshold and `yes` was not given. */
-export declare class RepairAbortedError extends Error {
-    readonly plan: RepairPlan;
-    constructor(plan: RepairPlan);
-}
-export interface RepairOutcome {
-    plan: RepairPlan;
-    deletedRows: number;
-    /** Backup of the deleted rows, null when nothing was deleted. */
-    backupPath: string | null;
-    reindexedFiles: number;
-    indexedExchanges: number;
-    summariesWritten: number;
-    /** Conversations left alone: excluded project or exclusion marker. */
-    skippedFiles: number;
-    failed: Array<{
+export declare function archiveOf(db: Database.Database): {
+    files: {
+        agent: string | undefined;
+        alsoAt: string[];
+        state: string;
+        project: string;
+        path: string;
+    }[];
+    elsewhere: string[];
+    unreadable: Array<{
         path: string;
         error: string;
     }>;
+    excluded: string[];
+    temporary: string[];
+};
+declare function contentsOf(db: Database.Database, file: Found): Promise<{
+    sessionId: string | undefined;
+    excluded: boolean;
+    /** The turns to be indexed: first line, last line, exchange id. */
+    turns: (readonly [number, number, string])[];
+    /** The last line of any turn, also of one that is not indexed (a worker prompt, machine noise). */
+    lastLine: number;
+    /** What follows the last complete zstd frame and is no frame. Nobody reads it. */
+    trailingBytes: number;
+}>;
+type Contents = Awaited<ReturnType<typeof contentsOf>>;
+/** `error`: why it cannot be read to its end. Nothing else is known about it then. */
+export type Conversation = ReturnType<typeof archiveOf>['files'][number] & Contents & {
+    error?: string;
+};
+/**
+ * Read conversations to their end. One that has not changed since it was last read so is not read again, unless
+ * `fresh` asks for it: before rows are deleted that only the file can bring back.
+ */
+export declare function readConversations(db: Database.Database, files: ReturnType<typeof archiveOf>['files'], onRead: (count: number) => void, { fresh }?: {
+    fresh?: boolean | undefined;
+}): Promise<Conversation[]>;
+export declare function verify(db: Database.Database): Promise<{
+    missingSummary: Found[];
+    notIndexed: Found[];
+    outdated: Found[];
+    orphaned: {
+        uuid: string;
+        path: string;
+    }[];
+    corrupted: Failure[];
+    trailingBytes: number[];
+    totals: {
+        exchanges: number;
+        conversations: number;
+        indexable: number;
+    };
+}>;
+export type VerificationResult = Awaited<ReturnType<typeof verify>>;
+export interface RepairOptions {
+    /** Back up and delete the rows of files that were deleted. Without it they are only reported. */
+    pruneMissing?: boolean;
+    /** Make no summary, which is a model call each. */
+    noSummaries?: boolean;
+    /** Go ahead although the plan is a large one. */
+    yes?: boolean;
 }
-export declare function repairIndex(issues: VerificationResult, opts?: RepairOptions): Promise<RepairOutcome>;
+/** A plan is large when one of its numbers is over both this share of its total and the floor. Chosen, not measured. */
+export declare const REPAIR_THRESHOLD_RATIO = 0.05;
+export declare const REPAIR_THRESHOLD_FLOOR = 20;
+/** So many summaries are a large plan in any archive: each takes a model 10 to 14 s. */
+export declare const REPAIR_LLM_CALLS_MAX = 100;
+/** What a repair would do, and what of it is so much that it has to be confirmed. */
+export declare function planRepair({ notIndexed, outdated, missingSummary, orphaned, totals }: VerificationResult, { pruneMissing, noSummaries }?: RepairOptions): {
+    reindex: Map<string, Found>;
+    summarize: Map<string, Found>;
+    lines: string[];
+    overThreshold: string[];
+};
+/** Nothing was changed: the plan is a large one and `yes` was not given. */
+export declare class RepairAbortedError extends Error {
+}
+/** Make the text index of the turns if it is marked as not built, as older versions leave it. The search does without it until then. */
+export declare function ensureTextIndex(db: Database.Database): void;
+/**
+ * Index and summarize what `verify` has found missing. Returns the conversations with which that failed. A rebuild
+ * passes `addVectors`: it still has the vectors of most turns.
+ */
+export declare function repair(db: Database.Database, issues: VerificationResult, options?: RepairOptions, addVectors?: (ids: string[]) => Promise<void>): Promise<{
+    failed: Failure[];
+}>;
+export declare const verifyIndex: () => Promise<VerificationResult>;
+export declare const repairIndex: (issues: VerificationResult, options?: RepairOptions) => Promise<{
+    failed: Failure[];
+}>;
+export {};

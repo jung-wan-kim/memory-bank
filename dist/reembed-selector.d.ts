@@ -1,28 +1,12 @@
-/**
- * SQL predicate + bound params selecting exchanges the reembed worker must
- * (re)embed. Extracted from scripts/reembed-worker.js so this high-stakes
- * logic — a bug here silently makes tens of thousands of rows invisible to
- * semantic search, as happened before the missing-vector branch existed — is
- * unit-testable.
- *
- * Selects a row when EITHER:
- *   (a) its embedding_version is stale (model upgrade), OR
- *   (b) it has NO vec_exchanges row despite claiming the current version
- *       (stamp-vector mismatch — the version stamp lies; exact set-diff via the
- *       vec0 shadow `_rowids` table).
- * AND it is NOT one of the plugin's own worker-prompt exchanges (ephemeral
- * state that old-code sessions still index under real project slugs; without
- * this the (b) branch would "self-heal" pollution straight into vec_exchanges).
- *
- * The predicate references the exchanges table as alias `e`. Callers embed it
- * as `WHERE ${clause}` and pass `params` FIRST (before any trailing LIMIT etc).
- * `params` = [currentEmbeddingVersion, then (len, prefix) per worker prompt].
- *
- * @param currentEmbeddingVersion the version freshly-embedded rows are stamped with
- * @param prefixes worker-prompt leads to exclude (defaults to the real set;
- *        injectable for tests)
- */
-export declare function buildReembedPending(currentEmbeddingVersion: number, prefixes?: readonly string[]): {
+/** A condition of a WHERE clause, and the values for its placeholders. */
+export interface Condition {
     clause: string;
     params: Array<number | string>;
-};
+}
+/**
+ * The turns (`exchanges e`) that need a vector of model `version`: it is of another one, or not there, whatever the row
+ * says. The prompts of this plugin's own workers, which older versions put into the index, are to be found by nobody.
+ */
+export declare function buildReembedPending(version: number, prefixes?: readonly string[]): Condition;
+/** The facts (`facts f`) that need vectors of model `version`: for the sentence, and for the Korean one when there is one. */
+export declare function buildFactReembedPending(version: number): Condition;

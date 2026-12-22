@@ -1,43 +1,24 @@
+import { clip, oneLine } from './text.js';
 /**
- * How the neighbours of a fact (1-hop relations) are listed in tool output.
- *
- * Every tool used to print all neighbours with their full text. That was fine at 1–2 relations per fact;
- * measured on the live graph one fact carried 106 neighbours and 76,620 characters, and a single
- * search_facts answer had 80 "Related" lines. The neighbours are context, not the answer: a few, short,
- * and the ones that change the reading of the fact (CONTRADICTS / SUPERSEDES) never among the hidden.
+ * How the neighbours of a fact are listed in what a tool answers: a few of them and short, since they are context and
+ * not the answer. The ones that change how the fact is to be read come first, so that one of them is left out only
+ * when there is no room for anything else.
  */
-/** Neighbours listed per fact. */
 export const RELATED_MAX_ITEMS = 5;
 /** Characters of one neighbour's text. */
 export const RELATED_MAX_CHARS = 160;
-/** `text` on one line, at most `maxChars` characters (never ends on half a surrogate pair). */
-export function clipLine(text, maxChars) {
-    const t = text.replace(/\s+/g, ' ').trim();
-    if (t.length <= maxChars)
-        return t;
-    let cut = t.slice(0, maxChars - 1);
-    if (/[\uD800-\uDBFF]$/.test(cut))
-        cut = cut.slice(0, -1);
-    return cut + '…';
+const FIRST = { CONTRADICTS: 0, SUPERSEDES: 1 };
+/** `text` on one line of at most `max` characters. */
+export const clipLine = (text, max) => clip(oneLine(text), max);
+/** What a neighbour is to the fact it is listed under: one that replaces it is not to be taken for one it replaced. */
+export const relationOf = ({ fact, relation }) => (relation.relation_type === 'SUPERSEDES' && relation.source_fact_id !== fact.id ? 'SUPERSEDED' : relation.relation_type);
+/** The neighbours that are listed, otherwise in the order given, and how many are not. */
+export function pickRelated(related) {
+    const rank = ({ relation }) => FIRST[relation.relation_type] ?? 2;
+    const picked = [...related].sort((a, b) => rank(a) - rank(b)).slice(0, RELATED_MAX_ITEMS);
+    return { picked, omitted: related.length - picked.length };
 }
-const BELIEF_FIRST = { CONTRADICTS: 0, SUPERSEDES: 1 };
-/**
- * The neighbours kept for one fact: CONTRADICTS and SUPERSEDES first, then the caller's order
- * (getRelatedFacts returns most relevant first), cut to `maxItems`.
- */
-export function pickRelated(related, maxItems = RELATED_MAX_ITEMS) {
-    const ordered = related
-        .map((r, index) => ({ r, index, rank: BELIEF_FIRST[r.relation.relation_type] ?? 2 }))
-        .sort((a, b) => a.rank - b.rank || a.index - b.index)
-        .map(({ r }) => r);
-    return { picked: ordered.slice(0, maxItems), omitted: Math.max(0, ordered.length - maxItems) };
-}
-/** The neighbours to print for one fact: pickRelated, each text clipped to `maxChars`. */
-export function summarizeRelated(related, opts = {}) {
-    const maxChars = opts.maxChars ?? RELATED_MAX_CHARS;
-    const { picked, omitted } = pickRelated(related, opts.maxItems ?? RELATED_MAX_ITEMS);
-    return {
-        shown: picked.map((r) => ({ relationType: r.relation.relation_type, text: clipLine(r.fact.fact, maxChars) })),
-        omitted,
-    };
+export function summarizeRelated(related) {
+    const { picked, omitted } = pickRelated(related);
+    return { shown: picked.map((one) => ({ relationType: relationOf(one), text: clipLine(one.fact.fact, RELATED_MAX_CHARS) })), omitted };
 }

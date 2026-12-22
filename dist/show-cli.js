@@ -1,16 +1,8 @@
-import { readFileSync } from 'fs';
-import { formatConversationAsMarkdown, formatConversationAsHTML } from './show.js';
-const args = process.argv.slice(2);
-// Parse arguments
-let format = 'markdown';
-let filePath = null;
-for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--format' || arg === '-f') {
-        format = args[++i];
-    }
-    else if (arg === '--help' || arg === '-h') {
-        console.log(`
+import { parseArgs } from 'node:util';
+import { readArchiveFile } from './archive-io.js';
+import { formatConversationAsHTML, formatConversationAsMarkdown } from './show.js';
+import { messageOf } from './text.js';
+const USAGE = `
 Usage: memory-bank show [OPTIONS] <file>
 
 Display a conversation from a JSONL file in a human-readable format.
@@ -28,29 +20,25 @@ EXAMPLES:
 
   # View with pipe
   memory-bank show conversation.jsonl | less
-`);
-        process.exit(0);
-    }
-    else if (!filePath) {
-        filePath = arg;
-    }
-}
-if (!filePath) {
-    console.error('Error: No file specified');
-    console.error('Usage: memory-bank show [OPTIONS] <file>');
-    console.error('Try: memory-bank show --help');
-    process.exit(1);
-}
+`;
+const FORMATS = { markdown: formatConversationAsMarkdown, html: formatConversationAsHTML };
 try {
-    const jsonl = readFileSync(filePath, 'utf-8');
-    if (format === 'html') {
-        console.log(formatConversationAsHTML(jsonl));
+    const { values: { format, help }, positionals: [file] } = parseArgs({
+        allowPositionals: true,
+        options: { format: { type: 'string', short: 'f', default: 'markdown' }, help: { type: 'boolean', short: 'h' } },
+    });
+    if (help) {
+        console.log(USAGE);
     }
     else {
-        console.log(formatConversationAsMarkdown(jsonl));
+        if (!file)
+            throw new Error('No file specified');
+        if (!Object.hasOwn(FORMATS, format))
+            throw new Error(`--format must be markdown or html (got ${JSON.stringify(format)})`);
+        console.log(FORMATS[format](readArchiveFile(file)));
     }
 }
 catch (error) {
-    console.error(`Error reading file: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`Error: ${messageOf(error)}\nUsage: memory-bank show [OPTIONS] <file>\nTry: memory-bank show --help`);
     process.exit(1);
 }

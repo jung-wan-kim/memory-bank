@@ -1,80 +1,57 @@
-/**
- * Zero-downtime MCP supervisor core (v1.4.5).
- *
- * Claude Code does NOT restart a dead stdio MCP server (official docs:
- * "Stdio servers are local processes and are not reconnected automatically"),
- * so a plugin update used to require a session restart or a manual
- * /reload-plugins in every live session. The wrapper (cli/mcp-server-wrapper.js)
- * now supervises the real server through piped stdio instead of inherit:
- *
- *   client(Claude Code) ⇄ wrapper(proxy, this logic) ⇄ dist/mcp-server.js
- *
- * The wrapper records the MCP initialize handshake. When the plugin dir's
- * package.json version changes on disk (live-apply propagated a new release),
- * the wrapper waits for an idle moment (no outstanding requests), terminates
- * the child, respawns it — the fresh process reads the NEW code from disk —
- * and replays the recorded initialize/initialized handshake so the client
- * never notices. Sessions upgrade in place: no restart, no user action.
- *
- * This module holds the pure protocol logic (line splitting, outstanding
- * request tracking, handshake record/replay decisions) so it is unit-testable;
- * process wiring lives in the wrapper script.
- */
-/** Newline-delimited JSON-RPC framing (MCP stdio transport). */
+import type { Readable } from 'node:stream';
+/** Newline-delimited JSON-RPC (MCP over stdio or a socket), cut out of chunks. */
 export declare class LineSplitter {
-    private buf;
-    private discarding;
-    /** Feed a chunk; returns complete lines (without trailing newline). */
+    private readonly max;
+    private line;
+    /** A line was longer than `max`: nothing of it came out, and nothing after it will. */
+    tooLong: boolean;
+    constructor(max?: number);
+    /** The lines this chunk ends. */
     push(chunk: string): string[];
 }
+/** Every line of a stream, decoded as a whole: a chunk may end inside a character. A line over `max` ends the stream. */
+export declare function onLines(stream: Readable, handle: (line: string) => void, max?: number): void;
 /**
- * Tracks what the supervisor needs from the passing traffic:
- *  - the initialize request + initialized notification (for replay)
- *  - outstanding client→server requests (swap only when idle)
+ * One client over servers that come and go. The client notices none of it: a server after the first gets the client's
+ * handshake again, a request waits while there is no server, and one that was lost with its server is answered with an
+ * error. Whatever happens, a request gets one answer, and one that was answered with an error is given to no server
+ * after that. test/wrapper.test.ts goes through every order of events.
  */
-export declare class SupervisorState {
-    initializeLine: string | null;
-    initializedLine: string | null;
-    private initializeId;
-    private outstanding;
-    onClientLine(line: string): void;
-    onServerLine(line: string): void;
+export declare class LastingSession {
+    private readonly toClient;
+    /** The client has an answer to its `initialize`. */
+    greeted: boolean;
+    /** The server is being given the handshake again; the client's own lines wait. */
+    replaying: boolean;
+    private send;
+    private initialize;
+    private initialized;
+    /** Requests the server has and still owes an answer. */
+    private readonly owed;
+    /** Lines no server has got. */
+    private held;
+    /** Why there is no server, once that is known. */
+    private why;
+    private quietSince;
+    private onRefused;
+    constructor(toClient: (line: string) => void);
+    fromClient(line: string): void;
+    /** There is a server: `send` gives it a line. */
+    connected(send: (line: string) => void): void;
+    /** A line of the server. False when the server did not take the handshake it was given again. */
+    fromServer(line: string): boolean;
+    /** The handshake is over, as far as this server goes. */
+    goOn(): void;
+    /** The server is gone. What it did not get waits for the next one, the client's first `initialize` too. */
+    lost(): void;
+    /** No server can be had for now: what waits is answered, and so is what comes until there is one. */
+    unavailable(why: string): void;
+    /** Leave it without a server for a while, longer each time; after many times until somebody asks. */
+    rest(why: string, times: number): Promise<void>;
     idle(): boolean;
-    /** Replay is only possible once the original handshake was observed. */
-    canReplay(): boolean;
-    /**
-     * True when the client's initialize request already received its response.
-     * Distinguishes a mid-session crash (replay: swallow the duplicate
-     * response) from a startup crash (resend: the client is still waiting).
-     */
-    initializeAnswered(): boolean;
-    /**
-     * Outstanding client→server REQUEST ids, excluding the initialize request
-     * (which the supervisor replays/resends, not errors). On an unexpected child
-     * death the wrapper must fail these back to the client with a JSON-RPC error
-     * — otherwise a caller that sent e.g. tools/call id=7 waits forever
-     * (review finding 2026-07-14 HIGH 4).
-     */
-    outstandingRequestIds(): Array<string | number>;
-    /**
-     * A respawn drops whatever the dead child still owed; forget those ids so
-     * the new child starts idle (the swap itself only happens at idle, but a
-     * crash-respawn may not).
-     */
-    resetOutstanding(): void;
+    /** How long the server has said nothing while it owed an answer. */
+    silentFor(now: number): number;
+    heard(): void;
+    private release;
+    private pass;
 }
-/**
- * JSON-RPC error line failing an outstanding request that died with a crashed
- * server child. Unblocks a client that is waiting for a response that will
- * never come.
- */
-export declare function abortedRequestError(id: string | number): string;
-/** True when `line` is the server's response to the recorded initialize. */
-export declare function isInitializeResponse(line: string, initializeLine: string): boolean;
-export type SwapDecision = 'swap' | 'wait-busy' | 'no-handshake' | 'same-version';
-/**
- * Decide whether the supervisor may swap the child now.
- * bootVersion = version read when the current child was spawned;
- * diskVersion = version currently in the plugin dir's package.json.
- */
-export declare function decideSwap(bootVersion: string, diskVersion: string | null, state: Pick<SupervisorState, 'idle' | 'canReplay'>): SwapDecision;

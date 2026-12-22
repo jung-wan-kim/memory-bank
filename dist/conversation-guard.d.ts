@@ -1,40 +1,20 @@
 import type { LinePosition } from './archive-lines.js';
-import { ConversationExchange } from './types.js';
-/**
- * Text that opts a conversation out of the index: a session whose USER message
- * carries one of these is never indexed or summarized (the summarizer's own
- * sessions, and sessions that ask not to be remembered).
- */
+import type { ConversationExchange } from './types.js';
+/** What every prompt of the summarizer begins with: a conversation that has it is one of the summarizer's own. */
+export declare const SUMMARIZER_CONTEXT_MARKER = "Context: This summary will be shown in a list to help users and Claude choose which conversations are relevant";
+/** A conversation is neither indexed nor summarized when a message of the user holds one of these. */
 export declare const EXCLUSION_MARKERS: readonly string[];
-export declare function hasExclusionMarker(text: string): boolean;
-/**
- * Whether a conversation file has to be parsed to know that no user message carries an exclusion marker. False
- * is certain (the words are nowhere in the file) and costs a look at the bytes; true still has to be judged by
- * parseGuarded(): the words may be in a tool's output. Rejects when the file cannot be read to its end.
- */
-export declare function mayCarryExclusionMarker(filePath: string): Promise<boolean>;
+export declare const hasExclusionMarker: (text: string) => boolean;
 export interface GuardedConversation {
     exchanges: ConversationExchange[];
-    /** A user message carries an exclusion marker — do not index, do not summarize. */
+    /** A user message holds an exclusion marker. */
     excluded: boolean;
-    /** Where the last turn begins, answered or not (absent: no turn at all). */
+    /** Where the last turn begins, answered or not (absent: there is none). */
     lastTurn?: LinePosition;
 }
 /**
- * Parse a conversation and judge the exclusion markers in the same pass.
- *
- * Only the text of user messages counts. The check used to read the whole file
- * into one string and search that, which had two failures (measured
- * 2026-11-10): a file over ~512MB threw ERR_STRING_TOO_LONG, the error was
- * swallowed as "no marker", and the conversation was indexed unchecked; and a
- * session that merely READ a file containing a marker (tool output) was dropped
- * whole — 7 real sessions, 324 exchanges, on one index.
- *
- * A file that cannot be read to the end REJECTS: "could not judge" is never
- * "not excluded". Callers must leave such a file unindexed for this run and
- * report the error.
- *
- * `from`: begin at that line - only when what is before it was parsed and
- * judged already (archive-progress.ts).
+ * Parse a conversation and look for the markers in the same pass. Only what the user wrote counts: a session that read
+ * a file with a marker in it is not excluded. A file that cannot be read to its end rejects, because not having seen a
+ * marker is not the same as there being none. `from`: what is before that place was judged already (archive-progress.ts).
  */
 export declare function parseGuarded(filePath: string, project: string, archivePath: string, from?: LinePosition): Promise<GuardedConversation>;

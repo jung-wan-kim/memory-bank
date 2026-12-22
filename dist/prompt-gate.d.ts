@@ -1,18 +1,14 @@
 /**
- * Which prompts are worth a context injection.
+ * Which prompts are worth a search, and what of them to search for.
  *
- * UserPromptSubmit also fires for text the harness submits on its own —
- * background-task notifications, slash-command expansions, local command
- * output, messages relayed from other sessions. None of it is a person asking
- * something, so injecting past decisions there only spends tokens and pushes
- * the same facts into the ledger before the real question arrives.
- *
- * Kept import-free on purpose: the thin hook client (scripts/inject-context.js)
- * loads this before deciding whether to contact the daemon, and it must not
- * pay for the heavy dist chain (better-sqlite3, transformers).
+ * The prompt hook also runs for text the harness submits by itself: notices of background tasks, slash commands,
+ * messages of other sessions. Nobody asks anything there, and facts shown there are not shown again when the question
+ * comes.
  */
 export declare const MIN_PROMPT_CHARS = 20;
-export type SkipReason = 'empty' | 'short' | 'task-notification' | 'slash-command' | 'local-command' | 'cross-session' | 'teammate-message' | 'system-reminder' | 'hook-envelope';
+/** How a prompt begins that is machine output to its end. */
+declare const MACHINE_PREFIXES: readonly [readonly ["<task-notification>", "task-notification"], readonly ["<local-command-", "local-command"], readonly ["<cross-session-message", "cross-session"], readonly ["<teammate-message", "teammate-message"], readonly ["<system-reminder>", "system-reminder"]];
+export type SkipReason = 'empty' | 'short' | 'slash-command' | typeof MACHINE_PREFIXES[number][1];
 export type InjectionQuery = {
     query: string;
     reason: null;
@@ -20,15 +16,6 @@ export type InjectionQuery = {
     query: null;
     reason: SkipReason;
 };
-/**
- * The text to search for this prompt, or why it gets no injection.
- *
- * Claude Code hands UserPromptSubmit the raw '/name args' form of a slash
- * command (measured 2026-10-03: the logged prompt_len matched the raw form in
- * all four /goal cases, never the expanded markup), so the expanded form below
- * is a guard against a format change. If it arrives, the arguments are the
- * person's request and get searched — the markup around them does not.
- */
+/** The text to search for, or why there is none. An expanded slash command is asked about by its arguments. */
 export declare function injectionQuery(prompt: string | null | undefined): InjectionQuery;
-/** Why this prompt gets no injection, or null when it should be searched. */
-export declare function promptSkipReason(prompt: string | null | undefined): SkipReason | null;
+export {};

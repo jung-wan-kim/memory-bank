@@ -1,16 +1,16 @@
-import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { lastSyncFile, reasonNotToSync } from './due.js';
+import { appendJsonLog } from './files.js';
 import { getAgentSources, getArchiveDir } from './paths.js';
-import { takeLock } from './pid-lock.js';
-import { appendSyncLog } from './sync-log.js';
-import { syncConversations } from './sync.js';
-import { ownPackageVersion, syncHolderMustEnd } from './version-guard.js';
+import { commandLineOf, endProcess, ownVersion, startDetached } from './proc.js';
+import { takeSyncLock } from './sync-lock.js';
+import { messageOf } from './text.js';
+import { syncHolderMustEnd } from './version-guard.js';
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
     console.log(`
-Usage: memory-bank sync [--background]
+Usage: memory-bank sync [--background] [--index-only]
 
 Sync conversations from ~/.claude/projects to archive and index them.
 
@@ -24,6 +24,7 @@ Safe to run multiple times - subsequent runs are fast no-ops.
 
 OPTIONS:
   --background    Run sync in background (for hooks, returns immediately)
+  --index-only    Write no summaries (they take calls to a model)
 
 EXAMPLES:
   # Sync all new conversations
@@ -38,68 +39,31 @@ EXAMPLES:
 `);
     process.exit(0);
 }
-const RUN_DIR = path.join(os.homedir(), '.claude', 'run-locks');
-const LAST_SYNC = path.join(RUN_DIR, 'memory-bank-sync.last');
-const LOCK = path.join(RUN_DIR, 'memory-bank-sync.lock');
-const version = ownPackageVersion() ?? '0.0.0';
-/** How long after a finished sync the hook starts no other: sessions begin every few minutes on a busy machine. */
-function minIntervalMs() {
-    const seconds = Number(process.env.MEMORY_BANK_SYNC_MIN_INTERVAL_S?.trim() || 600);
-    return (Number.isInteger(seconds) && seconds >= 0 && seconds <= 86_400 ? seconds : 600) * 1000;
-}
-/** Milliseconds since the last finished sync; Infinity when that is not known (a time ahead of the clock is not believed). */
-function lastSyncAgeMs() {
-    try {
-        const at = Number(fs.readFileSync(LAST_SYNC, 'utf8'));
-        return at > 0 && at <= Date.now() ? Date.now() - at : Infinity;
-    }
-    catch {
-        return Infinity;
-    }
-}
+const started = Date.now();
+const version = ownVersion() ?? '0.0.0';
 if (args.includes('--background')) {
-    const age = lastSyncAgeMs();
-    if (age < minIntervalMs()) {
-        console.log(`Sync skipped - last sync finished ${Math.round(age / 1000)}s ago (min interval ${minIntervalMs() / 1000}s)`);
-        process.exit(0);
-    }
-    spawn(process.execPath, [process.argv[1], ...args.filter((arg) => arg !== '--background')], {
-        detached: true, stdio: 'ignore', windowsHide: true,
-    }).unref();
-    console.log('Sync started in background...');
+    const reasonNot = reasonNotToSync()
+        ?? (startDetached('dist/sync-cli.js', args.filter((arg) => arg !== '--background')) ? null : 'MEMORY_BANK_SESSION_START_SPAWN=0');
+    console.log(reasonNot ? `Sync skipped - ${reasonNot}` : 'Sync started in background...');
     process.exit(0);
 }
-/** End another sync, if that is what the process still is. False when it is not, or does not end. */
-async function endSync(pid) {
-    const { stdout } = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' });
-    if (!stdout?.includes('sync-cli'))
-        return false;
-    for (const [signal, waits] of [['SIGTERM', 8], ['SIGKILL', 2]]) {
-        try {
-            process.kill(pid, signal);
-        }
-        catch {
-            return true;
-        }
-        for (let i = 0; i < waits; i++) {
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            try {
-                process.kill(pid, 0);
-            }
-            catch {
-                return true;
-            }
-        }
-    }
-    return false;
+const ERROR_SAMPLES = 20; // configurable-ok
+/** A line in logs/sync.jsonl. The hook ignores what this program prints, so it is the only trace of what went wrong. */
+function log(action, { errors, ...rest }) {
+    const errorFields = errors && { errors: errors.length, ...(errors.length > 0 && { error_samples: errors.slice(0, ERROR_SAMPLES) }) };
+    appendJsonLog('sync', { pid: process.pid, action, version, duration_ms: Date.now() - started, ...rest, ...errorFields });
 }
 /**
  * One sync at a time: every session start asks for one, and detached syncs once piled up to 76. A holder that runs
  * older code, or has hung, is ended - it would keep every newer sync out for as long as it lives.
  */
-async function takeSyncLock() {
-    const mine = { directory: true, text: JSON.stringify({ pid: process.pid, version, startedAt: Date.now() }) };
-    const lock = takeLock(LOCK, mine);
+async function takeLockFromOldSync() {
+    let lock = takeSyncLock();
+    // A server has it for the moment it takes to index what was said just now (live-index.ts).
+    for (let looks = 0; looks < 5 && !lock.acquired && lock.holder?.pid && commandLineOf(lock.holder.pid).includes('shared-server'); looks++) {
+        await sleep(200);
+        lock = takeSyncLock();
+    }
     if (lock.acquired || !lock.holder?.pid)
         return lock;
     const { pid, text, ageMs } = lock.holder;
@@ -107,65 +71,64 @@ async function takeSyncLock() {
     if (!why)
         return lock;
     console.log(`Preempting sync lock holder pid=${pid} (${why})`);
-    if (await endSync(pid))
-        return takeLock(LOCK, mine);
+    if (commandLineOf(pid).includes('sync-cli') && await endProcess(pid))
+        return takeSyncLock();
     console.error(`Failed to terminate lock holder pid=${pid} - skip`);
     return lock;
 }
-const lock = await takeSyncLock();
+const lock = await takeLockFromOldSync();
 if (!lock.acquired) {
     if (!lock.problem) {
         console.log('Sync already running - skip (singleton lock)');
         process.exit(0);
     }
-    // Not running is right, saying "already running" would not be: the hook ignores the output, so the log has the only trace.
-    const error = `cannot take the sync lock at ${LOCK}: ${lock.problem}`;
+    const error = `cannot take the sync lock: ${lock.problem}`;
     console.error(`Sync not started - ${error}`);
-    appendSyncLog({ action: 'failed', version, duration_ms: 0, error });
+    log('failed', { error });
     process.exit(1);
 }
-const started = Date.now();
-const elapsed = () => ({ version, duration_ms: Date.now() - started });
 // 'exit' does not come when a signal ends the process, so the signals go through process.exit.
 process.on('exit', lock.release);
 for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
-        appendSyncLog({ action: 'terminated', ...elapsed(), signal });
+        log('terminated', { signal });
         process.exit(143);
     });
 }
 try {
     console.log('Syncing conversations...');
     const sources = getAgentSources();
-    const archive = getArchiveDir();
     for (const { sourceDir, name } of sources)
         console.log(`Source: ${sourceDir} (${name})`);
-    console.log(`Destination: ${archive}\n`);
-    // Only a finished run keeps the next one away: one that fails or is stopped must be tried again.
-    fs.rmSync(LAST_SYNC, { force: true });
-    const total = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [] };
-    for (const { sourceDir, name } of sources) {
-        const { errors, ...counts } = await syncConversations(sourceDir, archive, { codingAgent: name });
-        for (const [key, n] of Object.entries(counts))
-            total[key] += n;
-        total.errors.push(...errors);
+    console.log(`Destination: ${getArchiveDir()}\n`);
+    // Only a run that did all of it keeps the next one away for a while.
+    const isWhole = !args.includes('--index-only');
+    if (isWhole)
+        fs.rmSync(lastSyncFile(), { force: true });
+    const { syncConversations } = await import('./sync.js');
+    const run = await syncConversations(sources);
+    lock.release(); // the summaries take minutes and have a lock of their own
+    if (isWhole) {
+        const { summarizeConversations } = await import('./summaries.js');
+        await summarizeConversations(run.files, run);
     }
-    const failed = total.errors.length > 0;
-    appendSyncLog({ action: failed ? 'failed' : 'ran', ...elapsed(), ...total });
+    const { copied, skipped, indexed, summarized, errors } = run;
+    const failed = errors.length > 0;
+    log(failed ? 'failed' : 'ran', { copied, skipped, indexed, summarized, errors });
     if (failed)
-        console.error(`Sync incomplete — ${total.errors.length} error(s)`);
+        console.error(`Sync incomplete — ${errors.length} error(s)`);
     else
         console.log('\n✅ Sync complete!');
-    console.log(`  Copied: ${total.copied}\n  Skipped: ${total.skipped}\n  Indexed: ${total.indexed}\n  Summarized: ${total.summarized}`);
-    for (const { file, error } of total.errors)
+    console.log(`  Copied: ${copied}\n  Skipped: ${skipped}\n  Indexed: ${indexed}\n  Summarized: ${summarized}`);
+    for (const { file, error } of errors)
         console.error(`  ${file}: ${error}`);
     if (failed)
         process.exitCode = 1;
-    else
-        fs.writeFileSync(LAST_SYNC, String(Date.now()));
+    else if (isWhole)
+        fs.writeFileSync(lastSyncFile(), String(Date.now()));
 }
 catch (error) {
-    appendSyncLog({ action: 'failed', ...elapsed(), error: error instanceof Error ? error.message : String(error) });
+    log('failed', { error: messageOf(error) });
     console.error('Error syncing:', error);
     process.exitCode = 1;
 }

@@ -1,18 +1,9 @@
-/**
- * How a fact appears in an injected context block, shared by the per-prompt
- * injection (inject-core.ts) and the SessionStart key-facts block
- * (scripts/fact-consolidate-hook.js). Kept free of heavy imports: the
- * SessionStart hook runs synchronously before Claude's first response.
- */
-/** Per-fact cap — facts average 140 chars, p90 207 (measured). The full text is one search_facts away. */
+import type { Fact } from './types.js';
+/** How a fact is shown where many are listed for a model. The hooks load this first thing, so it loads nothing large. */
+/** Facts have 140 characters on average and nine of ten have at most 207; search_facts shows them whole. */
 export declare const FACT_CHAR_CAP = 160;
-export declare function truncateFact(text: string): string;
-/**
- * Text identity of a fact for in-session dedup. The same sentence is stored
- * under several ids (memory-doc double imports, re-extraction), and id-only
- * dedup let those copies through — 8.9% of injected lines were exact text
- * repeats inside one block (measured 2026-10-03).
- */
-export declare function factTextKey(fact: {
-    fact: string;
-}): string;
+export declare const truncateFact: (text: string) => string;
+/** Facts that are shown as the same sentence have the same key: it is stored under several ids, and is to be shown once. */
+export declare const factTextKey: ({ fact }: Pick<Fact, "fact">) => string;
+/** The day a sentence was said, or the first and the last that it can have been: a row keeps its age when its sentence changes. */
+export declare function saidOn({ statement_window, content_at, created_at }: Pick<Fact, 'statement_window' | 'content_at' | 'created_at'>): string;

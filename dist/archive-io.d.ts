@@ -1,100 +1,58 @@
-import fs from 'fs';
-import { Readable } from 'stream';
-/** Strip a trailing `.zst` so archive filenames compare in canonical form. */
-export declare function canonicalArchiveName(fileName: string): string;
-/** The directory itself can contain ".jsonl". Only replace the final suffix. */
+import fs from 'node:fs';
+export declare const canonicalArchiveName: (fileName: string) => string;
+/** Next to the conversation. Only the end of the path is changed: a folder may have ".jsonl" in its name. */
 export declare function summaryPathFor(archivePath: string): string;
-export declare function writeSummary(dest: string, summary: string): void;
-export interface CopyComparisons {
-    previous: Set<string>;
-    verified: Set<string>;
-}
-export declare function loadComparisons(file: string): CopyComparisons;
-export declare function saveComparisons(file: string, { previous, verified }: CopyComparisons): void;
-/** Copies a file to a path that does not exist yet (file-clone.ts: without moving the bytes, where that is possible). */
-export type CopyFile = (from: string, to: string) => void;
-/** An interrupted copy leaves the last archive readable. */
-export declare function copyArchiveIfNewer(src: string, dest: string, beforePublish?: (temporary: string) => void, cache?: CopyComparisons, copyFile?: CopyFile): boolean;
-export interface ArchiveIndexWork {
-    file: string;
-    copied: boolean;
-    generations: string[];
-}
-export declare function archiveIndexPending(file: string): boolean;
-export declare function prepareArchiveIndex(src: string, file: string, cache?: CopyComparisons, copyFile?: CopyFile): ArchiveIndexWork;
-export declare function finishArchiveIndex(work: ArchiveIndexWork): void;
-/**
- * Resolve the on-disk file for an archive path, trying both the plain and
- * `.zst`-compressed variants. When both exist the NEWER one wins (an active
- * session may have re-synced a plain copy after compression, or the
- * compressor may have refreshed the `.zst` after a stale plain copy).
- * Returns null when neither exists.
- */
-export declare function resolveArchiveFile(filePath: string): string | null;
-/** Whether a file name is a conversation summary, plain or compressed. */
-export declare function isSummaryFileName(fileName: string): boolean;
-/**
- * Delete every summary, plain or compressed, under the archive's project dirs
- * (rebuild). Returns how many were removed.
- */
-export declare function removeAllSummaries(archiveDir: string): number;
-/** Remove an archive file in both its plain and compressed forms (either may be absent). */
+export declare const writeSummary: (file: string, summary: string) => void;
+/** Undefined when there is none. In whole numbers: `fs.Stats` rounds a large inode, to that of another file maybe. */
+export declare const statOf: (file: string) => fs.BigIntStats | undefined;
+/** What tells a file from every other one, and from itself before it was changed. Empty when there is none. */
+export declare const identityOf: (stat: fs.BigIntStats | undefined) => string;
+export declare const resolveArchiveFile: (filePath: string) => string | null;
+export declare const archivedIdentity: (filePath: string) => string;
+export declare const statArchiveFile: (filePath: string) => fs.Stats | null;
+export declare const archiveFileExists: (filePath: string) => boolean;
+/** Both forms: the one that is left would be taken for the file. */
 export declare function removeArchiveFile(filePath: string): void;
-/** Whether an archive file exists in either plain or compressed form. */
-export declare function archiveFileExists(filePath: string): boolean;
+/** Delete the summaries of the conversations of every project, in either form. Returns how many there were. */
+export declare function removeAllSummaries(archiveDir: string): number;
 /**
- * How many bytes follow the last complete zstd frame of an archive file
- * without being a frame or the beginning of one — bytes no reader returns
- * (see ZstdLayout). 0 for a `.zst` that is exactly its frames, for a plain
- * file, for a missing file, and for a `.zst` that is a read error (that one
- * is reported by the read itself). Reads the frame and block headers only.
+ * How much a compressed file may unpack to. A small one that fills the memory is an attack; a large one is a long
+ * session - transcripts shrink to a tenth or so - and who can plant that could plant what it unpacks to as well.
  */
+export declare function unpackedLimit(packedSize?: number): number;
+type ReadAt = (position: number, length: number) => Buffer;
+/** What `use` makes of some places in a file. */
+export declare function readAt<T>(file: string, use: (read: ReadAt, size: number) => T): T;
+/** Bytes behind the last frame of a compressed archive that no reader returns; 0 for a plain, a missing and a broken one. */
 export declare function archiveTrailingBytes(filePath: string): number;
-/** Read an archive file as UTF-8, transparently decompressing `.zst`. */
-export declare function readArchiveFile(filePath: string): string;
-/**
- * Create a readable stream over an archive file, transparently decompressing
- * `.zst`. Suitable as input for readline.createInterface. A `.zst` that ends
- * inside a frame (or holds no frame) ends in an 'error', after the bytes it
- * does hold; bytes after its last complete frame that begin no frame are not
- * read and are no error (archiveTrailingBytes counts them).
- * `start`: skip that many bytes - of a plain file only (a compressed one has to
- * be decompressed from its beginning).
- */
-export declare function createArchiveReadStream(filePath: string, start?: number): Readable;
-export interface ArchiveLineRange {
-    /** The requested lines, each with its 1-indexed physical line number (the numbering parser.ts records). */
-    lines: Array<{
-        line: number;
-        text: string;
-    }>;
-    /** Lines in the whole file — known only when the stream was read to its end, otherwise null. */
-    totalLines: number | null;
-    /** Collection stopped before the requested end because `maxChars` was reached. */
-    stoppedEarly: boolean;
-}
-/**
- * Read lines `startLine`..`endLine` (1-indexed, inclusive, plus `lookahead` more) of an archive file as a
- * stream, plain or `.zst`. Only the requested lines are kept and the stream is closed as soon as the last one
- * is seen, so the cost follows the range and not the file: a file larger than a JS string can hold
- * (readArchiveFile fails on those) is readable, and so is the head of a `.zst` whose full size is over the
- * decompression cap. `maxChars` bounds what is collected (at least one line is always returned).
- * A stream error — missing file, decompression cap, bad or incomplete zstd frame — rejects; it never yields a
- * short result. (A range that ends before the damaged part of a `.zst` is still read: the stream is closed there.)
- */
-export declare function readArchiveLineRange(filePath: string, opts?: {
+/** Exactly this file as text: for a path that was checked, which the other form of the file was not (read-guard.ts). */
+export declare function readResolvedArchiveFile(file: string): string;
+/** An archive file as text, all of it in memory: for summaries. */
+export declare const readArchiveFile: (filePath: string) => string;
+/** The bytes of an archive file, unpacked. `start`: leave out that many - of a plain one only. */
+export declare const archiveChunks: (filePath: string, start?: number) => AsyncGenerator<Buffer>;
+interface LinesWanted {
     startLine?: number;
     endLine?: number;
     lookahead?: number;
     maxChars?: number;
-}): Promise<ArchiveLineRange>;
-/** stat() the resolved archive file (plain or compressed), null if missing. */
-export declare function statArchiveFile(filePath: string): fs.Stats | null;
+}
+export interface ArchiveLineRange {
+    /** The lines asked for, by the numbers the index has (archive-lines.ts). */
+    lines: Array<{
+        line: number;
+        text: string;
+    }>;
+    /** Lines in the file - known only when it was read to its end. */
+    totalLines: number | null;
+    /** It ended at `maxChars`, before the last line asked for. */
+    stoppedEarly: boolean;
+}
 /**
- * Read exactly this file as UTF-8 (decompressing a `.zst`), without choosing
- * between the plain and compressed variants again. For a caller that has
- * already resolved and checked the path (read-guard.ts): readArchiveFile()
- * would pick the newer variant by itself, which may be a file the caller never
- * checked.
+ * The lines `startLine` to `endLine` and `lookahead` more. The file is left as soon as the last one is seen, so it costs
+ * what the range is long, and works for files that do not fit into the memory and for the undamaged beginning of a
+ * broken one. Any other read error rejects: a short answer is never given for a whole one. At least one line is
+ * returned, however small `maxChars` is.
  */
-export declare function readResolvedArchiveFile(exactPath: string): string;
+export declare function readArchiveLineRange(filePath: string, { startLine, endLine, lookahead, maxChars }?: LinesWanted): Promise<ArchiveLineRange>;
+export {};

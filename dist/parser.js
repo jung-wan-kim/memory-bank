@@ -1,194 +1,97 @@
-import crypto from 'crypto';
-import { createArchiveReadStream } from './archive-io.js';
+import { createHash } from 'node:crypto';
+import { archiveChunks, statArchiveFile } from './archive-io.js';
 import { archiveLines, FILE_START, lineText } from './archive-lines.js';
-/** What joins the assistant messages of one turn into `assistantMessage`. */
-const ASSISTANT_MESSAGE_JOINT = '\n\n';
-/** Where each of the joined messages starts in the joined text, with the line it came from. */
-function assistantLineStarts(messages, lines) {
+/** What a line says; undefined for records of other kinds and for lines that cannot be read (one may still be written). */
+function messageIn(line) {
+    try {
+        const entry = JSON.parse(lineText(line));
+        if (entry.type !== 'user' && entry.type !== 'assistant')
+            return undefined;
+        const { role, content } = entry.message;
+        const blocks = Array.isArray(content) ? content : [];
+        const text = typeof content === 'string' ? content
+            : blocks.filter((block) => block.type === 'text' && block.text).map((block) => block.text).join('\n');
+        // What the tools returned is not kept: the index has only their names and what they were given.
+        return { entry, text, tools: role === 'assistant' ? blocks.filter((block) => block.type === 'tool_use') : [] };
+    }
+    catch {
+        return undefined;
+    }
+}
+const BETWEEN_ANSWERS = '\n\n';
+/** The ids are made of the place in the file: read again, the same turn has the same ones, and one that has grown a new one. */
+function closed({ answers, tools, ...turn }) {
+    const id = createHash('md5').update(`${turn.archivePath}:${turn.lineStart}-${turn.lineEnd}`).digest('hex');
     let start = 0;
-    return messages.map((message, i) => {
-        const at = { start, line: lines[i] };
-        start += message.length + ASSISTANT_MESSAGE_JOINT.length;
-        return at;
-    });
+    return {
+        ...turn,
+        id,
+        assistantMessage: answers.map(({ text }) => text).join(BETWEEN_ANSWERS),
+        toolCalls: tools.length > 0 ? tools.map((tool, i) => ({ ...tool, id: `${id}:${i}`, exchangeId: id })) : undefined,
+        assistantLines: answers.map(({ text, line }) => {
+            const begins = { start, line };
+            start += text.length + BETWEEN_ANSWERS.length;
+            return begins;
+        }),
+    };
 }
 /**
- * The exchanges of a transcript. `from`: begin at that line instead of the first - the line of a message that
- * begins a turn (ParseObserver.turnStart). Nothing carries over from one turn to the next, so the exchanges
- * from there on are the ones a parse of the whole file returns.
+ * The turns of a transcript that have an answer. `from`: begin at that line, the one of a message that begins a turn
+ * (ParseObserver.turnStart). Nothing goes over from one turn to the next, so they are the same as when the whole file
+ * is read. A message without a time gets the one the file was last written at.
  */
-export async function parseConversation(filePath, projectName, archivePath, observer, from = FILE_START) {
+export async function parseConversation(filePath, projectName, archivePath, observer = {}, from = FILE_START) {
     const exchanges = [];
-    let currentExchange = null;
-    const finalizeExchange = () => {
-        if (currentExchange && currentExchange.assistantMessages.length > 0) {
-            const exchangeId = crypto
-                .createHash('md5')
-                .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
-                .digest('hex');
-            // Tool call ids are derived from the exchange id and the call's position
-            // in it, so parsing the same file again yields the same ids. A random id
-            // per parse made every re-index add the same calls as new rows on a DB
-            // whose tool_calls FK has no ON DELETE CASCADE (any DB this code creates).
-            const toolCalls = currentExchange.toolCalls.map((tc, index) => ({
-                ...tc,
-                id: `${exchangeId}:${index}`,
-                exchangeId
-            }));
-            const exchange = {
-                id: exchangeId,
-                project: projectName,
-                timestamp: currentExchange.timestamp,
-                userMessage: currentExchange.userMessage,
-                assistantMessage: currentExchange.assistantMessages.join(ASSISTANT_MESSAGE_JOINT),
-                archivePath,
-                lineStart: currentExchange.userLine,
-                lineEnd: currentExchange.lastAssistantLine,
-                parentUuid: currentExchange.parentUuid,
-                isSidechain: currentExchange.isSidechain,
-                sessionId: currentExchange.sessionId,
-                cwd: currentExchange.cwd,
-                gitBranch: currentExchange.gitBranch,
-                claudeVersion: currentExchange.claudeVersion,
-                thinkingLevel: currentExchange.thinkingLevel,
-                thinkingDisabled: currentExchange.thinkingDisabled,
-                thinkingTriggers: currentExchange.thinkingTriggers,
-                toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-                assistantLines: assistantLineStarts(currentExchange.assistantMessages, currentExchange.assistantMessageLines)
-            };
-            exchanges.push(exchange);
-        }
+    const undated = statArchiveFile(filePath)?.mtime.toISOString() ?? '';
+    let turn;
+    const close = () => {
+        if (turn && turn.answers.length > 0)
+            exchanges.push(closed(turn));
     };
-    for await (const lines of archiveLines(createArchiveReadStream(filePath, from.offset), from))
+    for await (const lines of archiveLines(archiveChunks(filePath, from.offset), from)) {
         for (const at of lines) {
-            const lineNumber = at.line;
-            try {
-                const parsed = JSON.parse(lineText(at));
-                // Skip non-message types
-                if (parsed.type !== 'user' && parsed.type !== 'assistant') {
-                    continue;
-                }
-                if (!parsed.message) {
-                    continue;
-                }
-                // Extract text from message content
-                let text = '';
-                const toolCalls = [];
-                if (typeof parsed.message.content === 'string') {
-                    text = parsed.message.content;
-                }
-                else if (Array.isArray(parsed.message.content)) {
-                    // Extract text blocks
-                    const textBlocks = parsed.message.content
-                        .filter(block => block.type === 'text' && block.text)
-                        .map(block => block.text);
-                    text = textBlocks.join('\n');
-                    // Extract tool use blocks
-                    if (parsed.message.role === 'assistant') {
-                        for (const block of parsed.message.content) {
-                            if (block.type === 'tool_use') {
-                                toolCalls.push({
-                                    id: '', // Set with the exchange id (finalizeExchange)
-                                    exchangeId: '', // Will be set when we know the exchange ID
-                                    toolName: block.name || 'unknown',
-                                    toolInput: block.input,
-                                    isError: false,
-                                    timestamp: parsed.timestamp || new Date().toISOString()
-                                });
-                            }
-                        }
-                    }
-                    // Tool RESULTS are intentionally not associated back to their tool_use
-                    // here. The tool_calls table therefore stores tool_name + tool_input
-                    // only; `tool_result` stays NULL and `is_error` stays 0 for every row.
-                    // This is fine because NO feature reads those two columns — embeddings
-                    // include tool NAMES only ("Tools: a, b"), search shows name counts, and
-                    // the `read` tool returns the raw archive (which has full results). If a
-                    // future feature needs real result/error data, MATCH tool_result blocks
-                    // to the preceding tool_use by tool_use_id and populate both columns —
-                    // do NOT trust the current always-0 `is_error`.
-                }
-                if (observer?.userText && parsed.message.role === 'user' && text) {
-                    observer.userText(text);
-                }
-                // Skip empty messages
-                if (!text.trim() && toolCalls.length === 0) {
-                    continue;
-                }
-                if (parsed.message.role === 'user') {
-                    // Finalize previous exchange before starting new one
-                    finalizeExchange();
-                    observer?.turnStart?.({ line: at.line, offset: at.offset });
-                    // Start new exchange
-                    currentExchange = {
-                        userMessage: text || '(tool results only)',
-                        userLine: lineNumber,
-                        assistantMessages: [],
-                        assistantMessageLines: [],
-                        lastAssistantLine: lineNumber,
-                        timestamp: parsed.timestamp || new Date().toISOString(),
-                        parentUuid: parsed.parentUuid,
-                        isSidechain: parsed.isSidechain,
-                        sessionId: parsed.sessionId,
-                        cwd: parsed.cwd,
-                        gitBranch: parsed.gitBranch,
-                        claudeVersion: parsed.version,
-                        thinkingLevel: parsed.thinkingMetadata?.level,
-                        thinkingDisabled: parsed.thinkingMetadata?.disabled,
-                        thinkingTriggers: parsed.thinkingMetadata?.triggers ? JSON.stringify(parsed.thinkingMetadata.triggers) : undefined,
-                        toolCalls: []
-                    };
-                }
-                else if (parsed.message.role === 'assistant' && currentExchange) {
-                    // Accumulate assistant messages
-                    if (text.trim()) {
-                        currentExchange.assistantMessages.push(text);
-                        currentExchange.assistantMessageLines.push(lineNumber);
-                    }
-                    currentExchange.lastAssistantLine = lineNumber;
-                    // Add tool calls to current exchange
-                    if (toolCalls.length > 0) {
-                        currentExchange.toolCalls.push(...toolCalls);
-                    }
-                    // Update timestamp to last assistant message
-                    if (parsed.timestamp) {
-                        currentExchange.timestamp = parsed.timestamp;
-                    }
-                    // Update metadata from assistant messages (use most recent)
-                    if (parsed.sessionId)
-                        currentExchange.sessionId = parsed.sessionId;
-                    if (parsed.cwd)
-                        currentExchange.cwd = parsed.cwd;
-                    if (parsed.gitBranch)
-                        currentExchange.gitBranch = parsed.gitBranch;
-                    if (parsed.version)
-                        currentExchange.claudeVersion = parsed.version;
-                }
-            }
-            catch (error) {
-                // Skip malformed JSON lines
+            const message = messageIn(at);
+            if (!message)
                 continue;
+            const { entry, text, tools } = message;
+            const { role } = entry.message;
+            if (role === 'user' && text)
+                observer.userText?.(text);
+            if (!text.trim() && tools.length === 0)
+                continue;
+            if (role === 'user') {
+                close();
+                observer.turnStart?.({ line: at.line, offset: at.offset });
+                const { level, disabled, triggers } = entry.thinkingMetadata ?? {};
+                turn = {
+                    project: projectName, archivePath, lineStart: at.line, lineEnd: at.line,
+                    userMessage: text, timestamp: entry.timestamp || undated, answers: [], tools: [],
+                    parentUuid: entry.parentUuid, isSidechain: entry.isSidechain, sessionId: entry.sessionId,
+                    cwd: entry.cwd, gitBranch: entry.gitBranch, claudeVersion: entry.version,
+                    thinkingLevel: level, thinkingDisabled: disabled, thinkingTriggers: triggers ? JSON.stringify(triggers) : undefined,
+                };
+            }
+            else if (role === 'assistant' && turn) {
+                turn.lineEnd = at.line;
+                if (text.trim())
+                    turn.answers.push({ text, line: at.line });
+                turn.tools.push(...tools.map((tool) => ({
+                    toolName: tool.name || 'unknown', toolInput: tool.input, isError: false, timestamp: entry.timestamp || undated,
+                })));
+                // The last message that says when and where the turn was is right.
+                turn.timestamp = entry.timestamp || turn.timestamp;
+                turn.sessionId = entry.sessionId || turn.sessionId;
+                turn.cwd = entry.cwd || turn.cwd;
+                turn.gitBranch = entry.gitBranch || turn.gitBranch;
+                turn.claudeVersion = entry.version || turn.claudeVersion;
             }
         }
-    // Finalize last exchange
-    finalizeExchange();
+    }
+    close();
     return exchanges;
 }
-/**
- * Convenience function to parse a conversation file
- * Extracts project name from the file path and returns exchanges with metadata
- */
+/** The turns of a file and the project it belongs to, which is the folder it is in. */
 export async function parseConversationFile(filePath) {
-    // Extract project name from path (directory name before the .jsonl file)
-    const pathParts = filePath.split('/');
-    let project = 'unknown';
-    // Find the parent directory name (second to last part)
-    if (pathParts.length >= 2) {
-        project = pathParts[pathParts.length - 2];
-    }
-    const exchanges = await parseConversation(filePath, project, filePath);
-    return {
-        project,
-        exchanges
-    };
+    const project = filePath.split('/').at(-2) ?? 'unknown';
+    return { project, exchanges: await parseConversation(filePath, project, filePath) };
 }

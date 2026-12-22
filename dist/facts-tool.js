@@ -1,256 +1,139 @@
-import { l2DistanceToSimilarity } from './db.js';
-import { getRevisions, FACT_KNN_MAX } from './fact-db.js';
-import { searchFactsForQuery } from './fact-ranking.js';
-import { listDomains, listCategories, getRelatedFacts } from './ontology-db.js';
-import { clipLine, summarizeRelated } from './related-format.js';
+import { getRevisions } from './fact-db.js';
+import { searchFactsForQuery } from './fact-search.js';
+import { hasTags, tagKey } from './fact-tags.js';
+import { saidOn } from './fact-text.js';
+import { categoryLabel } from './fact-validity.js';
+import { getRelatedFacts, ontologyTree, placesOf } from './ontology-db.js';
+import { clipLine, relationOf, summarizeRelated } from './related-format.js';
+import { whileUnchanged } from './unchanged.js';
+import { l2DistanceToSimilarity, VEC0_KNN_K_MAX } from './vectors.js';
 /**
- * Text of the fact tools (search_facts, trace_fact, cross_project_insights, explore_graph), given the query
- * embedding. Kept out of mcp-server.ts — that module starts the server when imported — so the tools' output
- * can be tested: what they filter, what they cap, and what they say they left out.
+ * What the fact tools answer, given the vector of the question. An answer has a size of its own, however much the
+ * database holds, and says what it leaves out.
  */
-/** Source conversations listed per traced fact (a fact can record thousands of source ids). */
-export const TRACE_MAX_SOURCES = 5; // Bounded trace response. // configurable-ok
-/** Connected facts listed per seed in explore_graph, and the characters of each. */
-export const EXPLORE_MAX_CONNECTED = 20; // Graph output contract. // configurable-ok
-export const EXPLORE_FACT_CHARS = 300; // Graph preview width. // configurable-ok
-// getRelatedFacts defaults, spelled out because the scope argument comes after them.
-const RELATED_DECAY = 0.6; // Shared relation lookup policy. // configurable-ok
-const RELATED_MIN_RELEVANCE = 0.2; // Shared relation lookup policy. // configurable-ok
-const similarityOf = (distance) => l2DistanceToSimilarity(distance).toFixed(3);
-export function formatFactSearch(db, queryEmbedding, params) {
-    // Normalize tags the same way the writer does, so "Mobile" matches "mobile".
-    const wantedTags = (params.tags ?? [])
-        .map((t) => t.trim().replace(/\s+/g, '-').toLowerCase())
-        .filter(Boolean);
-    // Category, agent and tag conditions go INTO the search: applied after its cut they turned facts that
-    // exist into "no matching facts".
-    const filter = (fact) => {
-        if (params.category && fact.category !== params.category)
-            return false;
-        if (params.coding_agent && (fact.coding_agent || 'claude-code') !== params.coding_agent)
-            return false;
-        if (wantedTags.length) {
-            const have = new Set(fact.tags ?? []);
-            if (!wantedTags.every((t) => have.has(t)))
-                return false;
-        }
-        return true;
-    };
-    const { results, truncated, examined } = searchFactsForQuery(db, params.query, queryEmbedding, {
-        project: params.project,
-        limit: params.limit,
-        filter,
-        foldSameText: true,
+/** Conversations listed for a traced fact, which can name thousands. */
+export const TRACE_MAX_SOURCES = 5; // configurable-ok
+/** Connected facts listed for a seed of explore_graph, and the characters of each. */
+export const EXPLORE_MAX_CONNECTED = 20; // configurable-ok
+export const EXPLORE_FACT_CHARS = 300; // configurable-ok
+const similarity = (distance) => l2DistanceToSimilarity(distance).toFixed(3);
+const percent = (distance) => Math.round(l2DistanceToSimilarity(distance) * 100);
+/** When the row was made, and when what it says now was said if that is another day. */
+const datesOf = (fact) => `Created: ${fact.created_at}${saidOn(fact) === fact.created_at.slice(0, 10) ? '' : ` | Said: ${saidOn(fact)}`}`;
+/** Facts of another project are not shown under one of this: they would read as decisions made here. */
+const neighbours = (db, fact, project) => summarizeRelated(getRelatedFacts(db, fact.id, { project }));
+const MORE = 'more related facts (explore_graph lists them)._\n';
+export function formatFactSearch(db, embedding, params) {
+    const { query, project, category, coding_agent: agent, limit } = params;
+    const tags = (params.tags ?? []).map(tagKey).filter(Boolean);
+    const agentOf = (fact) => fact.coding_agent || 'claude-code';
+    // The search is told what it is for. To leave facts out of what it found would be to miss the ones behind them.
+    const { results, truncated, examined } = searchFactsForQuery(db, query, embedding, {
+        project, limit, foldSameText: true,
+        filter: (fact) => (!category || categoryLabel(fact.category) === category) && (!agent || agentOf(fact) === agent) && hasTags(fact.tags, tags),
     });
-    const agentLabel = params.coding_agent ? ` | Agent: ${params.coding_agent}` : '';
-    let output = `# Facts Search Results\n\nQuery: "${params.query}"\nProject: ${params.project}${agentLabel}\nResults: ${results.length}\n\n`;
-    if (results.length === 0) {
+    const places = placesOf(db, results.map(({ fact }) => fact));
+    let output = `# Facts Search Results\n\nQuery: "${query}"\nProject: ${project}${agent ? ` | Agent: ${agent}` : ''}\nResults: ${results.length}\n\n`;
+    if (results.length === 0)
         output += '_No matching facts found._\n';
-    }
-    // Build ontology lookup
-    const domainMap = new Map(listDomains(db).map((d) => [d.id, d.name]));
-    const catMap = new Map(listCategories(db).map((c) => [c.id, { name: c.name, domainId: c.domain_id }]));
     for (const { fact, distance, duplicateIds } of results) {
-        const catInfo = fact.ontology_category_id ? catMap.get(fact.ontology_category_id) : undefined;
-        const domainName = catInfo ? (domainMap.get(catInfo.domainId) ?? '') : '';
-        const catName = catInfo ? catInfo.name : '';
-        output += `## [${fact.category}] ${fact.fact}\n`;
-        output += `- ID: ${fact.id}\n`;
-        // The same sentence stored under other ids: shown once, the copies named so they can be handled together.
-        if (duplicateIds.length)
+        const place = places.get(fact.id);
+        output += `## [${fact.category}] ${fact.fact}\n- ID: ${fact.id}\n`;
+        if (duplicateIds.length > 0)
             output += `- Same sentence also stored as: ${duplicateIds.join(', ')}\n`;
-        if (fact.tags && fact.tags.length)
+        if (fact.tags.length > 0)
             output += `- Tags: ${fact.tags.join(', ')}\n`;
-        const factAgent = fact.coding_agent || 'claude-code';
-        output += `- Scope: ${fact.scope_type}${fact.scope_project ? ` (${fact.scope_project})` : ''} | Agent: ${factAgent}\n`;
-        output += `- Consolidated count: ${fact.consolidated_count} | Similarity: ${similarityOf(distance)}\n`;
-        if (domainName)
-            output += `- Ontology: ${domainName}/${catName}\n`;
-        output += `- Created: ${fact.created_at}\n`;
-        if (params.include_revisions) {
-            const revisions = getRevisions(db, fact.id);
-            if (revisions.length > 0) {
-                output += '- Revisions:\n';
-                for (const rev of revisions) {
-                    output += `  - ${rev.created_at}: "${rev.previous_fact}" → "${rev.new_fact}" (${rev.reason})\n`;
-                }
-            }
-        }
-        // Graph relations of this fact — within the searched project's scope, a few, short.
-        const related = summarizeRelated(getRelatedFacts(db, fact.id, 1, RELATED_DECAY, RELATED_MIN_RELEVANCE, params.project));
-        if (related.shown.length > 0) {
-            output += `- Related:\n`;
-            for (const rel of related.shown)
-                output += `  - [${rel.relationType}] ${rel.text}\n`;
-            if (related.omitted > 0)
-                output += `  - _…and ${related.omitted} more related facts (explore_graph lists them)._\n`;
-        }
+        output += `- Scope: ${fact.scope_type}${fact.scope_project ? ` (${fact.scope_project})` : ''} | Agent: ${agentOf(fact)}\n`
+            + `- Consolidated count: ${fact.consolidated_count} | Similarity: ${similarity(distance)}\n`
+            + (place ? `- Ontology: ${place.domain}/${place.category}\n` : '')
+            + `- ${datesOf(fact)}\n`;
+        const revisions = params.include_revisions ? getRevisions(db, fact.id) : [];
+        if (revisions.length > 0)
+            output += '- Revisions:\n';
+        for (const { created_at, previous_fact, new_fact, reason } of revisions)
+            output += `  - ${created_at}: "${previous_fact}" → "${new_fact}" (${reason})\n`;
+        const { shown, omitted } = neighbours(db, fact, project);
+        if (shown.length > 0)
+            output += `- Related:\n${shown.map(({ relationType, text }) => `  - [${relationType}] ${text}\n`).join('')}`;
+        if (omitted > 0)
+            output += `  - _…and ${omitted} ${MORE}`;
         output += '\n';
     }
     if (truncated) {
-        output += `_Note: only the nearest ${examined} facts could be examined (vector ceiling ${FACT_KNN_MAX}) and ${results.length} passed the project/category/agent/tag conditions — more may exist; narrow the query._\n`;
+        output += `_Note: only the nearest ${examined} facts could be examined (vector ceiling ${VEC0_KNN_K_MAX}) and ${results.length} passed the project/category/agent/tag conditions — more may exist; narrow the query._\n`;
     }
     return output;
 }
-export function formatFactTrace(db, queryEmbedding, params) {
-    // Scope decided inside the search (see formatFactSearch): a project's fact behind other projects' nearer
-    // facts was "no matching facts".
-    const { results } = searchFactsForQuery(db, params.query, queryEmbedding, { project: params.project, limit: params.limit, threshold: 0.5 });
-    if (results.length === 0) {
+/** The conversations a fact was drawn from, the newest first. A fact can name thousands, so they are read by two statements. */
+function sourcesOf(db, fact) {
+    const named = [...new Set(fact.source_exchange_ids)];
+    if (named.length === 0)
+        return '\n_Source exchanges not available._\n\n';
+    const ids = JSON.stringify(named);
+    const indexed = db.prepare('SELECT COUNT(*) FROM exchanges WHERE id IN (SELECT value FROM json_each(?))').pluck().get(ids);
+    const newest = db.prepare(`
+    SELECT project, timestamp, substr(user_message, 1, 200) AS asked, archive_path, line_start, line_end FROM exchanges
+    WHERE id IN (SELECT value FROM json_each(?)) ORDER BY timestamp DESC, id LIMIT ${TRACE_MAX_SOURCES}`)
+        .all(ids);
+    return `\n### Source Conversations\n\n${newest.map((turn) => `- **[${turn.project}, ${turn.timestamp.slice(0, 10)}]**\n`
+        + `  "${turn.asked.replace(/\s+/g, ' ')}..."\n  Lines ${turn.line_start}-${turn.line_end} in ${turn.archive_path}\n\n`).join('')}`
+        + (indexed > newest.length ? `_…and ${indexed - newest.length} more source exchanges (the newest ${newest.length} are shown)._\n\n` : '')
+        + (indexed < named.length ? `_${named.length - indexed} recorded source ids are no longer in the index._\n\n` : '');
+}
+export function formatFactTrace(db, embedding, params) {
+    const { results } = searchFactsForQuery(db, params.query, embedding, { project: params.project, limit: params.limit, threshold: 0.5 });
+    if (results.length === 0)
         return 'No matching facts found to trace.';
-    }
-    let output = `# Fact Provenance Trace\n\nQuery: "${params.query}"\n\n`;
-    // One statement per fact for its sources, however many ids it records (a fact can carry thousands):
-    // how many of them are still indexed, and the newest few with a 200-char look at the question.
-    const sourceCount = db.prepare(`SELECT COUNT(*) AS n FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`);
-    const sourceRows = db.prepare(`
-    SELECT project, timestamp, substr(user_message, 1, 200) AS user_head, archive_path, line_start, line_end
-    FROM exchanges
-    WHERE id IN (SELECT value FROM json_each(?))
-    ORDER BY timestamp DESC, id
-    LIMIT ?
-  `);
-    for (const { fact, distance } of results) {
-        output += `## ${fact.fact}\n`;
-        output += `- Category: ${fact.category} | Scope: ${fact.scope_type}\n`;
-        output += `- Similarity: ${similarityOf(distance)} | Consolidated count: ${fact.consolidated_count}\n`;
-        output += `- Created: ${fact.created_at}\n`;
-        // Trace back to source exchanges
-        const sourceIds = [...new Set(fact.source_exchange_ids ?? [])];
-        if (sourceIds.length > 0) {
-            const idsJson = JSON.stringify(sourceIds);
-            const indexed = sourceCount.get(idsJson).n;
-            const shown = sourceRows.all(idsJson, TRACE_MAX_SOURCES);
-            output += `\n### Source Conversations\n\n`;
-            for (const exchange of shown) {
-                output += `- **[${exchange.project}, ${exchange.timestamp.slice(0, 10)}]**\n`;
-                output += `  "${exchange.user_head.replace(/\s+/g, ' ')}..."\n`;
-                output += `  Lines ${exchange.line_start}-${exchange.line_end} in ${exchange.archive_path}\n\n`;
-            }
-            if (indexed > shown.length) {
-                output += `_…and ${indexed - shown.length} more source exchanges (the newest ${shown.length} are shown)._\n\n`;
-            }
-            if (indexed < sourceIds.length) {
-                output += `_${sourceIds.length - indexed} recorded source ids are no longer in the index._\n\n`;
-            }
-        }
-        else {
-            output += `\n_Source exchanges not available._\n\n`;
-        }
-        // Show ontology context
-        const revisions = getRevisions(db, fact.id);
-        if (revisions.length > 0) {
-            output += `### Revision History\n\n`;
-            for (const rev of revisions) {
-                output += `- ${rev.created_at.slice(0, 10)}: "${rev.previous_fact}" → "${rev.new_fact}" (${rev.reason})\n`;
-            }
-            output += '\n';
-        }
-        // Show graph relations — within the traced project's scope, a few, short.
-        const related = summarizeRelated(getRelatedFacts(db, fact.id, 1, RELATED_DECAY, RELATED_MIN_RELEVANCE, params.project));
-        if (related.shown.length > 0) {
-            output += `### Related Facts (1-hop)\n\n`;
-            for (const rel of related.shown)
-                output += `- **[${rel.relationType}]** ${rel.text}\n`;
-            if (related.omitted > 0)
-                output += `- _…and ${related.omitted} more related facts (explore_graph lists them)._\n`;
-            output += '\n';
-        }
-    }
-    return output;
+    return `# Fact Provenance Trace\n\nQuery: "${params.query}"\n\n${results.map(({ fact, distance }) => {
+        const revisions = getRevisions(db, fact.id).map(({ created_at, previous_fact, new_fact, reason }) => `- ${created_at.slice(0, 10)}: "${previous_fact}" → "${new_fact}" (${reason})\n`).join('');
+        const { shown, omitted } = neighbours(db, fact, params.project);
+        const related = shown.map(({ relationType, text }) => `- **[${relationType}]** ${text}\n`).join('') + (omitted > 0 ? `- _…and ${omitted} ${MORE}` : '');
+        return `## ${fact.fact}\n- Category: ${fact.category} | Scope: ${fact.scope_type}\n`
+            + `- Similarity: ${similarity(distance)} | Consolidated count: ${fact.consolidated_count}\n- ${datesOf(fact)}\n${sourcesOf(db, fact)}`
+            + (revisions && `### Revision History\n\n${revisions}\n`) + (related && `### Related Facts (1-hop)\n\n${related}\n`);
+    }).join('')}`;
 }
-export function formatCrossProjectInsights(db, queryEmbedding, params) {
-    // Facts of OTHER projects only, decided inside the search: taking limit×3 neighbours and dropping the
-    // global and own-project ones afterwards left one result when 14 of the 15 nearest were global.
-    const { results } = searchFactsForQuery(db, params.query, queryEmbedding, {
-        project: params.currentProject,
-        scope: 'other-projects',
-        limit: params.limit,
-        threshold: 0.5,
-    });
-    if (results.length === 0) {
-        return `No cross-project insights found for "${params.query}". Similar decisions may not exist in other projects yet.`;
-    }
-    // Group by project
+export function formatCrossProjectInsights(db, embedding, params) {
+    const { query, currentProject: project, limit } = params;
+    const { results } = searchFactsForQuery(db, query, embedding, { project, scope: 'other-projects', limit, threshold: 0.5 });
+    if (results.length === 0)
+        return `No cross-project insights found for "${query}". Similar decisions may not exist in other projects yet.`;
     const byProject = new Map();
     for (const { fact, distance } of results) {
-        const proj = fact.scope_project || 'global';
-        if (!byProject.has(proj))
-            byProject.set(proj, []);
-        byProject.get(proj).push({ fact, distance });
+        const line = `- **[${fact.category}]** ${fact.fact} _(${percent(distance)}% relevant, ${saidOn(fact)})_\n`;
+        byProject.set(fact.scope_project, (byProject.get(fact.scope_project) ?? '') + line);
     }
-    let output = `# Cross-Project Insights\n\nQuery: "${params.query}"\nExcluding: ${params.currentProject}\n\n`;
-    for (const [project, facts] of byProject) {
-        output += `## Project: ${project}\n\n`;
-        for (const { fact, distance } of facts) {
-            const similarity = Math.round(l2DistanceToSimilarity(distance) * 100);
-            output += `- **[${fact.category}]** ${fact.fact} _(${similarity}% relevant, ${fact.created_at.slice(0, 10)})_\n`;
-        }
-        output += '\n';
-    }
-    return output;
+    return `# Cross-Project Insights\n\nQuery: "${query}"\nExcluding: ${project}\n\n${[...byProject].map(([name, lines]) => `## Project: ${name}\n\n${lines}\n`).join('')}`;
 }
-export function formatGraphExploration(db, queryEmbedding, params) {
-    const { results: seedFacts } = searchFactsForQuery(db, params.query, queryEmbedding, { project: params.project ?? null, limit: 3, threshold: 0.5 });
-    if (seedFacts.length === 0) {
+/** The facts it begins with are of the project. What they are connected to is followed into others: that is what the tool is for. */
+export function formatGraphExploration(db, embedding, params) {
+    const { results: seeds } = searchFactsForQuery(db, params.query, embedding, { project: params.project ?? null, limit: 3, threshold: 0.5 });
+    if (seeds.length === 0)
         return `No facts found related to "${params.query}" to start graph exploration.`;
-    }
-    // Build domain/category maps
-    const domainMap = new Map(listDomains(db).map((d) => [d.id, d.name]));
-    const categoryMap = new Map(listCategories(db).map((c) => [c.id, { name: c.name, domainId: c.domain_id }]));
-    let output = `# Knowledge Graph Exploration\n\nSeed: "${params.query}" | Depth: ${params.hops} hops\n\n`;
-    const allDiscovered = new Set();
-    for (const { fact: seedFact, distance } of seedFacts) {
-        const similarity = Math.round(l2DistanceToSimilarity(distance) * 100);
-        const catInfo = seedFact.ontology_category_id ? categoryMap.get(seedFact.ontology_category_id) : undefined;
-        const domainName = catInfo ? (domainMap.get(catInfo.domainId) ?? '?') : '?';
-        const catName = catInfo ? catInfo.name : '?';
-        output += `## Seed: ${seedFact.fact}\n`;
-        output += `- [${domainName}/${catName}] ${seedFact.category} | ${similarity}% relevant\n\n`;
-        allDiscovered.add(seedFact.id);
-        // Multi-hop traversal (cross-project by design)
-        const related = getRelatedFacts(db, seedFact.id, params.hops);
-        if (related.length === 0) {
-            output += `_No connected facts found._\n\n`;
-            continue;
-        }
-        // Group by hop distance (approximate via order)
-        output += `### Connected Facts (${related.length} found, up to ${params.hops} hops)\n\n`;
-        // Most relevant first (getRelatedFacts order); a hub can have hundreds, each of any length.
-        let listed = 0;
-        let unlisted = 0;
-        for (const { fact: relFact, relation } of related) {
-            if (allDiscovered.has(relFact.id))
-                continue;
-            allDiscovered.add(relFact.id);
-            if (listed >= EXPLORE_MAX_CONNECTED) {
-                unlisted++;
-                continue;
-            }
-            listed++;
-            const relCatInfo = relFact.ontology_category_id ? categoryMap.get(relFact.ontology_category_id) : undefined;
-            const relDomain = relCatInfo ? (domainMap.get(relCatInfo.domainId) ?? '?') : '?';
-            const relCat = relCatInfo ? relCatInfo.name : '?';
-            output += `- **[${relation.relation_type}]** ${clipLine(relFact.fact, EXPLORE_FACT_CHARS)}\n`;
-            output += `  [${relDomain}/${relCat}] ${relFact.category} | ${relFact.created_at.slice(0, 10)}\n`;
-            if (relation.reasoning) {
-                output += `  _${clipLine(relation.reasoning, EXPLORE_FACT_CHARS)}_\n`;
-            }
-        }
-        if (unlisted > 0) {
-            output += `- _…and ${unlisted} more connected facts (search_facts finds them by meaning)._\n`;
-        }
-        output += '\n';
-    }
-    output += `\n_Total unique facts discovered: ${allDiscovered.size}_\n`;
-    return output;
+    const related = seeds.map(({ fact }) => getRelatedFacts(db, fact.id, { hops: params.hops }));
+    const places = placesOf(db, [...seeds, ...related.flat()].map(({ fact }) => fact));
+    const placeOf = ({ id }) => `[${places.get(id)?.domain ?? '?'}/${places.get(id)?.category ?? '?'}]`;
+    const discovered = new Set();
+    const lineOf = (one) => `- **[${relationOf(one)}]** ${clipLine(one.fact.fact, EXPLORE_FACT_CHARS)}\n`
+        + `  ${placeOf(one.fact)} ${one.fact.category} | ${saidOn(one.fact)}\n${one.relation.reasoning ? `  _${clipLine(one.relation.reasoning, EXPLORE_FACT_CHARS)}_\n` : ''}`;
+    const parts = seeds.map(({ fact, distance }, i) => {
+        discovered.add(fact.id);
+        const connected = related[i].filter(({ fact: { id } }) => !discovered.has(id));
+        for (const { fact: { id } } of connected)
+            discovered.add(id);
+        const [more, above] = [connected.length - EXPLORE_MAX_CONNECTED, related[i].length - connected.length];
+        return `## Seed: ${fact.fact}\n- ${placeOf(fact)} ${fact.category} | ${percent(distance)}% relevant\n\n${related[i].length === 0 ? '_No connected facts found._\n\n'
+            : `### Connected Facts (${related[i].length} found, up to ${params.hops} hops${above > 0 ? `; ${above} of them named above` : ''})\n\n${connected.slice(0, EXPLORE_MAX_CONNECTED).map(lineOf).join('')}`
+                + `${more > 0 ? `- _…and ${more} more connected facts (search_facts finds them by meaning)._\n` : ''}\n`}`;
+    });
+    return `# Knowledge Graph Exploration\n\nSeed: "${params.query}" | Depth: ${params.hops} hops\n\n${parts.join('')}\n_Total unique facts discovered: ${discovered.size}_\n`;
 }
-/** What the `graph_stats` tool answers: totals of the whole graph. */
-export function formatGraphStats(db) {
+/** The totals of the whole graph. They are counted in indexes, and once for as long as nothing changes. */
+export const formatGraphStats = (db) => whileUnchanged(db, 'graph stats', () => {
     const total = (from) => db.prepare(`SELECT COUNT(*) FROM ${from}`).pluck().get();
-    const list = (heading, rows, unit = '') => (rows.length === 0 ? ''
-        : `## ${heading}\n\n${rows.map(({ name, n }) => `- ${name}: ${n}${unit}\n`).join('')}\n`);
-    const rowsOf = (sql) => db.prepare(sql).all();
+    const counted = (sql) => db.prepare(sql).raw().all();
+    const list = (heading, rows, unit = '') => (rows.length === 0 ? '' : `## ${heading}\n\n${rows.map(([name, n]) => `- ${name}: ${n}${unit}\n`).join('')}\n`);
+    const domains = ontologyTree(db).map(({ name, categories }) => [name, categories.reduce((sum, { facts }) => sum + facts, 0)]);
     return `# Knowledge Graph Statistics
 
 | Metric | Count |
@@ -262,12 +145,8 @@ export function formatGraphStats(db) {
 | Revisions | ${total('fact_revisions')} |
 
 `
-        + list('Fact Categories', rowsOf('SELECT category AS name, COUNT(*) AS n FROM facts WHERE is_active = 1 GROUP BY category ORDER BY n DESC'))
-        + list('Top Domains', rowsOf(`
-      SELECT d.name AS name, COUNT(f.id) AS n FROM ontology_domains d
-      JOIN ontology_categories c ON c.domain_id = d.id
-      JOIN facts f ON f.ontology_category_id = c.id AND f.is_active = 1
-      GROUP BY d.id ORDER BY n DESC LIMIT 10
-    `), ' facts')
-        + list('Relation Types', rowsOf('SELECT relation_type AS name, COUNT(*) AS n FROM ontology_relations GROUP BY relation_type ORDER BY n DESC'));
-}
+        // The plus sign: grouped in the index of the categories, not looked up in the one of the active facts.
+        + list('Fact Categories', counted('SELECT category, COUNT(*) AS n FROM facts WHERE +is_active = 1 GROUP BY category ORDER BY n DESC'))
+        + list('Top Domains', domains.filter(([, facts]) => facts > 0).sort((a, b) => b[1] - a[1]).slice(0, 10), ' facts')
+        + list('Relation Types', counted('SELECT relation_type, COUNT(*) AS n FROM ontology_relations GROUP BY relation_type ORDER BY n DESC'));
+});

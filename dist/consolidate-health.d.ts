@@ -1,126 +1,58 @@
 import type Database from 'better-sqlite3';
-/** Keyset position `(created_at, id)` of the last fact the drain fully examined. */
-export interface ConsolidateCursor {
-    createdAt: string;
-    id: string;
-}
-export declare function consolidateCursorPath(): string;
-/**
- * The cursor file as it stands. `problem` is set when a file exists but cannot
- * be used (unreadable, not JSON — a legacy bare timestamp included — or the
- * wrong shape): the run then starts from the beginning, which costs the whole
- * walk again, and the caller must say so. No file is not a problem.
- */
-export declare function loadConsolidateCursor(): {
-    cursor: ConsolidateCursor | null;
+export declare const consolidateLockPath: () => string;
+export declare const consolidateHealthPath: () => string;
+/** A state file as it stands. `problem`: it is there and cannot be used, which the caller has to say. */
+interface Stored<T> {
+    value: T | null;
     problem: string | null;
-};
-/** The persisted cursor; null when absent, legacy or corrupt (= start from the beginning). */
-export declare function readConsolidateCursor(): ConsolidateCursor | null;
-/** Where a run starts, and what had to be said about the stored position. */
-export interface ConsolidateStart {
-    /** The start position (null = the beginning). Never ahead of `now`. */
-    cursor: ConsolidateCursor | null;
-    /** Why the cursor file could not be used (the run starts from the beginning), else null. */
-    problem: string | null;
-    /** The stored time, when it lay ahead of the clock and `cursor` was pulled back to `now`; else null. */
-    clampedFrom: string | null;
 }
+/** The next active facts to be compared, by id. */
+export declare const pendingFacts: (db: Database.Database, limit: number) => string[];
+export declare function moveConsolidationTo(db: Database.Database, factId: string): void;
+/** Tell those versions, which may be at work on the same database, how far everything is compared in their order. */
+export declare function leaveOldPosition(db: Database.Database): void;
 /**
- * Where the next run starts: the persisted cursor, else an explicit
- * LAST_CONSOLIDATED_AT (manual/scoped runs), else null — the beginning, so no
- * active fact is ever skipped.
- *
- * A stored time ahead of the clock (written while the clock was ahead) is
- * pulled back to `now`: left as it was, every fact created at the real time
- * sorts before it and is never pending. The worker writes the pulled-back
- * cursor to the file at the end of its run, so this happens once. Facts
- * created between the clock's return and that run are not driven by this pass
- * (they stay candidates of later facts) — the same accepted limit as a fact
- * imported with an old created_at (getAllNewFactsSince).
+ * Take the position of such a version over, once; LAST_CONSOLIDATED_AT stands in for one. A copy is none: a database
+ * without a position and with a copy is a backup that was put back, and older than the copy. What was stored before the
+ * first active fact after the position counts as compared. Returns what is wrong with a file that cannot be used: the
+ * walk then starts at the first fact.
  */
-export declare function consolidateStart(now: Date, env?: NodeJS.ProcessEnv): ConsolidateStart;
-/** consolidateStart's position alone (see there). */
-export declare function consolidateStartCursor(env?: NodeJS.ProcessEnv): ConsolidateCursor | null;
-/**
- * Whether any active fact lies after the cursor and not after `now` — the same
- * keyset predicate and time bound as the drain's getAllNewFactsSince, served by
- * idx_facts_active_created_id. Plain SQL only: it runs on the hook's read-only
- * handle, which has no sqlite-vec loaded.
- */
-export declare function hasPendingConsolidation(db: Database.Database, cursor: ConsolidateCursor | null, now?: Date): boolean;
-/** consolidator.ts's ConsolidationErrorKind, plus 'fatal': the run died outside any fact (DB open, lock). */
-export type ConsolidateFailureKind = 'internal' | 'transient' | 'deterministic' | 'unknown' | 'fatal';
-/** The failure a run ended held on. factId is null for a 'fatal' one. */
+export declare function adoptOldPosition(db: Database.Database): string | null;
+/** The failure a run ended on. 'fatal': the run died outside any fact. */
 export interface ConsolidateFailure {
     factId: string | null;
-    kind: ConsolidateFailureKind;
+    kind: 'internal' | 'transient' | 'deterministic' | 'unknown' | 'fatal';
     message: string;
 }
-/** state/fact-consolidate-health.json — present only while runs keep ending held. */
-export interface ConsolidateHealth {
-    /** When the current streak of held runs began. */
+/** state/fact-consolidate-health.json: there only while runs keep ending stuck. */
+export interface ConsolidateHealth extends ConsolidateFailure {
+    /** When the first of the runs in a row that ended stuck did so. */
     firstFailureAt: string;
     lastFailureAt: string;
-    /** Runs in a row that ended held without the cursor moving first. */
+    /** Runs in a row that ended stuck without getting anywhere first. */
     consecutiveFailures: number;
-    factId: string | null;
-    kind: ConsolidateFailureKind;
-    message: string;
-    /** No run before this time (backoff); null while the streak is short. */
+    /** No run before this time; null while the row is short. */
     nextAttemptAt: string | null;
-    /** Version that recorded the streak — a different version retries at once (it may carry the fix). */
     pluginVersion: string | null;
 }
-/** Held runs in a row that are retried on every start; from the next one on, attempts are spaced out. */
-export declare const CONSOLIDATE_BACKOFF_AFTER = 5;
-/** Wait before the next attempt: 0 up to the limit, then 5 min doubling per further failure, at most 6 h. */
-export declare function consolidateBackoffMs(consecutiveFailures: number): number;
-export declare function consolidateHealthPath(): string;
-/**
- * Read the health record. `problem` is set when a file exists but cannot be
- * used (unreadable, not JSON, wrong shape): the caller then starts a new
- * streak and must say so — a record that vanishes without a word would reset
- * the backoff unnoticed. Every field a consumer reads is checked here.
- */
-export declare function loadConsolidateHealth(): {
-    health: ConsolidateHealth | null;
-    problem: string | null;
-};
-/**
- * The record after a run. `failure` is the failure the run ended HELD on (null
- * when it ended any other way — nothing pending, budget reached, or a fact
- * skipped past); `progressed` is whether the cursor moved during the run.
- *
- *  - no held failure            → null (the record is removed)
- *  - held, cursor did not move  → the streak continues: count + 1
- *  - held after the cursor moved → a new streak of 1 (a different fact is stuck)
- */
-export declare function nextConsolidateHealth(prev: ConsolidateHealth | null, run: {
+/** So many runs in a row that ended stuck are followed by the next one at once. */
+export declare const RETRIED_AT_ONCE = 5;
+export declare const LONGEST_WAIT_MS: number;
+/** After that the wait doubles with every further one. */
+export declare const waitAfter: (failures: number) => number;
+export declare const loadConsolidateHealth: () => Stored<ConsolidateHealth>;
+/** The record after a run: none unless it ended stuck, and a new one when it got somewhere before that. */
+export declare function healthAfter(previous: ConsolidateHealth | null, { progressed, failure }: {
     progressed: boolean;
     failure: ConsolidateFailure | null;
 }, now: Date, pluginVersion: string | null): ConsolidateHealth | null;
-/** Write the record (atomically), or remove it for null. Throws when it cannot — the caller logs that. */
 export declare function saveConsolidateHealth(health: ConsolidateHealth | null): void;
 /**
- * The time before which no run should start, or null when a run may start now.
- * A record written by another plugin version does not hold a run back: the
- * installed code changed, so the failure may be gone.
+ * How long the record says to wait: 'over' when it does not, or was written by another version, which may lack what
+ * this one fixes. 'unbelievable': longer than any wait recorded here, so the clock was ahead when it was written, and
+ * waiting for it would stop consolidation for as long as the clock was off.
  */
-export declare function consolidateBackoffUntil(health: ConsolidateHealth | null, now: Date, pluginVersion: string | null): string | null;
-/**
- * The recorded next-attempt time when consolidateBackoffUntil does not wait
- * for it because it lies further ahead of the clock than the longest wait
- * (same version only) — for the worker to log before it runs. null otherwise.
- */
-export declare function consolidateBackoffAheadOfClock(health: ConsolidateHealth | null, now: Date, pluginVersion: string | null): string | null;
-/**
- * Whether starting the consolidate worker is worth a process: not while a
- * backoff is running, and not when no active fact lies after the cursor. The
- * worker checks the backoff again itself (it can be started by hand).
- */
-export declare function consolidateWorkerGate(db: Database.Database, now: Date, pluginVersion: string | null, env?: NodeJS.ProcessEnv): {
-    start: boolean;
-    reason: string;
-};
-export declare function consolidateLockPath(): string;
+export declare function backoff(health: ConsolidateHealth | null, now: Date, pluginVersion: string | null): 'over' | 'running' | 'unbelievable';
+/** Why starting the worker now would be a wasted process, or null. A read-only handle without sqlite-vec will do. */
+export declare function reasonToSkipConsolidation(db: Database.Database, now: Date, pluginVersion: string | null): string | null;
+export {};

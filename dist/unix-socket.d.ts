@@ -1,16 +1,15 @@
-/** inode + times of a socket file — "is this still the file I probed". null when absent or not a socket. */
+/** Which file it is, to see later whether it still is. Null when there is none or it is not a socket. */
 export declare function socketIdentity(p: string): {
-    ino: number;
-    ctimeMs: number;
+    id: string;
     mtimeMs: number;
 } | null;
+/** Whether the name is taken, by a link to nowhere too. */
+export declare const nameExists: (p: string) => boolean;
+export type Listener = 'alive' | 'dead' | 'absent' | 'unknown';
+/** 'dead': a file nobody listens on, as far as one look can tell. 'unknown': no answer, or an error that says nothing. */
+export declare function probeSocket(p: string): Promise<Listener>;
 /**
- * Who is behind a socket path: 'alive' (a connect was accepted), 'dead'
- * (ECONNREFUSED — a file with no listener), 'absent' (no file), 'unknown'
- * (anything else, no answer in time included — never treated as dead).
+ * Remove a socket file nobody listens on: not a new one, refused twice with a pause between, and still the same file. Who
+ * calls this holds the lock beside it (`<socket>.lock`), so nobody binds the name anew between the last look and the removal.
  */
-export declare function probeSocket(p: string): Promise<'alive' | 'dead' | 'absent' | 'unknown'>;
-/** The same file as `before`, old enough, and nobody answers on it twice: then (and only then) it may be unlinked. */
 export declare function removeIfDead(p: string, minAgeMs: number): Promise<boolean>;
-/** Is the name itself there — a dangling symlink is still a name (existsSync follows the link and would say "gone"). */
-export declare function nameExists(p: string): boolean;

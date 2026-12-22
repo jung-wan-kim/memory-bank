@@ -1,65 +1,38 @@
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
-/**
- * MCP over one connection of the shared server's unix socket: newline-delimited JSON-RPC, the same framing as
- * stdio. The connection's first line (the hello) is not MCP and is handled before this transport exists; the
- * owner of the socket feeds every later line in through receive().
- */
+import { ErrorCode, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
+/** MCP over one connection of the shared server's socket. Its owner reads the lines and hands them to receive(). */
 export class SocketTransport {
     socket;
     onclose;
     onerror;
     onmessage;
-    /** Lines that arrived before the MCP server took the transport over. */
-    pending = [];
-    closed = false;
     constructor(socket) {
         this.socket = socket;
     }
-    async start() {
-        const pending = this.pending ?? [];
-        this.pending = null;
-        for (const line of pending)
-            this.deliver(line);
-    }
-    /** One line from the peer, without its newline. */
+    async start() { }
     receive(line) {
-        if (this.closed || line === '')
-            return;
-        if (this.pending !== null)
-            this.pending.push(line);
-        else
-            this.deliver(line);
-    }
-    deliver(line) {
-        let message;
+        let given = null;
         try {
-            message = JSONRPCMessageSchema.parse(JSON.parse(line));
+            given = JSON.parse(line);
         }
-        catch (error) {
-            this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+        catch { /* not a message, so there is nobody to answer */ }
+        const { success, data } = JSONRPCMessageSchema.safeParse(given);
+        if (success)
+            return this.onmessage?.(data);
+        const id = given?.id;
+        if (typeof id !== 'string' && typeof id !== 'number')
             return;
-        }
-        this.onmessage?.(message);
+        this.write({ jsonrpc: '2.0', id, error: { code: ErrorCode.InvalidRequest, message: 'not a valid request' } });
     }
     async send(message) {
-        // The session left while its call was running: there is nobody to answer.
-        if (this.closed || this.socket.destroyed)
-            return;
-        this.socket.write(JSON.stringify(message) + '\n');
+        this.write(message);
     }
     async close() {
-        if (this.closed)
-            return;
-        this.closed = true;
-        if (!this.socket.destroyed)
-            this.socket.end();
+        this.socket.destroySoon();
         this.onclose?.();
     }
-    /** The connection is gone (the owner of the socket saw it close). */
-    peerClosed() {
-        if (this.closed)
-            return;
-        this.closed = true;
-        this.onclose?.();
+    /** A session may leave while its call runs: then nobody waits for the answer. */
+    write(message) {
+        if (!this.socket.destroyed)
+            this.socket.write(`${JSON.stringify(message)}\n`);
     }
 }

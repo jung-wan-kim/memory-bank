@@ -27,10 +27,7 @@ export interface ConversationExchange {
     thinkingTriggers?: string;
     codingAgent?: string;
     toolCalls?: ToolCall[];
-    /**
-     * Set by the parser only (not stored on the row): where each assistant message starts inside
-     * `assistantMessage`, and the physical line of the transcript it came from, in order.
-     */
+    /** From the parser, not stored: where each message of the answer starts in `assistantMessage`, and its line in the transcript. */
     assistantLines?: Array<{
         start: number;
         line: number;
@@ -42,7 +39,7 @@ export interface MatchedPassage {
     /** Character range in the turn's stored message of that role. */
     start: number;
     end: number;
-    /** Physical line of the transcript message that holds it — null when it was never recorded. */
+    /** The line of the transcript that holds it, null when it is not known. */
     line: number | null;
     text: string;
 }
@@ -76,7 +73,6 @@ export interface MultiConceptResult {
 }
 export type FactCategory = 'decision' | 'preference' | 'pattern' | 'knowledge' | 'constraint';
 export type FactScopeType = 'global' | 'project';
-export type FactRelation = 'DUPLICATE' | 'CONTRADICTION' | 'EVOLUTION' | 'INDEPENDENT';
 export interface Fact {
     id: string;
     fact: string;
@@ -107,21 +103,12 @@ export interface FactRevision {
     source_exchange_id: string | null;
     created_at: string;
 }
-export interface FactSearchResult {
-    fact: Fact;
-    similarity: number;
-}
 export interface ExtractedFact {
     fact: string;
     fact_kr?: string;
     category: FactCategory;
     scope_type: FactScopeType;
     confidence: number;
-}
-export interface ConsolidationResult {
-    relation: FactRelation;
-    merged_fact: string;
-    reason: string;
 }
 export interface OntologyDomain {
     id: string;
@@ -154,18 +141,9 @@ export interface AvatarResponse {
         relevance: number;
     }>;
     confidence: number;
+    /** `relation`: what the fact is to the one it was found through (related-format.ts). */
     relatedDecisions: Array<{
         fact: Fact;
-        relation: RelationType;
-    }>;
-}
-export interface DomainTree {
-    domain: OntologyDomain;
-    categories: Array<{
-        category: OntologyCategory;
-        /** Active facts of the category, most confirmed first — at most the caller's per-category cap. */
-        facts: Fact[];
-        /** Active facts in the category, whatever was loaded into `facts`. */
-        factCount: number;
+        relation: string;
     }>;
 }

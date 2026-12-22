@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { privateDir } from './paths.js';
 import { isRunning, startedAfter } from './proc.js';
 import { messageOf } from './text.js';
 /** Older builds create the file first and write the pid next: one without a pid that is younger than this is held. */
@@ -15,7 +16,7 @@ function read(lock) {
     catch { /* not written yet */ }
     return { pid: Number(/\d+/.exec(text)?.[0] ?? 0), text, ageMs: Date.now() - stat.mtimeMs };
 }
-const isOwned = ({ pid, ageMs }) => (pid === 0 ? ageMs < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
+const isOwned = ({ pid, ageMs }) => (pid === 0 ? Math.abs(ageMs) < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
 const ownName = (lock) => `${lock}.${randomUUID()}.tmp`;
 /** What linking or renaming onto an existing lock fails with. Windows has its own codes, so there the lock is looked for. */
 const TAKEN = ['EEXIST', 'ENOTEMPTY', 'ENOTDIR'];
@@ -90,7 +91,7 @@ function takeOver(lock, dead, options = {}) {
 export function takeLock(lock, options = {}) {
     const mine = { acquired: true, release: () => release(lock) };
     try {
-        fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+        privateDir(path.dirname(lock));
         for (let look = 0; look < 2; look++) {
             if (create(lock, options))
                 return mine;

@@ -1,91 +1,48 @@
 import { createHash } from 'node:crypto';
+import { hasTable } from './sql.js';
 /**
- * Passage index over the conversations: every turn cut into short passages, each findable by its words.
- *
- * Why: a turn used to be found through ONE vector made from its first 2,000 characters (and of those the model
- * reads 512 tokens, about 1,000 Korean characters) and through a keyword index of whole words over the whole
- * turn. On the measured index 63% of the turns are longer than that window and in 43% of them the answer lay
- * outside it altogether; a Korean word with a particle attached was a different word; and the result showed the
- * first 200 characters of the question, so the answer itself was visible in 2% of the searches.
- *
- * What is stored:
- *  - `passage_owners`: one row per indexed turn (its exchange id under a small integer) with the version of the
- *    splitter that cut it. A turn without a row at PASSAGE_VERSION has not been cut yet; the search keeps using
- *    the whole-turn keyword index for it, so nothing is out of reach while a backfill runs.
- *  - `passages`: where each passage lies in the turn's stored messages (role + character range) and, when the
- *    transcript was read, the physical line of the message that holds it (`passage_owners.lines`: LINES_*).
- *  - `passage_texts`: one row per DISTINCT passage text. Skill bodies, pipeline prompts and pasted documents
- *    repeat across turns (a third of all passage text on the measured index), so a text is indexed once however
- *    many turns hold it - and a phrase of a prompt that was sent 134 times counts as one text in the ranking.
- *  - `passages_fts`: the keyword index over passageTerms(), keyed by passage_texts.id. No message text is
- *    copied: a passage is sliced out of `exchanges` when it is shown.
- *
- * Passages have no vectors of their own. That was built and measured first (docs/bench/2026-12-22-passages.md):
- * about an hour of CPU for this index and +3 points of Hit@10 over the ranking in passage-search.ts, which gets
- * more out of the one vector each turn already has.
- *
- * Consistency with code that does not know these tables (an older version sharing the database, a maintenance
- * command): deleting or replacing an `exchanges` row removes its passages through a trigger that touches
- * ordinary tables only. The index rows of a text no turn holds any more are removed by
- * collectUnusedPassageTexts().
+ * The passage index: every turn cut into short passages, each found by its words, so that a search can answer with the
+ * passage and not with the beginning of the turn. No text is copied - a passage is a range of a message in `exchanges`.
+ *  - `passage_owners`: a turn that has been cut, by which version of the rules, and the lines its answer is on;
+ *  - `passages`: its passages, in order;
+ *  - `passage_texts`: one row for a text, however many turns repeat it (a third of all passages are repeated prompts);
+ *  - `passages_fts`: the terms of each text, under the same id.
  */
-/** Whether the lines of a turn's passages are recorded: not looked up yet, recorded, or not to be had. */
-export const LINES_PENDING = 0;
-export const LINES_RECORDED = 1;
-/** The transcript is gone or unreadable, or does not hold the stored text at that place. */
-export const LINES_UNAVAILABLE = 2;
-/** Bump when splitPassages or passageTerms change what they return: turns cut by an older version are cut again. */
+/** Raise it when splitPassages or passageTerms return something else: every turn is cut again then. */
 export const PASSAGE_VERSION = 1;
-/**
- * A passage ends at the first paragraph / line / sentence end after half of the target, never past the max.
- * Measured at 200/280, 300/420, 360/480 and 480/640: the ranking is the same within noise, and the short ones
- * put the answer on the screen with about half the characters.
- */
 export const PASSAGE_TARGET_CHARS = 200; // configurable-ok: on-disk format, see PASSAGE_VERSION
 export const PASSAGE_MAX_CHARS = 280; // configurable-ok: on-disk format, see PASSAGE_VERSION
-const ROLE_CODE = { user: 0, assistant: 1 };
-export const roleOfCode = (code) => (code === 0 ? 'user' : 'assistant');
-/** Where a passage may end, best first: a blank line, a line end, a sentence end, a space. */
-const BREAKS = [/\n\s*\n/g, /\n/g, /[.!?。]["')\]]?\s/g, /\s/g];
 /**
- * Cut a message into passages: consecutive, trimmed, non-empty character ranges that together hold every
- * non-space character of it exactly once.
+ * `passage_owners.answers`: where in the answer each of its messages starts, and its line, as JSON; NULL until that was
+ * looked for. A passage can hold the end of one message and the whole of the next, so it has no line of its own.
  */
+export const LINES_UNAVAILABLE = '[]';
+/** Of a turn that has no passages: nothing is missing. */
+export const NO_PASSAGES = '';
+const ROLES = ['user', 'assistant'];
+/**
+ * Where a passage may end, best first: a blank line, a line end, a sentence end, a space, a sign. All of them are
+ * between words, so a word that is found by its pairs of characters loses none - but in a run of letters without any.
+ */
+const BREAKS = [/\n\s*\n/g, /\n/g, /[.!?]["')\]]?\s|[。！？]["')\]」』]?/g, /\s/g, /[^\p{L}\p{N}\p{M}\p{Cs}]/gu];
+/** How much of a full window becomes one passage: up to the first good break past the target, else to the last one before it. */
+function lengthOfPassage(window, target) {
+    for (const kind of BREAKS) {
+        const ends = Array.from(window.matchAll(kind), (found) => found.index + found[0].length).filter((end) => end >= target / 2);
+        if (ends.length > 0)
+            return ends.find((end) => end >= target) ?? ends[ends.length - 1];
+    }
+    return /[\uD800-\uDBFF]$/.test(window) ? window.length - 1 : window.length;
+}
+/** Cut a message: ranges in order that begin and end with a character that is no space, and together hold every such one. */
 export function splitPassages(text, target = PASSAGE_TARGET_CHARS, max = PASSAGE_MAX_CHARS) {
     const spans = [];
-    let at = 0;
-    while (at < text.length) {
-        while (at < text.length && /\s/.test(text[at]))
-            at++;
-        if (at >= text.length)
-            break;
-        let end = Math.min(text.length, at + max);
-        if (end < text.length) {
-            const window = text.slice(at, end);
-            let cut = 0;
-            for (const pattern of BREAKS) {
-                pattern.lastIndex = 0;
-                for (let m = pattern.exec(window); m; m = pattern.exec(window)) {
-                    const after = m.index + m[0].length;
-                    if (after >= target / 2)
-                        cut = after;
-                    if (after >= target)
-                        break;
-                }
-                if (cut > 0)
-                    break;
-            }
-            if (cut > 0)
-                end = at + cut;
-            // A hard cut must not split a surrogate pair: half of one is not valid text.
-            else if (/[\uD800-\uDBFF]/.test(text[end - 1]))
-                end--;
-        }
-        let last = end;
-        while (last > at && /\s/.test(text[last - 1]))
-            last--;
-        spans.push({ start: at, end: last });
-        at = end;
+    const nextStart = (from) => from + text.slice(from).search(/\S|$/);
+    for (let start = nextStart(0); start < text.length;) {
+        const window = text.slice(start, start + max);
+        const end = start + (start + max < text.length ? lengthOfPassage(window, target) : window.length);
+        spans.push({ start, end: start + text.slice(start, end).trimEnd().length });
+        start = nextStart(end);
     }
     return spans;
 }
@@ -93,142 +50,53 @@ export function splitPassages(text, target = PASSAGE_TARGET_CHARS, max = PASSAGE
 const UNSPACED = '\\p{Script=Hangul}\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}';
 const UNSPACED_START = new RegExp(`^[${UNSPACED}]`, 'u');
 const RUNS = new RegExp(`[${UNSPACED}]+|[^${UNSPACED}]+`, 'gu');
+/** All but letters and digits, and the letters that were marks in Unicode 6.1, by which the tokenizer of SQLite goes. */
+export const BETWEEN_WORDS = /(?:[^\p{L}\p{N}]|[\u19B0-\u19C0\u19C8\u19C9\u1CF2\u1CF3])+/u;
 export const isUnspaced = (word) => UNSPACED_START.test(word);
-/** The words of a text: lower-cased runs of letters and digits, cut where an unspaced script begins or ends. */
-export function passageWords(text) {
-    return text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).flatMap((word) => word.match(RUNS) ?? []);
-}
+/** The words of a text in lower case, cut where an unspaced script begins or ends. */
+export const passageWords = (text) => text.normalize('NFC').toLowerCase().split(BETWEEN_WORDS).flatMap((word) => word.match(RUNS) ?? []);
 /**
- * The index terms of one word. A Latin word or a number is one term. A Hangul run becomes its overlapping
- * two-character pieces: Korean attaches particles to the word ("설정을", "설정이") and writes compounds with or
- * without spaces, so whole words miss; the pieces of "설정" are in every form, and the ranking discounts the
- * pieces that are in every sentence. Chinese and Japanese runs are cut the same way. A single character stays.
+ * What a word is found by: itself, or its overlapping pairs of characters in an unspaced script. "설정을" and "설정이"
+ * have the pair of "설정", and the ranking makes little of the pairs that are in every sentence.
  */
 export function termsOfWord(word) {
     if (word.length === 1 || !isUnspaced(word))
         return [word];
     return Array.from({ length: word.length - 1 }, (_, i) => word.slice(i, i + 2));
 }
-/** The terms of a text, as the keyword index holds them and as a query is looked up. */
-export function passageTerms(text) {
-    return passageWords(text).flatMap(termsOfWord);
-}
-/** Identity of a passage text: white space folded, so a re-wrapped copy is the same text. */
-export function passageHash(text) {
-    return createHash('sha256').update(text.replace(/\s+/g, ' ').trim()).digest().subarray(0, 16);
-}
-export const PASSAGE_TABLES = ['passage_owners', 'passages', 'passage_texts', 'passages_fts'];
-const PASSAGE_TRIGGER_DDL = `
-  CREATE TRIGGER IF NOT EXISTS exchanges_passages_ad AFTER DELETE ON exchanges BEGIN
-    DELETE FROM passages WHERE owner IN (SELECT n FROM passage_owners WHERE exchange_id = old.id);
-    DELETE FROM passage_owners WHERE exchange_id = old.id;
-  END
-`;
-/** Whether the passage tables are in this database (an older database gets them on its next writable open). */
-export function hasPassageTables(db) {
-    return db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'passages_fts'`).get() !== undefined;
-}
-/** Create the passage tables. Idempotent; creates nothing that has to read existing rows. */
-export function ensurePassageTables(db) {
-    if (hasPassageTables(db))
-        return;
-    db.transaction(() => {
-        db.exec(`
-      CREATE TABLE IF NOT EXISTS passage_owners (
-        n INTEGER PRIMARY KEY,
-        exchange_id TEXT NOT NULL UNIQUE,
-        version INTEGER NOT NULL,
-        lines INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS passages (
-        owner INTEGER NOT NULL,
-        seq INTEGER NOT NULL,
-        role INTEGER NOT NULL,
-        char_start INTEGER NOT NULL,
-        char_end INTEGER NOT NULL,
-        line INTEGER,
-        text_id INTEGER NOT NULL,
-        PRIMARY KEY (owner, seq)
-      ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS idx_passages_text ON passages(text_id);
-      CREATE TABLE IF NOT EXISTS passage_texts (
-        id INTEGER PRIMARY KEY,
-        hash BLOB NOT NULL UNIQUE
-      );
-    `);
-        db.exec(PASSAGE_TRIGGER_DDL);
-        // Last: hasPassageTables() looks for this one, so a half-made set is made again.
-        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(terms, content='', contentless_delete=1, tokenize='unicode61')`);
-    }).immediate();
-}
-/** Cut one turn: its user message, then its answer. */
-export function passagesOfTurn(turn) {
-    const out = [];
-    const add = (role, message, lineAt) => {
-        for (const span of splitPassages(message)) {
-            const text = message.slice(span.start, span.end);
-            out.push({ ...span, role, line: lineAt(span.start), text, hash: passageHash(text) });
-        }
-    };
-    add('user', turn.userMessage, () => turn.userLine ?? null);
-    const lines = turn.assistantLines ?? [];
-    let i = 0;
-    add('assistant', turn.assistantMessage, (start) => {
-        while (i + 1 < lines.length && lines[i + 1].start <= start)
-            i++;
-        return lines[i]?.line ?? null;
-    });
-    return out;
-}
-/**
- * Store the passages of one indexed turn, replacing what was stored for it. Call inside the transaction that
- * writes (or has just read) the exchange row, so a turn and its passages are never seen apart.
- * `lines`: left out, it follows from the passages - recorded when each of them has its line.
- */
-export function writePassages(db, exchangeId, passages, lines = passages.every((p) => p.line !== null) ? LINES_RECORDED : LINES_PENDING) {
+/** The terms of a text, for the index and for a query. */
+export const passageTerms = (text) => passageWords(text).flatMap(termsOfWord);
+/** The same for texts that differ in white space only, which have the same terms; another one in each version. */
+export const passageHash = (text, version = PASSAGE_VERSION) => createHash('sha256').update(`${version} ${text.replace(/\s+/g, ' ').trim()}`).digest().subarray(0, 16);
+/** An older database that is only read has none. */
+export const hasPassageTables = (db) => hasTable(db, 'passages_fts');
+/** A text as it comes back from the database: half of a character is stored as U+FFFD. */
+export const asStored = (text) => text.replace(/\p{Surrogate}/gu, '\uFFFD');
+/** Cut a turn: the question, then the answer. */
+export const passagesOfTurn = ({ userMessage, assistantMessage }) => ROLES.flatMap((role) => {
+    const text = asStored(role === 'user' ? userMessage : assistantMessage);
+    return splitPassages(text).map((span) => ({ ...span, role, text: text.slice(span.start, span.end) }));
+});
+export const storedLines = (lines) => JSON.stringify(lines.map(({ start, line }) => [start, line]));
+/** Store the passages of a turn in the place of those it had, in the transaction that writes or has just read the turn. */
+export function writePassages(db, exchangeId, passages, lines) {
+    const answers = passages.length > 0 ? lines && storedLines(lines) : NO_PASSAGES;
     const owner = db.prepare(`
-    INSERT INTO passage_owners (exchange_id, version, lines) VALUES (?, ?, ?)
-    ON CONFLICT(exchange_id) DO UPDATE SET version = excluded.version, lines = excluded.lines
-    RETURNING n
-  `).get(exchangeId, PASSAGE_VERSION, lines).n;
+    INSERT INTO passage_owners (exchange_id, version, answers) VALUES (?, ?, ?)
+    ON CONFLICT(exchange_id) DO UPDATE SET version = excluded.version, answers = excluded.answers RETURNING n
+  `).pluck().get(exchangeId, PASSAGE_VERSION, answers);
     db.prepare('DELETE FROM passages WHERE owner = ?').run(owner);
-    const findText = db.prepare('SELECT id FROM passage_texts WHERE hash = ?');
+    const idOfText = db.prepare('SELECT id FROM passage_texts WHERE hash = ?').pluck();
     const addText = db.prepare('INSERT INTO passage_texts (hash) VALUES (?)');
     const addTerms = db.prepare('INSERT INTO passages_fts (rowid, terms) VALUES (?, ?)');
-    const addPassage = db.prepare('INSERT INTO passages (owner, seq, role, char_start, char_end, line, text_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    passages.forEach((p, seq) => {
-        let id = findText.get(p.hash)?.id;
+    const addPassage = db.prepare('INSERT INTO passages (owner, seq, role, char_start, char_end, text_id) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const [seq, { role, start, end, text }] of passages.entries()) {
+        const hash = passageHash(text);
+        let id = idOfText.get(hash);
         if (id === undefined) {
-            id = Number(addText.run(p.hash).lastInsertRowid);
-            addTerms.run(id, passageTerms(p.text).join(' '));
+            id = Number(addText.run(hash).lastInsertRowid);
+            addTerms.run(id, passageTerms(text).join(' '));
         }
-        addPassage.run(owner, seq, ROLE_CODE[p.role], p.start, p.end, p.line, id);
-    });
-}
-const UNUSED_TEXTS = 'SELECT t.id FROM passage_texts t WHERE NOT EXISTS (SELECT 1 FROM passages p WHERE p.text_id = t.id)';
-/** Whether the index holds a text no turn holds any more. */
-export function hasUnusedPassageTexts(db) {
-    return db.prepare(`${UNUSED_TEXTS} LIMIT 1`).get() !== undefined;
-}
-/**
- * Remove the index rows of texts no turn holds any more (their turns were deleted, replaced by a longer
- * snapshot, or cut again). At most `max` per call, in one short transaction; returns how many went.
- */
-export function collectUnusedPassageTexts(db, max = 2000) {
-    if (!hasPassageTables(db))
-        return 0;
-    if (!hasUnusedPassageTexts(db))
-        return 0;
-    const unused = db.prepare(`${UNUSED_TEXTS} LIMIT ?`);
-    return db.transaction(() => {
-        // Selected again under the write lock: a turn indexed meanwhile may hold the text by now.
-        const ids = unused.all(max);
-        const terms = db.prepare('DELETE FROM passages_fts WHERE rowid = ?');
-        const text = db.prepare('DELETE FROM passage_texts WHERE id = ?');
-        for (const { id } of ids) {
-            terms.run(id);
-            text.run(id);
-        }
-        return ids.length;
-    }).immediate();
+        addPassage.run(owner, seq, ROLES.indexOf(role), start, end, id);
+    }
 }

@@ -1,0 +1,38 @@
+import { inBatches, listOf } from './sql.js';
+/** The facts that name one of these exchanges, active or not. */
+export function factsNaming(db, ids) {
+    const found = [];
+    if (ids.size === 0)
+        return found;
+    const facts = db.prepare(`SELECT id, source_exchange_ids AS sources FROM facts WHERE source_exchange_ids IS NOT NULL AND source_exchange_ids <> '[]'`);
+    for (const fact of facts.iterate()) {
+        if (listOf(fact.sources).some((id) => ids.has(id)))
+            found.push(fact);
+    }
+    return found;
+}
+/**
+ * Make the facts and the fact revisions that name an exchange of `moved` name the one it maps to; returns how many
+ * facts changed. They are looked for without the write lock, which takes a read of every fact, and each one is read
+ * again when it is written: what another process has changed meanwhile must not go back.
+ */
+export function moveSources(db, moved) {
+    if (moved.size === 0)
+        return 0;
+    const read = db.prepare('SELECT source_exchange_ids FROM facts WHERE id = ?').pluck();
+    const write = db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ?');
+    let changed = 0;
+    inBatches(db, factsNaming(db, moved), ({ id }) => {
+        const sources = listOf(read.get(id));
+        if (!sources.some((source) => moved.has(source)))
+            return;
+        // Two rows of one turn become one entry.
+        write.run(JSON.stringify([...new Set(sources.map((source) => moved.get(source) ?? source))]), id);
+        changed++;
+    });
+    const revisions = db.prepare('SELECT id, source_exchange_id AS source FROM fact_revisions WHERE source_exchange_id IS NOT NULL')
+        .all();
+    const revise = db.prepare('UPDATE fact_revisions SET source_exchange_id = ? WHERE id = ? AND source_exchange_id = ?');
+    inBatches(db, revisions.filter(({ source }) => moved.has(source)), ({ id, source }) => revise.run(moved.get(source), id, source));
+    return changed;
+}

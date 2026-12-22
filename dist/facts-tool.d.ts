@@ -1,12 +1,11 @@
 import type Database from 'better-sqlite3';
 /**
- * Text of the fact tools (search_facts, trace_fact, cross_project_insights, explore_graph), given the query
- * embedding. Kept out of mcp-server.ts — that module starts the server when imported — so the tools' output
- * can be tested: what they filter, what they cap, and what they say they left out.
+ * What the fact tools answer, given the vector of the question. An answer has a size of its own, however much the
+ * database holds, and says what it leaves out.
  */
-/** Source conversations listed per traced fact (a fact can record thousands of source ids). */
+/** Conversations listed for a traced fact, which can name thousands. */
 export declare const TRACE_MAX_SOURCES = 5;
-/** Connected facts listed per seed in explore_graph, and the characters of each. */
+/** Connected facts listed for a seed of explore_graph, and the characters of each. */
 export declare const EXPLORE_MAX_CONNECTED = 20;
 export declare const EXPLORE_FACT_CHARS = 300;
 export interface FactSearchParams {
@@ -18,21 +17,22 @@ export interface FactSearchParams {
     include_revisions?: boolean;
     limit: number;
 }
-export declare function formatFactSearch(db: Database.Database, queryEmbedding: number[], params: FactSearchParams): string;
-export declare function formatFactTrace(db: Database.Database, queryEmbedding: number[], params: {
+export declare function formatFactSearch(db: Database.Database, embedding: number[], params: FactSearchParams): string;
+export declare function formatFactTrace(db: Database.Database, embedding: number[], params: {
     query: string;
     project: string;
     limit: number;
 }): string;
-export declare function formatCrossProjectInsights(db: Database.Database, queryEmbedding: number[], params: {
+export declare function formatCrossProjectInsights(db: Database.Database, embedding: number[], params: {
     query: string;
     currentProject: string;
     limit: number;
 }): string;
-export declare function formatGraphExploration(db: Database.Database, queryEmbedding: number[], params: {
+/** The facts it begins with are of the project. What they are connected to is followed into others: that is what the tool is for. */
+export declare function formatGraphExploration(db: Database.Database, embedding: number[], params: {
     query: string;
     hops: number;
     project?: string;
 }): string;
-/** What the `graph_stats` tool answers: totals of the whole graph. */
-export declare function formatGraphStats(db: Database.Database): string;
+/** The totals of the whole graph. They are counted in indexes, and once for as long as nothing changes. */
+export declare const formatGraphStats: (db: Database.Database) => string;

@@ -1,10 +1,11 @@
-/**
- * Embedding model identity, split out of embeddings.ts (2026-10-03) so that
- * modules needing only the version stamp — db.ts and fact-db.ts, and through
- * them the synchronous SessionStart hook — do not load @xenova/transformers
- * and its native onnxruntime/sharp bindings just to read a constant. The hook
- * blocks Claude's first response, so that import cost is paid at every
- * session start. embeddings.ts re-exports both names.
- */
+/** Which model makes the vectors and what of a turn it reads: apart from embeddings.ts, which loads the model's runtime. */
+export declare const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
 export declare const EMBEDDING_MODEL: string;
+/** Numbers above it are of models that a user chose. They are made of the name, so none of them is newer than another. */
+export declare const RELEASED_VERSIONS_MAX = 999;
+export declare function modelVersion(model: string): number;
 export declare const EMBEDDING_VERSION: number;
+/** The model takes 512 tokens; nothing after this many characters gets into a vector. */
+export declare const EMBEDDED_CHARS = 2000;
+/** What is embedded of a turn: turns for which it is the same have the same vector. */
+export declare const exchangeText: (user: string, assistant: string, tools?: readonly string[]) => string;

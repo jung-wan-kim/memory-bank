@@ -1,53 +1,13 @@
-import { hostSkipReason } from './inject-host-skip.js';
-/** Who called the hook — recorded in the inject log, never used for ranking. */
-export interface InjectRequestMeta {
-    client?: string;
-    entrypoint?: string;
-    /** Cold fallback only: why the daemon did not answer ('no-daemon', 'daemon-timeout', 'daemon-closed', 'daemon-error', 'socket-path-too-long'). */
-    fallback_reason?: string;
-    /**
-     * One id per hook run, sent to the daemon and used again by the fallback. When
-     * the client gives up, the daemon's line and the fallback line share it, so a
-     * block computed but never delivered is not counted as a second injection.
-     */
-    req_id?: string;
-    /** Which thin client made the hook request: the native binary or the node script (inject log only). */
-    client_impl?: 'native' | 'node';
-}
-export { hostSkipReason };
-/**
- * The block plus the ledger keys (fact id + text key, plus a revision key
- * when a previously delivered id changes its wording) that
- * mark it as shown in this session. Committing those keys is the job of
- * whoever DELIVERS the block: the daemon only computes it, and a client that
- * gave up waiting falls back to its own computation — when the daemon still
- * committed, the abandoned block's facts were recorded as shown though they
- * never reached the session, and stayed suppressed for the rest of it
- * (measured 2026-10-03: the fallback then injected 2 facts, deduped 6).
- *
- * `failed` marks a computation that threw (model load, DB). The block is empty
- * either way, but an empty failure must not reach the client as an empty
- * success — the daemon answers {ok:false} so the client tries its own path.
- */
+import { type InjectLogEntry } from './inject-log.js';
+/** Who asked, for the log. */
+export type InjectRequestMeta = Pick<InjectLogEntry, 'client' | 'entrypoint' | 'fallback_reason' | 'req_id' | 'client_impl'>;
 export interface InjectResult {
+    /** The block, '' when there is nothing to show. */
     context: string;
+    /** What the session's ledger has to say once the block is out. Whoever delivers the block writes it, after that. */
     ledgerKeys: string[];
+    /** Nothing is shown because something failed. */
     failed?: boolean;
 }
-/**
- * Compute the UserPromptSubmit context block for a prompt, WITHOUT recording it
- * in the session ledger (see InjectResult): top-K similar
- * facts gated by the probe baseline, expanded with 1-hop ontology relations,
- * deduped against the session ledger by id and by text. Repeated-prompt
- * detection runs only when MEMORY_BANK_REPEAT_DETECT=1. Returns '' when there
- * is nothing to inject.
- *
- * Shared by BOTH execution paths:
- *  - the warm in-process daemon inside the MCP server (embeddings already
- *    loaded → ~150ms), and
- *  - the cold fallback in scripts/inject-context.js (fresh node process,
- *    ~2.3s dominated by model load) used when no MCP server is running.
- *
- * `via` tags the inject log so the two paths stay distinguishable.
- */
+/** What to show with a prompt: facts near it that the session does not know yet. */
 export declare function computeInjectResult(userPrompt: string, project: string, via: 'daemon' | 'fallback', sessionId?: string, meta?: InjectRequestMeta): Promise<InjectResult>;

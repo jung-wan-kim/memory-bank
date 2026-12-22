@@ -1,48 +1,30 @@
+import type { Fact, OntologyRelation } from './types.js';
 /**
- * How the neighbours of a fact (1-hop relations) are listed in tool output.
- *
- * Every tool used to print all neighbours with their full text. That was fine at 1–2 relations per fact;
- * measured on the live graph one fact carried 106 neighbours and 76,620 characters, and a single
- * search_facts answer had 80 "Related" lines. The neighbours are context, not the answer: a few, short,
- * and the ones that change the reading of the fact (CONTRADICTS / SUPERSEDES) never among the hidden.
+ * How the neighbours of a fact are listed in what a tool answers: a few of them and short, since they are context and
+ * not the answer. The ones that change how the fact is to be read come first, so that one of them is left out only
+ * when there is no room for anything else.
  */
-/** Neighbours listed per fact. */
 export declare const RELATED_MAX_ITEMS = 5;
 /** Characters of one neighbour's text. */
 export declare const RELATED_MAX_CHARS = 160;
-export interface RelatedLine {
-    relationType: string;
-    /** Neighbour text, whitespace collapsed, at most `maxChars` characters (ends with … when clipped). */
-    text: string;
+interface Related {
+    fact: Pick<Fact, 'id' | 'fact'>;
+    relation: Pick<OntologyRelation, 'relation_type' | 'source_fact_id'>;
 }
-export interface RelatedSummary {
-    shown: RelatedLine[];
-    /** Neighbours left out by `maxItems`. */
-    omitted: number;
-}
-/** `text` on one line, at most `maxChars` characters (never ends on half a surrogate pair). */
-export declare function clipLine(text: string, maxChars: number): string;
-/**
- * The neighbours kept for one fact: CONTRADICTS and SUPERSEDES first, then the caller's order
- * (getRelatedFacts returns most relevant first), cut to `maxItems`.
- */
-export declare function pickRelated<T extends {
-    relation: {
-        relation_type: string;
-    };
-}>(related: ReadonlyArray<T>, maxItems?: number): {
+/** `text` on one line of at most `max` characters. */
+export declare const clipLine: (text: string, max: number) => string;
+/** What a neighbour is to the fact it is listed under: one that replaces it is not to be taken for one it replaced. */
+export declare const relationOf: ({ fact, relation }: Related) => string;
+/** The neighbours that are listed, otherwise in the order given, and how many are not. */
+export declare function pickRelated<T extends Related>(related: readonly T[]): {
     picked: T[];
     omitted: number;
 };
-/** The neighbours to print for one fact: pickRelated, each text clipped to `maxChars`. */
-export declare function summarizeRelated(related: ReadonlyArray<{
-    fact: {
-        fact: string;
-    };
-    relation: {
-        relation_type: string;
-    };
-}>, opts?: {
-    maxItems?: number;
-    maxChars?: number;
-}): RelatedSummary;
+export declare function summarizeRelated(related: readonly Related[]): {
+    shown: Array<{
+        relationType: string;
+        text: string;
+    }>;
+    omitted: number;
+};
+export {};

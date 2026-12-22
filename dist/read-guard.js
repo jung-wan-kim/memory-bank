@@ -1,24 +1,13 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 import { resolveArchiveFile } from './archive-io.js';
 /**
- * Which file the `read` tool may open.
- *
- * The tool takes a path from the model, and the model takes text from
- * anywhere, so the path is confined to the conversation roots (the archive and
- * Claude Code's projects dir). Two properties beyond "is it inside":
- *
- *  - A path outside the roots gets one answer, whether or not a file is there.
- *    Checking existence first turned the tool into a probe: "File not found"
- *    vs "Access denied" told the caller whether any `*.jsonl` on the machine
- *    existed.
- *  - The function returns the exact file that passed the check (symlinks
- *    resolved, plain or `.zst` variant chosen). Read that path with
- *    readResolvedArchiveFile() — a reader that chooses the variant again can
- *    open a file this function never looked at.
+ * Which file the `read` tool may open. Its path comes from a model, which takes text from anywhere, so it is confined
+ * to the folders conversations are in. A path outside of them gets one answer whether or not a file is there, or the
+ * tool would tell what files this machine has.
  */
 export const ACCESS_DENIED_MESSAGE = 'Access denied: path is outside the conversation archive';
-/** The path with symlinks resolved as far as it exists; the missing tail is appended unchanged. */
+/** The path without symbolic links as far as it exists; the rest of it is added as it is. */
 function realpathOfExisting(p) {
     let current = path.resolve(p);
     const rest = [];
@@ -35,49 +24,30 @@ function realpathOfExisting(p) {
         }
     }
 }
-function isInside(candidate, root) {
-    return candidate === root || candidate.startsWith(root + path.sep);
-}
 /**
- * The real path of the conversation file to read for `requestedPath`.
- *
- * A relative path is the caller's: it is resolved against `baseDir`, the working directory of the session
- * that asked — never against the directory of the process this runs in, which for a shared server is the
- * index dir and nobody's project. With no `baseDir` (the session could not read its own) a relative path is
- * refused.
- *
- * Throws: "Invalid file type" (not .jsonl / .jsonl.zst), ACCESS_DENIED_MESSAGE
- * (outside the roots — existing or not), "File not found" (inside, absent).
+ * The real path of the file to read for `requestedPath`: symbolic links followed, the compressed form when only that
+ * is there. Read exactly this file - whoever chooses the form again may open one that was not looked at here.
+ * `baseDir`: the working directory of the session that asks, which a relative path is meant in; null when that is not
+ * known. The directory this process runs in is another one, and nobody's.
  */
 export function resolveReadableConversation(requestedPath, allowedRoots, baseDir = null) {
     if (!path.isAbsolute(requestedPath) && baseDir === null) {
         throw new Error("a relative path cannot be resolved: this session's working directory could not be read — pass the absolute path a search result gave");
     }
-    // An absolute path resolves to itself (normalized); a relative one against the session's directory.
     const resolvedPath = path.isAbsolute(requestedPath) ? path.resolve(requestedPath) : path.resolve(baseDir, requestedPath);
-    if (!resolvedPath.endsWith('.jsonl') && !resolvedPath.endsWith('.jsonl.zst')) {
+    if (!/\.jsonl(\.zst)?$/.test(resolvedPath))
         throw new Error('Invalid file type: only .jsonl files are supported');
-    }
-    const roots = allowedRoots.map(realpathOfExisting);
-    // Where the path points, before asking whether anything is there: the directory decides.
-    const realDir = realpathOfExisting(path.dirname(resolvedPath));
-    if (!roots.some((root) => isInside(realDir, root))) {
-        throw new Error(ACCESS_DENIED_MESSAGE);
-    }
-    const resolvedFile = resolveArchiveFile(resolvedPath);
-    if (!resolvedFile) {
+    // A root that is no absolute path is a mistake in the list of agents' folders, and allows nothing.
+    const roots = allowedRoots.filter((root) => typeof root === 'string' && path.isAbsolute(root)).map(realpathOfExisting);
+    const checkInside = (real) => {
+        if (!roots.some((root) => real === root || real.startsWith(root + path.sep)))
+            throw new Error(ACCESS_DENIED_MESSAGE);
+    };
+    checkInside(realpathOfExisting(path.dirname(resolvedPath))); // before it is asked whether anything is there
+    const file = resolveArchiveFile(resolvedPath);
+    if (!file)
         throw new Error(`File not found: ${resolvedPath}`);
-    }
-    // The file itself (or the variant picked) may still be a link out of the roots.
-    const realFile = fs.realpathSync(resolvedFile);
-    if (!roots.some((root) => isInside(realFile, root))) {
-        throw new Error(ACCESS_DENIED_MESSAGE);
-    }
+    const realFile = fs.realpathSync(file);
+    checkInside(realFile); // the file can be a link out of the root as well
     return realFile;
-}
-/** A reversed line range is a mistake to report, not an empty conversation to return. */
-export function assertLineRange(startLine, endLine) {
-    if (startLine !== undefined && endLine !== undefined && startLine > endLine) {
-        throw new Error(`Invalid line range: startLine (${startLine}) is after endLine (${endLine})`);
-    }
 }

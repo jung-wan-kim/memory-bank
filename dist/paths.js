@@ -1,197 +1,67 @@
-import os from 'os';
-import path from 'path';
-import fs from 'fs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+/** The folder an environment keeps everything in: the first of these settings that has a value says which. Nothing is made. */
+export function superpowersDirOf(env) {
+    return env.MEMORY_BANK_CONFIG_DIR || env.PERSONAL_SUPERPOWERS_DIR
+        || path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.config'), 'superpowers');
+}
+export const indexDirOf = (env) => path.join(superpowersDirOf(env), 'conversation-index');
 /**
- * Ensure a directory exists, creating it if necessary
+ * Make a folder that nobody but its owner can look into, for in these is all that was ever said. One that is there
+ * stays as it is (file-perms.ts closes those of older versions). Throws when there can be none.
  */
-function ensureDir(dir) {
-    if (!fs.existsSync(dir)) {
-        // Owner-only: these directories hold the text of every indexed conversation (see file-perms.ts).
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    }
+export function privateDir(dir) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return dir;
 }
+export const getIndexDir = () => privateDir(indexDirOf(process.env));
+export const getArchiveDir = () => privateDir(process.env.TEST_ARCHIVE_DIR || path.join(superpowersDirOf(process.env), 'conversation-archive'));
+export const getDbPath = () => process.env.MEMORY_BANK_DB_PATH || process.env.TEST_DB_PATH || path.join(getIndexDir(), 'db.sqlite');
+/** Where Claude Code keeps its transcripts. */
+export const getProjectsDir = () => process.env.TEST_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
+const told = new Set();
 /**
- * Get the personal superpowers directory
- *
- * Precedence:
- * 1. MEMORY_BANK_CONFIG_DIR env var (if set, for testing)
- * 2. PERSONAL_SUPERPOWERS_DIR env var (if set)
- * 3. XDG_CONFIG_HOME/superpowers (if XDG_CONFIG_HOME is set)
- * 4. ~/.config/superpowers (default)
- */
-export function getSuperpowersDir() {
-    return ensureDir(superpowersDirOf(process.env));
-}
-/**
- * The directory an environment selects, by the precedence above — nothing is created. For code that has to
- * know where another process will keep its files (the relay, deciding which shared server to talk to).
- */
-export function superpowersDirOf(env) {
-    if (env.MEMORY_BANK_CONFIG_DIR)
-        return env.MEMORY_BANK_CONFIG_DIR;
-    if (env.PERSONAL_SUPERPOWERS_DIR)
-        return env.PERSONAL_SUPERPOWERS_DIR;
-    if (env.XDG_CONFIG_HOME)
-        return path.join(env.XDG_CONFIG_HOME, 'superpowers');
-    return path.join(env.HOME || os.homedir(), '.config', 'superpowers');
-}
-/** The index directory an environment selects — nothing is created (see superpowersDirOf). */
-export function indexDirOf(env) {
-    return path.join(superpowersDirOf(env), 'conversation-index');
-}
-/**
- * Get conversation archive directory
- */
-export function getArchiveDir() {
-    // Allow test override
-    if (process.env.TEST_ARCHIVE_DIR) {
-        return ensureDir(process.env.TEST_ARCHIVE_DIR);
-    }
-    return ensureDir(path.join(getSuperpowersDir(), 'conversation-archive'));
-}
-/**
- * Get conversation index directory
- */
-export function getIndexDir() {
-    getSuperpowersDir();
-    return ensureDir(indexDirOf(process.env));
-}
-/**
- * Get database path
- */
-export function getDbPath() {
-    // Allow test override with direct DB path
-    if (process.env.MEMORY_BANK_DB_PATH || process.env.TEST_DB_PATH) {
-        return process.env.MEMORY_BANK_DB_PATH || process.env.TEST_DB_PATH;
-    }
-    return path.join(getIndexDir(), 'db.sqlite');
-}
-/**
- * Get exclude config path
- */
-export function getExcludeConfigPath() {
-    return path.join(getIndexDir(), 'exclude.txt');
-}
-/**
- * Get the list of coding agent sources to sync from.
- * Default: Claude Code only. Additional agents configured via
- * MEMORY_BANK_AGENT_SOURCES env var (JSON) or agent-sources.json config file.
- *
- * Format: [{"name": "codex", "sourceDir": "/path/to/codex/conversations"}]
+ * The agents whose conversations are indexed: Claude Code, and those of MEMORY_BANK_AGENT_SOURCES or, without that, of
+ * agent-sources.json in the index folder: [{"name": "codex", "sourceDir": "/path/to/its/conversations"}].
  */
 export function getAgentSources() {
-    const home = os.homedir();
-    const defaultSources = [
-        { name: 'claude-code', sourceDir: path.join(home, '.claude', 'projects') },
-    ];
-    // Check env variable for additional sources
-    if (process.env.MEMORY_BANK_AGENT_SOURCES) {
-        try {
-            const extra = JSON.parse(process.env.MEMORY_BANK_AGENT_SOURCES);
-            return [...defaultSources, ...extra];
-        }
-        catch {
-            // Invalid JSON, use defaults only
-        }
+    const file = path.join(getIndexDir(), 'agent-sources.json');
+    const [where, text] = process.env.MEMORY_BANK_AGENT_SOURCES ? ['MEMORY_BANK_AGENT_SOURCES', process.env.MEMORY_BANK_AGENT_SOURCES]
+        : [file, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]'];
+    let more = [];
+    let isRight = false;
+    try {
+        const all = JSON.parse(text);
+        more = all.filter((one) => typeof one?.name === 'string' && path.isAbsolute(String(one.sourceDir)));
+        isRight = more.length === all.length;
     }
-    // Check for config file
-    const configPath = path.join(getIndexDir(), 'agent-sources.json');
-    if (fs.existsSync(configPath)) {
-        try {
-            const content = fs.readFileSync(configPath, 'utf-8');
-            const extra = JSON.parse(content);
-            return [...defaultSources, ...extra];
-        }
-        catch {
-            // Invalid config, use defaults only
-        }
+    catch { /* no list at all */ }
+    if (!isRight && !told.has(where)) {
+        console.error(`[memory-bank] ${where} should be a JSON list of {"name", "sourceDir": an absolute path}: what is not that is left out`);
+        told.add(where);
     }
-    return defaultSources;
+    return [{ name: 'claude-code', sourceDir: path.join(os.homedir(), '.claude', 'projects') }, ...more];
 }
-/**
- * Detect coding agent from a source directory path.
- * Returns the agent name if the path matches a known source, 'claude-code' otherwise.
- */
-export function detectCodingAgent(sourcePath) {
-    const sources = getAgentSources();
-    for (const source of sources) {
-        if (sourcePath.startsWith(source.sourceDir)) {
-            return source.name;
-        }
-    }
-    return 'claude-code';
+/** The projects that are not indexed: those of CONVERSATION_SEARCH_EXCLUDE_PROJECTS or, without that, of exclude.txt, one in a line. */
+export function getExcludedProjects() {
+    const file = path.join(getIndexDir(), 'exclude.txt');
+    const names = process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS?.split(',')
+        ?? (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((line) => !line.trim().startsWith('#')) : []);
+    return names.map((name) => name.trim()).filter(Boolean);
 }
-/**
- * Claude Code transcripts root (~/.claude/projects). TEST_PROJECTS_DIR
- * override matches the long-standing indexer test convention.
- */
-export function getProjectsDir() {
-    return process.env.TEST_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
-}
-/**
- * Reserved basename of the isolated working directory that llm.ts gives to
- * headless Agent SDK sessions (see LLM_WORKDIR in llm.ts). Every Haiku
- * classification call spawns a one-shot CLI session whose transcript lands in
- * ~/.claude/projects/<slug-of-that-cwd>/ — those slugs always end with this
- * name (current fixed dir and legacy mkdtemp variants alike). They are
- * ephemeral worker state, not knowledge: indexing them polluted the
- * conversation index with 6.4k exchanges (observed 2026-07-08).
- */
+/** The folder in which this plugin asks a model (llm.ts). The transcripts of that are no conversations of the user. */
 export const LLM_WORKDIR_BASENAME = 'memory-bank-llm';
+/** `project` is the name of a folder of transcripts: a path in which every "/" has become a "-". */
+export const isExcludedProject = (project, excluded = getExcludedProjects()) => excluded.includes(project) || `-${project}`.endsWith(`-${LLM_WORKDIR_BASENAME}`);
 /**
- * True if a project slug (directory name under ~/.claude/projects) must be
- * skipped by indexing/sync. Combines the user-configured exact-match list
- * with the built-in exclusion of the plugin's own LLM worker sessions.
- */
-export function isExcludedProject(project, excluded) {
-    const list = excluded ?? getExcludedProjects();
-    if (list.includes(project))
-        return true;
-    // Built-in: LLM worker session slugs (cwd path with '/' → '-'), e.g.
-    // -private-var-folders-…-T-memory-bank-llm or …-T-tmp-XXXX-memory-bank-llm.
-    return project === LLM_WORKDIR_BASENAME || project.endsWith(`-${LLM_WORKDIR_BASENAME}`);
-}
-/**
- * Exact leading text of the plugin's own Haiku worker prompts. Sessions from
- * BEFORE the fixed LLM workdir existed ran query() with the CALLER project's
- * cwd, so their transcripts sit in REAL project archives and can never be
- * excluded by slug — the slug is a legitimate project's. Content is the only
- * discriminator. Kept as full first sentences so a prefix can't match
- * ordinary human text by accident (measured pollution: 59,940 exchanges /
- * ~16% of one production corpus before this guard existed).
+ * How the prompts of this plugin begin. Old versions asked the model in the folder of the user's project, so of those
+ * transcripts only the text tells what they are. Whole sentences, so that nothing a person writes begins like one.
  */
 export const WORKER_PROMPT_PREFIXES = [
     'You are an expert at extracting long-term facts from conversations.', // fact-extractor
-    'You are an ontology classifier for technical decision facts.', // ontology batch classify
-    'You are analyzing relationships between technical decision facts.', // ontology relation detect
+    'You are an ontology classifier for technical decision facts.', // ontology-classifier
+    'You are analyzing relationships between technical decision facts.', // ontology-relations
     'Compare two facts and determine their relationship.', // consolidator
 ];
-/**
- * True if a user message is one of the plugin's own LLM worker prompts —
- * such an exchange is ephemeral worker state, never knowledge, and must not
- * be indexed (searchable) regardless of which project slug it sits under.
- */
-export function isWorkerPromptMessage(userMessage) {
-    if (!userMessage)
-        return false;
-    return WORKER_PROMPT_PREFIXES.some((p) => userMessage.startsWith(p));
-}
-/**
- * Get list of projects to exclude from indexing
- * Configurable via env var or config file
- */
-export function getExcludedProjects() {
-    // Check env variable first
-    if (process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS) {
-        return process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS.split(',').map(p => p.trim()).filter(p => p !== '');
-    }
-    // Check for config file
-    const configPath = getExcludeConfigPath();
-    if (fs.existsSync(configPath)) {
-        const content = fs.readFileSync(configPath, 'utf-8');
-        return content.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-    }
-    // Default: no exclusions
-    return [];
-}
+export const isWorkerPromptMessage = (message) => WORKER_PROMPT_PREFIXES.some((prefix) => message?.startsWith(prefix));

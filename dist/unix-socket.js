@@ -1,87 +1,50 @@
-import net from 'node:net';
 import fs from 'node:fs';
+import net from 'node:net';
 /**
- * Who is behind a unix socket path, and when its file may be removed.
- *
- * Shared by the inject daemon and the shared MCP server: both bind a name in the index dir that other
- * processes look up, and both meet the same three facts —
- *  - a killed server leaves its socket file behind, and nobody else removes it;
- *  - a server between bind() and listen() refuses connections exactly like a dead one, and so does a LIVE one
- *    whose accept queue is full for a moment (macOS);
- *  - libuv unlinks a socket BY NAME when its server closes — so removing a live server's file, or closing a
- *    server whose name another one has taken, deletes a socket somebody is using.
- * So a file is removed only when nobody answers on it twice, a second apart, it is not fresh, and it is still
- * the file that was probed.
+ * Who is behind the path of a unix socket, and when its file may go. A killed server leaves its file. A server refuses
+ * connections like a dead one while it is between bind() and listen(), and on macOS while its queue is full. And libuv
+ * unlinks a socket by name when its server closes, whoever has the name by then.
  */
 const PROBE_TIMEOUT_MS = 500;
-/**
- * How long after a first ECONNREFUSED a socket is probed again before it counts as dead. macOS answers
- * ECONNREFUSED for a live listener too while its accept queue is full (measured: queue of 1, server in a
- * synchronous stretch — 1 connect accepted, 11 of 12 simultaneous ones refused); by the second look the
- * stretch (embedding inference, a sqlite search: tens of ms) is over. Nobody waits for this — a dead file
- * costs a prompt nothing, a removed live one costs that session its fast path.
- */
+/** A queue that is full now has been read by then. */
 const DEAD_CONFIRM_MS = 1_000;
-/** inode + times of a socket file — "is this still the file I probed". null when absent or not a socket. */
+/** Which file it is, to see later whether it still is. Null when there is none or it is not a socket. */
 export function socketIdentity(p) {
-    try {
-        const st = fs.lstatSync(p);
-        return st.isSocket() ? { ino: st.ino, ctimeMs: st.ctimeMs, mtimeMs: st.mtimeMs } : null;
-    }
-    catch {
-        return null;
-    }
+    const stat = fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
+    return stat?.isSocket() ? { id: `${stat.ino} ${stat.ctimeNs}`, mtimeMs: Number(stat.mtimeMs) } : null;
 }
-/**
- * Who is behind a socket path: 'alive' (a connect was accepted), 'dead'
- * (ECONNREFUSED — a file with no listener), 'absent' (no file), 'unknown'
- * (anything else, no answer in time included — never treated as dead).
- */
+/** Whether the name is taken, by a link to nowhere too. */
+export const nameExists = (p) => fs.lstatSync(p, { throwIfNoEntry: false }) !== undefined;
+const REFUSALS = { ECONNREFUSED: 'dead', ENOENT: 'absent' };
+/** 'dead': a file nobody listens on, as far as one look can tell. 'unknown': no answer, or an error that says nothing. */
 export function probeSocket(p) {
     return new Promise((resolve) => {
-        let settled = false;
-        const done = (v) => {
-            if (settled)
-                return;
-            settled = true;
-            probe.destroy();
-            resolve(v);
-        };
         const probe = net.connect(p);
-        probe.setTimeout(PROBE_TIMEOUT_MS, () => done('unknown'));
-        probe.on('connect', () => done('alive'));
-        probe.on('error', (err) => done(err.code === 'ECONNREFUSED' ? 'dead' : err.code === 'ENOENT' ? 'absent' : 'unknown'));
+        const say = (answer) => { probe.destroy(); resolve(answer); };
+        probe.setTimeout(PROBE_TIMEOUT_MS, () => say('unknown'));
+        probe.once('connect', () => say('alive'));
+        probe.on('error', (error) => say(REFUSALS[error.code ?? ''] ?? 'unknown'));
     });
 }
-/** The same file as `before`, old enough, and nobody answers on it twice: then (and only then) it may be unlinked. */
+/**
+ * Remove a socket file nobody listens on: not a new one, refused twice with a pause between, and still the same file. Who
+ * calls this holds the lock beside it (`<socket>.lock`), so nobody binds the name anew between the last look and the removal.
+ */
 export async function removeIfDead(p, minAgeMs) {
     const before = socketIdentity(p);
-    if (!before || Date.now() - before.mtimeMs < minAgeMs)
+    // A time ahead of the clock is no age: the clock was set back since.
+    if (!before || Math.abs(Date.now() - before.mtimeMs) < minAgeMs || (await probeSocket(p)) !== 'dead')
         return false;
-    if ((await probeSocket(p)) !== 'dead')
-        return false;
-    // unref: this wait must not keep the MCP server's process alive.
     await new Promise((resolve) => { setTimeout(resolve, DEAD_CONFIRM_MS).unref(); });
     if ((await probeSocket(p)) !== 'dead')
         return false;
-    const now = socketIdentity(p);
-    if (!now || now.ino !== before.ino || now.ctimeMs !== before.ctimeMs)
-        return false; // replaced meanwhile
+    if (socketIdentity(p)?.id !== before.id)
+        return false;
     try {
         fs.unlinkSync(p);
-        return true;
     }
     catch {
         return false;
     }
-}
-/** Is the name itself there — a dangling symlink is still a name (existsSync follows the link and would say "gone"). */
-export function nameExists(p) {
-    try {
-        fs.lstatSync(p);
-        return true;
-    }
-    catch {
-        return false;
-    }
+    return true;
 }

@@ -1,366 +1,307 @@
-import fs from 'fs';
-import path from 'path';
-import { initDatabase, isExchangeCurrent, deleteExchanges } from './db.js';
-import { getArchiveDir, getExcludedProjects, isExcludedProject } from './paths.js';
-import { archiveFileExists, archiveTrailingBytes, canonicalArchiveName, removeArchiveFile, statArchiveFile, summaryPathFor, writeSummary } from './archive-io.js';
-import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { archiveFileExists, archiveTrailingBytes, removeArchiveFile, resolveArchiveFile, summaryPathFor, writeSummary } from './archive-io.js';
+import { listConversations } from './conversations.js';
+import { initDatabase } from './db.js';
+import { readJson, replaceFile } from './files.js';
 import { shouldIndexExchange } from './noise.js';
-import { backupExchangeRows, newBackupPath } from './row-backup.js';
-/**
- * The conversation files verify, repair and rebuild look at: every `.jsonl`
- * (plain or `.zst`, canonical name) directly inside a project folder of the
- * archive that is not excluded. Sub-folders are not descended into — rows
- * indexed from files below that level are never judged by this listing (their
- * file is checked on disk instead) and never re-created by a re-index.
- */
-export function listArchiveConversations(opts = {}) {
-    const archiveDir = getArchiveDir();
-    const out = [];
-    if (!fs.existsSync(archiveDir))
-        return out;
-    const excludedProjects = getExcludedProjects();
-    for (const project of fs.readdirSync(archiveDir)) {
-        if (isExcludedProject(project, excludedProjects)) {
-            opts.onExcludedProject?.(project);
-            continue;
-        }
-        const projectPath = path.join(archiveDir, project);
-        if (!fs.statSync(projectPath).isDirectory())
-            continue;
-        // Archive files may be compressed out-of-band (.jsonl.zst) — canonicalize
-        // to the .jsonl name the database stores.
-        const files = [...new Set(fs.readdirSync(projectPath)
-                .filter(f => f.endsWith('.jsonl') || f.endsWith('.jsonl.zst'))
-                .map(f => canonicalArchiveName(f)))];
-        for (const file of files)
-            out.push({ project, path: path.join(projectPath, file) });
-    }
-    return out;
-}
-export async function verifyIndex() {
-    const result = {
-        missingSummary: [],
-        notIndexed: [],
-        orphaned: [],
-        outdated: [],
-        corrupted: [],
-        trailingBytes: [],
-        totals: { exchanges: 0, conversations: 0, indexable: 0 }
-    };
-    const archiveDir = getArchiveDir();
-    // Find all conversation files
-    if (!fs.existsSync(archiveDir)) {
-        return result;
-    }
-    // Initialize database once for all checks
-    const db = initDatabase();
+import { getArchiveDir, getIndexDir, isExcludedProject, privateDir } from './paths.js';
+import { ownVersion } from './proc.js';
+import { copiesOfExchanges, deleteBackedUp, newBackupPath, writeRowBackup } from './row-backup.js';
+import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
+import { messageOf } from './text.js';
+/** The same by every path that leads to a file, and another one after any change of it. '' when nothing is to be seen there. */
+function stateOf(file) {
     try {
-        // One read of a file's rows gives both when it was last indexed and how far each indexed turn goes.
-        const rowsOfFile = db.prepare('SELECT line_start AS lineStart, line_end AS lineEnd, last_indexed AS lastIndexed FROM exchanges WHERE archive_path = ?');
-        const conversations = listArchiveConversations({
-            onExcludedProject: (project) => console.log("\nSkipping excluded project: " + project),
-        });
-        for (const { project, path: conversationPath } of conversations) {
-            result.totals.conversations++;
-            if (result.totals.conversations % 100 === 0) {
-                console.log(`  Checked ${result.totals.conversations} conversations...`);
-            }
-            // One pass: parse + exclusion markers. A file that cannot be read is
-            // "could not judge" — reported, and nothing else is concluded about it.
-            let indexable;
-            try {
-                const { exchanges, excluded } = await parseForIndex(db, conversationPath, project, { readOnly: true });
-                // The file was read to the end of its frames. Bytes after them that
-                // begin no frame were not read: counted, so they are not dropped unseen.
-                const tail = archiveTrailingBytes(conversationPath);
-                if (tail > 0)
-                    result.trailingBytes.push({ path: conversationPath, bytes: tail });
-                if (excluded)
-                    continue; // opted out: nothing to index, nothing to summarize
-                indexable = exchanges.filter(shouldIndexExchange);
-            }
-            catch (error) {
-                result.corrupted.push({
-                    path: conversationPath,
-                    error: error instanceof Error ? error.message : String(error)
-                });
-                continue;
-            }
-            // Nothing a repair would index or summarize (no exchange yet, or only
-            // worker prompts / machine noise): neither "missing" nor "not indexed".
-            // Counting these made repair plan one LLM summary per warm-up file.
-            if (indexable.length === 0)
-                continue;
-            result.totals.indexable++;
-            const summaryPath = summaryPathFor(conversationPath);
-            if (!archiveFileExists(summaryPath)) {
-                result.missingSummary.push({ path: conversationPath });
-            }
-            let lastIndexed = null;
-            const indexedEndOfTurn = new Map();
-            for (const row of rowsOfFile.all(conversationPath)) {
-                if (row.lastIndexed !== null && (lastIndexed === null || row.lastIndexed > lastIndexed))
-                    lastIndexed = row.lastIndexed;
-                if (row.lineEnd > (indexedEndOfTurn.get(row.lineStart) ?? -1))
-                    indexedEndOfTurn.set(row.lineStart, row.lineEnd);
-            }
-            if (lastIndexed === null) {
-                result.notIndexed.push({ path: conversationPath });
-                continue;
-            }
-            // Outdated, either way:
-            //  - modified after last_indexed AND holding an exchange the index
-            //    lacks. The mtime alone is not enough: indexing skips exchanges that
-            //    are already current, so a file that grew by a line that forms no
-            //    new exchange keeps its old last_indexed.
-            //  - the index holds a turn of this file only up to an earlier line than
-            //    the file does. The mtime says nothing here: a shorter copy of the
-            //    turn written AFTER the file last changed (a sync that had read the
-            //    file earlier) is newer than the file and still incomplete.
-            const fileStat = statArchiveFile(conversationPath);
-            const changedSince = fileStat !== null && fileStat.mtimeMs > lastIndexed && indexable.some(e => !isExchangeCurrent(db, e.id));
-            const shorterTurnIndexed = indexable.some(e => {
-                const indexedEnd = indexedEndOfTurn.get(e.lineStart);
-                return indexedEnd !== undefined && indexedEnd < e.lineEnd;
-            });
-            if (changedSince || shorterTurnIndexed) {
-                result.outdated.push({
-                    path: conversationPath,
-                    fileTime: fileStat?.mtimeMs ?? 0,
-                    dbTime: lastIndexed
-                });
-            }
-        }
-        console.log(`Verified ${result.totals.conversations} conversations.`);
-        if (result.trailingBytes.length > 0) {
-            // One line, no paths: these files are read (up to their last complete
-            // frame) and need no repair. A loop instead of Math.min(...sizes): the
-            // list can be long.
-            let smallest = Infinity;
-            let largest = 0;
-            for (const { bytes } of result.trailingBytes) {
-                if (bytes < smallest)
-                    smallest = bytes;
-                if (bytes > largest)
-                    largest = bytes;
-            }
-            console.log(`Compressed files with bytes after their last complete zstd frame: ${result.trailingBytes.length} ` +
-                `(${smallest} to ${largest} bytes each) — read up to that frame; the bytes after it are not a frame and are ignored`);
-        }
-        // Orphaned rows: the file each indexed path points at is checked ON DISK,
-        // path by path. The walk above only lists the top level of each project
-        // folder, while the index also holds deeper paths
-        // (<project>/<session>/subagents/agent-*.jsonl) — "not in my listing" once
-        // judged 131,380 rows (38% of one index) orphaned, 121,971 of them with
-        // their file sitting right there.
-        result.totals.exchanges = db.prepare('SELECT count(*) AS n FROM exchanges').get().n;
-        const indexedPaths = db.prepare('SELECT DISTINCT archive_path AS p FROM exchanges').all();
-        const idsOfPath = db.prepare('SELECT id FROM exchanges WHERE archive_path = ?');
-        for (const { p } of indexedPaths) {
-            if (archiveFileExists(p))
-                continue;
-            for (const row of idsOfPath.all(p)) {
-                result.orphaned.push({ uuid: row.id, path: p });
-            }
-        }
+        const { dev, ino, size, mtimeNs, ctimeNs } = fs.statSync(resolveArchiveFile(file) ?? file, { bigint: true });
+        return [dev, ino, size, mtimeNs, ctimeNs].join(' ');
     }
-    finally {
-        db.close();
+    catch {
+        return '';
     }
-    return result;
 }
-/** A count needs `yes` when it is over BOTH this share of the total and the floor. */
-export const REPAIR_THRESHOLD_RATIO = 0.05; // configurable-ok: documented repair confirmation policy
-/** Chosen, not measured: below this many items a share of a small index means nothing. */
-export const REPAIR_THRESHOLD_FLOOR = 20; // configurable-ok: documented repair confirmation policy
 /**
- * Summary (LLM) calls a repair starts without `yes`, whatever share of the
- * archive they are. Chosen, not measured: each call is a headless model
- * session of 10-14s, so 100 is about 20 minutes of account usage.
+ * The conversations of the archive, each under the path its rows have, and the paths in the index that are none of
+ * them. The archive can be reached by more than one path (a link to another disk), and read under another one a turn
+ * would get another id and a second row.
  */
-export const REPAIR_LLM_CALLS_MAX = 100; // configurable-ok: fixed ceiling before explicit confirmation
-function unique(paths) {
-    return [...new Set(paths)];
+export function archiveOf(db) {
+    const listing = listConversations(getArchiveDir());
+    // Written so that it is answered from the index over the agents: all the other rows are not looked at.
+    const agents = new Map(db.prepare(`SELECT DISTINCT archive_path, coding_agent FROM exchanges
+    WHERE coding_agent < 'claude-code' OR coding_agent > 'claude-code'`).raw().all());
+    /** `alsoAt`: other paths that rows of the file have. */
+    const files = new Map(listing.files.map((file) => [file.path, { ...file, agent: agents.get(file.path), alsoAt: [], state: stateOf(file.path) }]));
+    const byState = new Map([...files.values()].map((file) => [file.state, file]));
+    const indexed = new Set(db.prepare('SELECT DISTINCT archive_path FROM exchanges').pluck().all());
+    const elsewhere = [...indexed].filter((file) => !files.has(file)).filter((file) => {
+        const state = stateOf(file);
+        const same = state && byState.get(state);
+        if (!same)
+            return true;
+        same.agent ??= agents.get(file);
+        if (indexed.has(same.path))
+            same.alsoAt.push(file);
+        else
+            same.path = file;
+        return false;
+    });
+    return { ...listing, files: [...files.values()], elsewhere };
 }
-export function planRepair(issues, opts = {}) {
-    const reindex = unique([...issues.notIndexed.map(n => n.path), ...issues.outdated.map(o => o.path)]);
-    const summarize = opts.noSummaries
-        ? []
-        : unique([...issues.missingSummary.map(m => m.path), ...issues.outdated.map(o => o.path)]);
-    const plan = {
-        missingFileRows: issues.orphaned.length,
-        deleteRows: opts.pruneMissing ? issues.orphaned.length : 0,
-        reindexFiles: reindex.length,
-        summaryCalls: summarize.length,
-        totals: issues.totals,
-        overThreshold: [],
+async function contentsOf(db, file) {
+    const { exchanges, excluded, sessionId } = await parseForIndex(db, file.path, file.project, { readOnly: true });
+    return {
+        sessionId,
+        excluded,
+        /** The turns to be indexed: first line, last line, exchange id. */
+        turns: (excluded ? [] : exchanges.filter(shouldIndexExchange)).map((turn) => [turn.lineStart, turn.lineEnd, turn.id]),
+        /** The last line of any turn, also of one that is not indexed (a worker prompt, machine noise). */
+        lastLine: exchanges.at(-1)?.lineEnd ?? 0,
+        /** What follows the last complete zstd frame and is no frame. Nobody reads it. */
+        trailingBytes: archiveTrailingBytes(file.path),
     };
-    const check = (count, total, what, of, ceiling = Infinity) => {
-        // A total that is not a number (a hand-built result without it) is held to the floor, never to "no limit".
-        const share = Number.isFinite(total) ? Math.floor(total * REPAIR_THRESHOLD_RATIO) : 0;
-        const limit = Math.min(Math.max(REPAIR_THRESHOLD_FLOOR, share), ceiling);
-        if (count > limit) {
-            plan.overThreshold.push(`${what}: ${count} is over ${limit} (${REPAIR_THRESHOLD_RATIO * 100}% of ${total} ${of}, at least ${REPAIR_THRESHOLD_FLOOR}` +
-                (ceiling === Infinity ? ')' : `, at most ${ceiling})`));
-        }
-    };
-    check(plan.deleteRows, plan.totals.exchanges, 'rows to delete', 'indexed exchanges');
-    // Files and LLM calls are measured against the conversations that hold
-    // something to index — not every file in the archive. On the measured
-    // archive 272,274 files were walked and about 18,000 held a real exchange
-    // (the rest: agent warm-ups, observer files); 5% of all files was 13,613,
-    // a line no real count crossed, and 6,767 summary calls started unasked.
-    check(plan.reindexFiles, plan.totals.indexable, 'conversations to re-index', 'conversations with something to index');
-    check(plan.summaryCalls, plan.totals.indexable, 'summary (LLM) calls', 'conversations with something to index', REPAIR_LLM_CALLS_MAX);
-    return plan;
 }
-export function formatRepairPlan(plan, opts = {}) {
-    return [
-        'Repair plan:',
-        `  index rows whose file is gone: ${plan.missingFileRows}` + (plan.missingFileRows === 0 ? ''
-            : opts.pruneMissing ? ` — ${plan.deleteRows} will be backed up, then deleted (--prune-missing)`
-                : ' — kept (reported only; pass --prune-missing to back them up and delete them)'),
-        `  conversations to re-index: ${plan.reindexFiles}`,
-        `  summary (LLM) calls: ${plan.summaryCalls}` + (opts.noSummaries ? ' (--no-summaries)' : ''),
-        `  index size: ${plan.totals.exchanges} exchanges, ${plan.totals.conversations} archived conversations (${plan.totals.indexable} with something to index)`,
-    ];
-}
-/** Thrown before anything is changed when the plan is over a threshold and `yes` was not given. */
-export class RepairAbortedError extends Error {
-    plan;
-    constructor(plan) {
-        super(`repair stopped before changing anything — ${plan.overThreshold.join('; ')}. Re-run with --yes to go ahead.`);
-        this.plan = plan;
-        this.name = 'RepairAbortedError';
+const UNREAD = { sessionId: undefined, excluded: false, turns: [], lastLine: 0, trailingBytes: 0 };
+const contentsFile = () => path.join(getIndexDir(), 'state', 'verified-files.json');
+/** What was read so far, by this version of the code. When the file is lost or damaged, everything is read once more. */
+function remembered() {
+    try {
+        const state = readJson(contentsFile());
+        return state?.version === ownVersion() ? state.files : {};
+    }
+    catch {
+        return {};
     }
 }
-export async function repairIndex(issues, opts = {}) {
-    const plan = planRepair(issues, opts);
-    for (const line of formatRepairPlan(plan, opts))
+/**
+ * Read conversations to their end. One that has not changed since it was last read so is not read again, unless
+ * `fresh` asks for it: before rows are deleted that only the file can bring back.
+ */
+export async function readConversations(db, files, onRead, { fresh = false } = {}) {
+    const known = remembered();
+    const state = { version: ownVersion(), files: {} };
+    const conversations = [];
+    for (const file of files) {
+        const kept = known[file.path];
+        const isAsKept = !fresh && file.state !== '' && kept?.state === file.state;
+        const contents = isAsKept ? { ...kept, excluded: isSessionExcluded(db, kept.sessionId) }
+            : await contentsOf(db, file).catch((error) => ({ ...UNREAD, error: messageOf(error) }));
+        const agent = file.agent ?? kept?.agent; // an interrupted rebuild has left no row that says whose it is
+        conversations.push({ ...file, ...contents, agent });
+        if (contents.error === undefined && !contents.excluded)
+            state.files[file.path] = { ...contents, state: file.state, agent };
+        onRead(conversations.length);
+    }
+    try {
+        privateDir(path.dirname(contentsFile()));
+        replaceFile(contentsFile(), JSON.stringify(state));
+    }
+    catch (error) {
+        console.error(`What was read could not be noted, so the next run reads it all again: ${messageOf(error)}`);
+    }
+    return conversations;
+}
+/** The transcript of a sub-agent is part of its session, which has the summary. */
+const hasSummary = (file) => !file.split(path.sep).includes('subagents');
+/**
+ * Whether a conversation was deleted. A link to something that is not there (a disk that is not connected) says
+ * nothing about the files behind it, and a folder that must not be entered throws.
+ */
+function isGone(file) {
+    if ([file, `${file}.zst`].some((name) => fs.lstatSync(name, { throwIfNoEntry: false })))
+        return false;
+    return fs.statSync(path.dirname(file), { throwIfNoEntry: false }) !== undefined || isGone(path.dirname(file));
+}
+export async function verify(db) {
+    const { files, elsewhere, excluded, unreadable } = archiveOf(db);
+    for (const project of excluded)
+        console.log(`\nSkipping excluded project: ${project}`);
+    const conversations = await readConversations(db, files, (count) => { if (count % 100 === 0)
+        console.log(`  Checked ${count} conversations...`); });
+    console.log(`Verified ${conversations.length} conversations.`);
+    const trailingBytes = conversations.map((conversation) => conversation.trailingBytes).filter((bytes) => bytes > 0).sort((a, b) => a - b);
+    if (trailingBytes.length > 0) {
+        console.log(`Compressed files with bytes after their last complete zstd frame: ${trailingBytes.length} `
+            + `(${trailingBytes[0]} to ${trailingBytes.at(-1)} bytes each) — read up to that frame; the bytes after it are not a frame and are ignored`);
+    }
+    /** Without a summary, without a row, and with a turn that is not indexed or not to its end. */
+    const [missingSummary, notIndexed, outdated] = [[], [], []];
+    /** What could not be read. Nothing is concluded about it. */
+    const corrupted = [...unreadable];
+    let indexable = 0;
+    const isIndexed = db.prepare('SELECT 1 FROM exchanges WHERE id = ?');
+    const isIndexedLonger = db.prepare('SELECT 1 FROM exchanges WHERE archive_path = ? AND line_start = ? AND line_end > ?');
+    const idsOf = db.prepare('SELECT id FROM exchanges WHERE archive_path = ?').pluck();
+    for (const conversation of conversations) {
+        const { path: file, error, turns } = conversation;
+        if (error !== undefined)
+            corrupted.push({ path: file, error });
+        if (conversation.excluded || turns.length === 0)
+            continue; // nothing a repair would index or summarize
+        indexable++;
+        if (hasSummary(file) && !archiveFileExists(summaryPathFor(file)))
+            missingSummary.push(conversation);
+        const isComplete = turns.every(([first, last, id]) => isIndexed.get(id) || isIndexedLonger.get(file, first, last));
+        if (!isComplete)
+            (idsOf.get(file) ? outdated : notIndexed).push(conversation);
+    }
+    const orphaned = [];
+    // Whoever does not find the archive makes an empty one, so a disk that is not connected can look like this.
+    const isEmpty = unreadable.length === 0 && fs.readdirSync(getArchiveDir()).length === 0;
+    if (isEmpty && elsewhere.length > 0) {
+        corrupted.push({ path: getArchiveDir(), error: `empty, though ${elsewhere.length} conversation(s) of it are indexed — is its disk connected?` });
+    }
+    for (const file of isEmpty ? [] : elsewhere) {
+        if (unreadable.some((folder) => file.startsWith(folder.path + path.sep)))
+            continue; // said already
+        try {
+            if (isGone(file))
+                orphaned.push(...idsOf.all(file).map((uuid) => ({ uuid, path: file })));
+        }
+        catch (error) {
+            corrupted.push({ path: file, error: messageOf(error) });
+        }
+    }
+    const totals = { exchanges: db.prepare('SELECT count(*) FROM exchanges').pluck().get(), conversations: conversations.length, indexable };
+    return { missingSummary, notIndexed, outdated, orphaned, corrupted, trailingBytes, totals };
+}
+/** A plan is large when one of its numbers is over both this share of its total and the floor. Chosen, not measured. */
+export const REPAIR_THRESHOLD_RATIO = 0.05; // configurable-ok: documented repair confirmation policy
+export const REPAIR_THRESHOLD_FLOOR = 20; // configurable-ok: documented repair confirmation policy
+/** So many summaries are a large plan in any archive: each takes a model 10 to 14 s. */
+export const REPAIR_LLM_CALLS_MAX = 100; // configurable-ok: fixed ceiling before explicit confirmation
+/** What a repair would do, and what of it is so much that it has to be confirmed. */
+export function planRepair({ notIndexed, outdated, missingSummary, orphaned, totals }, { pruneMissing, noSummaries } = {}) {
+    const byPath = (found) => new Map(found.map((conversation) => [conversation.path, conversation]));
+    const reindex = byPath([...notIndexed, ...outdated]);
+    // The summary of one that is indexed again is stale.
+    const summarize = byPath(noSummaries ? [] : [...missingSummary, ...outdated.filter(({ path: file }) => hasSummary(file))]);
+    const fate = pruneMissing ? `${orphaned.length} will be backed up, then deleted (--prune-missing)`
+        : 'kept (reported only; pass --prune-missing to back them up and delete them)';
+    const lines = [
+        'Repair plan:',
+        `  index rows whose file is gone: ${orphaned.length}${orphaned.length > 0 ? ` — ${fate}` : ''}`,
+        `  conversations to re-index: ${reindex.size}`,
+        `  summary (LLM) calls: ${summarize.size}${noSummaries ? ' (--no-summaries)' : ''}`,
+        `  index size: ${totals.exchanges} exchanges, ${totals.conversations} archived conversations (${totals.indexable} with something to index)`,
+    ];
+    const overThreshold = [];
+    const check = (count, total, what, of, most = Infinity) => {
+        const share = Number.isFinite(total) ? Math.floor(total * REPAIR_THRESHOLD_RATIO) : 0;
+        const limit = Math.min(Math.max(REPAIR_THRESHOLD_FLOOR, share), most);
+        const ceiling = most === Infinity ? '' : `, at most ${most}`;
+        if (count <= limit)
+            return;
+        overThreshold.push(`${what}: ${count} is over ${limit} (${REPAIR_THRESHOLD_RATIO * 100}% of ${total} ${of}, at least ${REPAIR_THRESHOLD_FLOOR}${ceiling})`);
+    };
+    check(pruneMissing ? orphaned.length : 0, totals.exchanges, 'rows to delete', 'indexed exchanges');
+    // Not of all files: most of an archive can be warm-ups and observer sessions, and a share of those stops nothing.
+    check(reindex.size, totals.indexable, 'conversations to re-index', 'conversations with something to index');
+    check(summarize.size, totals.indexable, 'summary (LLM) calls', 'conversations with something to index', REPAIR_LLM_CALLS_MAX);
+    return { reindex, summarize, lines, overThreshold };
+}
+/** Nothing was changed: the plan is a large one and `yes` was not given. */
+export class RepairAbortedError extends Error {
+}
+/** Make the text index of the turns if it is marked as not built, as older versions leave it. The search does without it until then. */
+export function ensureTextIndex(db) {
+    if (db.prepare(`SELECT value FROM fts_meta WHERE key = 'exchanges_fts_built'`).pluck().get() === '1')
+        return;
+    db.transaction(() => {
+        db.exec(`INSERT INTO exchanges_fts(exchanges_fts) VALUES('rebuild')`);
+        db.prepare(`INSERT OR REPLACE INTO fts_meta (key, value) VALUES ('exchanges_fts_built', '1')`).run();
+    }).immediate();
+    console.log('Built the text index, which was marked as not built');
+}
+/** Back up and delete the rows whose file is still gone; the look at the archive may be minutes old. */
+function pruneMissingRows(db, orphaned) {
+    const ids = orphaned.filter((row) => isGone(row.path)).map((row) => row.uuid);
+    if (ids.length === 0)
+        return;
+    const file = newBackupPath('prune-missing');
+    const held = writeRowBackup(db, file, copiesOfExchanges(ids));
+    console.log(`Backed up ${held.exchanges} exchange row(s) and ${held.tool_calls} tool call(s) to ${file}`);
+    console.log(`Deleted ${deleteBackedUp(db, ids, file, { spare: (archived) => !isGone(archived) })} index row(s) whose archive file is gone`);
+}
+/** Write the summary of a conversation. That it fails never keeps the turns from being indexed. */
+async function summarize(db, file, turns, sessionId) {
+    const { summarizeConversation, REFUSED_SUMMARY } = await import('./summarizer.js');
+    const summaryPath = summaryPathFor(file);
+    try {
+        const summary = await summarizeConversation(turns);
+        if (isSessionExcluded(db, sessionId))
+            return;
+        if (summary === REFUSED_SUMMARY && archiveFileExists(summaryPath))
+            return console.log('  Summary refused, keeping the existing one');
+        writeSummary(summaryPath, summary);
+        console.log(`  Created summary: ${summary.split(/\s+/).length} words`);
+    }
+    catch (error) {
+        // A stale summary must go: while it is there nobody makes another.
+        if (!isSessionExcluded(db, sessionId))
+            removeArchiveFile(summaryPath);
+        console.error(`  Summary failed (re-indexing continues; the summary is redone later): ${messageOf(error)}`);
+    }
+}
+/**
+ * Index and summarize what `verify` has found missing. Returns the conversations with which that failed. A rebuild
+ * passes `addVectors`: it still has the vectors of most turns.
+ */
+export async function repair(db, issues, options = {}, addVectors) {
+    const plan = planRepair(issues, options);
+    for (const line of plan.lines)
         console.log(line);
-    if (plan.overThreshold.length > 0 && !opts.yes) {
-        throw new RepairAbortedError(plan);
+    if (plan.overThreshold.length > 0 && !options.yes) {
+        throw new RepairAbortedError(`repair stopped before changing anything — ${plan.overThreshold.join('; ')}. Re-run with --yes to go ahead.`);
     }
     console.log('Repairing index...');
-    // To avoid circular dependencies, we import the indexer functions dynamically
-    const { indexExchanges } = await import('./index-exchanges.js');
-    const { summarizeConversation, REFUSED_SUMMARY } = await import('./summarizer.js');
-    const outcome = {
-        plan, deletedRows: 0, backupPath: null, reindexedFiles: 0, indexedExchanges: 0,
-        summariesWritten: 0, skippedFiles: 0, failed: [],
-    };
+    ensureTextIndex(db);
+    if (options.pruneMissing)
+        pruneMissingRows(db, issues.orphaned);
+    else if (issues.orphaned.length > 0) {
+        console.log(`${issues.orphaned.length} index row(s) point at a file that is gone — kept (run with --prune-missing to back them up and delete them)`);
+    }
+    const { indexExchanges } = await import('./index-exchanges.js'); // brings the embedding runtime, which verify does without
+    const failed = [];
+    for (const { project, path: file, agent } of new Map([...plan.reindex, ...plan.summarize]).values()) {
+        console.log(`${plan.reindex.has(file) ? 'Re-indexing' : 'Summarizing'}: ${file}`);
+        try {
+            const { exchanges, excluded, sessionId } = await parseForIndex(db, file, project);
+            const turns = exchanges.filter(shouldIndexExchange);
+            const reason = (isExcludedProject(project) && 'excluded project') || (excluded && 'exclusion marker') || (turns.length === 0 && 'no exchanges');
+            if (reason) {
+                console.log(`  Skipped (${reason})`);
+                continue;
+            }
+            if (plan.summarize.has(file))
+                await summarize(db, file, turns, sessionId);
+            if (!plan.reindex.has(file) || isSessionExcluded(db, sessionId))
+                continue; // opted out while the model was at work
+            const { indexed, unchanged } = await indexExchanges(db, turns, { codingAgent: agent, vectorsLater: addVectors !== undefined });
+            await addVectors?.(turns.map((turn) => turn.id));
+            console.log(`  Indexed ${indexed} exchanges (${unchanged} already current)`);
+        }
+        catch (error) {
+            failed.push({ path: file, error: messageOf(error) });
+            console.error(`Failed to re-index ${file}:`, error);
+        }
+    }
+    if (issues.corrupted.length > 0) {
+        console.log('\n⚠️  Unreadable files (manual review needed):');
+        for (const { path: file, error } of issues.corrupted)
+            console.log(`  ${file}: ${error}`);
+    }
+    console.log(failed.length > 0 ? `⚠️  Repair finished with ${failed.length} failed conversation(s).` : '✅ Repair complete.');
+    return { failed };
+}
+async function withDatabase(work) {
     const db = initDatabase();
     try {
-        // Rows whose file is gone: only on request, and only after a backup that
-        // holds every row about to go.
-        if (opts.pruneMissing && issues.orphaned.length > 0) {
-            // Judge again right before deleting: verify may be minutes old, and a
-            // file that is back (re-synced, decompressed) keeps its rows.
-            const stillMissing = issues.orphaned.filter(o => !archiveFileExists(o.path));
-            if (stillMissing.length > 0) {
-                const ids = stillMissing.map(o => o.uuid);
-                const backupPath = newBackupPath('prune-missing');
-                const backedUp = backupExchangeRows(db, ids, backupPath);
-                console.log(`Backed up ${backedUp.exchanges} exchange row(s) and ${backedUp.toolCalls} tool call(s) to ${backupPath}`);
-                outcome.backupPath = backupPath;
-                outcome.deletedRows = deleteExchanges(db, ids);
-                console.log(`Deleted ${outcome.deletedRows} index row(s) whose archive file is gone`);
-            }
-        }
-        else if (issues.orphaned.length > 0) {
-            console.log(`${issues.orphaned.length} index row(s) point at a file that is gone — kept (run with --prune-missing to back them up and delete them)`);
-        }
-        // Re-index what is not indexed or outdated; summarize what has no summary
-        // (and, as before, refresh the summary of an outdated conversation).
-        const toReindex = new Set([...issues.notIndexed.map(n => n.path), ...issues.outdated.map(o => o.path)]);
-        const toSummarize = new Set(opts.noSummaries
-            ? []
-            : [...issues.missingSummary.map(m => m.path), ...issues.outdated.map(o => o.path)]);
-        const excludedProjects = getExcludedProjects();
-        const archiveDir = getArchiveDir();
-        for (const conversationPath of unique([...toReindex, ...toSummarize])) {
-            console.log(`${toReindex.has(conversationPath) ? 'Re-indexing' : 'Summarizing'}: ${conversationPath}`);
-            try {
-                // Extract project name from path
-                const relativePath = conversationPath.replace(archiveDir + path.sep, '');
-                const project = relativePath.split(path.sep)[0];
-                // The same guards sync applies: excluded project, exclusion marker,
-                // and (inside indexExchanges) worker prompts and machine noise.
-                if (isExcludedProject(project, excludedProjects)) {
-                    console.log(`  Skipped (excluded project)`);
-                    outcome.skippedFiles++;
-                    continue;
-                }
-                const { exchanges, excluded, sessionId } = await parseForIndex(db, conversationPath, project);
-                if (excluded) {
-                    console.log(`  Skipped (exclusion marker)`);
-                    outcome.skippedFiles++;
-                    continue;
-                }
-                const indexable = exchanges.filter(shouldIndexExchange);
-                if (indexable.length === 0) {
-                    console.log(`  Skipped (no exchanges)`);
-                    outcome.skippedFiles++;
-                    continue;
-                }
-                // Generate/update summary
-                // A failed summary must not block re-indexing the exchanges. The stale
-                // summary is removed (plain and compressed): kept, it would never be
-                // redone, since the file exists and the exchanges are indexed as current
-                // again. A missing one is written by the next sync while the source
-                // conversation is still in the projects dir, else by the next repair.
-                if (toSummarize.has(conversationPath)) {
-                    const summaryPath = summaryPathFor(conversationPath);
-                    try {
-                        const summary = await summarizeConversation(indexable);
-                        if (isSessionExcluded(db, sessionId)) {
-                            outcome.skippedFiles++;
-                            continue;
-                        }
-                        if (summary === REFUSED_SUMMARY && archiveFileExists(summaryPath)) {
-                            // An older summary of this conversation beats the refusal marker.
-                            console.log(`  Summary refused, keeping the existing one`);
-                        }
-                        else {
-                            writeSummary(summaryPath, summary);
-                            outcome.summariesWritten++;
-                            console.log(`  Created summary: ${summary.split(/\s+/).length} words`);
-                        }
-                    }
-                    catch (error) {
-                        if (!isSessionExcluded(db, sessionId))
-                            removeArchiveFile(summaryPath);
-                        console.error(`  Summary failed (re-indexing continues; the summary is redone later): ${error instanceof Error ? error.message : String(error)}`);
-                    }
-                }
-                // Index exchanges
-                if (toReindex.has(conversationPath)) {
-                    if (isSessionExcluded(db, sessionId)) {
-                        outcome.skippedFiles++;
-                        continue;
-                    }
-                    const indexed = await indexExchanges(db, indexable);
-                    outcome.reindexedFiles++;
-                    outcome.indexedExchanges += indexed.indexed;
-                    console.log(`  Indexed ${indexed.indexed} exchanges (${indexed.unchanged} already current)`);
-                }
-            }
-            catch (error) {
-                outcome.failed.push({ path: conversationPath, error: error instanceof Error ? error.message : String(error) });
-                console.error(`Failed to re-index ${conversationPath}:`, error);
-            }
-        }
+        return await work(db);
     }
     finally {
         db.close();
     }
-    // Report corrupted files (manual intervention needed)
-    if (issues.corrupted.length > 0) {
-        console.log('\n⚠️  Unreadable files (manual review needed):');
-        issues.corrupted.forEach(c => console.log(`  ${c.path}: ${c.error}`));
-    }
-    console.log(outcome.failed.length > 0
-        ? `⚠️  Repair finished with ${outcome.failed.length} failed conversation(s).`
-        : '✅ Repair complete.');
-    return outcome;
 }
+export const verifyIndex = () => withDatabase(verify);
+export const repairIndex = (issues, options) => withDatabase((db) => repair(db, issues, options));

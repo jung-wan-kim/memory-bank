@@ -1,32 +1,35 @@
-/**
- * Full-history analysis over the conversation index.
- *
- * Deterministic (no LLM) aggregation used by `memory-bank analyze` and the
- * `analyzing-all-conversations` skill: coverage, per-project rollups,
- * fact breakdowns, ontology domains, monthly timeline, and gap
- * recommendations (which backfills to run).
- */
-export interface ProjectRollup {
-    project: string;
+import Database from 'better-sqlite3';
+/** What is in the conversation index, counted without a model: `memory-bank analyze`, and what `stats` shares with it. */
+/** Read the index as it is at one moment. A database that is not there, or has no conversations table, is an empty one. */
+export declare function readIndex<T>(dbPath: string | undefined, read: (db: Database.Database) => T): T;
+/** Whether `memory-bank sync` writes a summary of a conversation: not of a sub-agent's transcript, nor of a session of Codex. */
+export declare const isMainConversation: (file: string) => boolean;
+/** What `analyze` and `stats` both tell. `main`: the conversations that get a summary; `summarized`: those of them that have it. */
+export declare function totalsOf(db: Database.Database): {
     conversations: number;
-    sessions: number;
+    main: number;
+    summarized: number;
+    dateRange: {
+        earliest: string;
+        latest: string;
+    } | undefined;
     exchanges: number;
-    facts: number;
-    firstActivity: string | null;
-    lastActivity: string | null;
-}
-export interface MonthlyActivity {
-    month: string;
-    exchanges: number;
-    sessions: number;
-}
-export interface AnalysisReport {
+    projects: number;
+    earliest: string | null;
+    latest: string | null;
+};
+/** The name of the folder Claude Code keeps the conversations of a project in, which `exchanges.project` has. */
+export declare const projectSlug: (project: string) => string;
+export type AnalysisReport = Awaited<ReturnType<typeof analyzeHistory>>;
+export declare function analyzeHistory(options?: {
+    dbPath?: string;
+    topProjects?: number;
+    timelineMonths?: number;
+}): Promise<{
     generatedAt: string;
     coverage: {
         totalConversations: number;
-        /** Conversations from main sessions (UUID-named files) */
         mainConversations: number;
-        /** Subagent transcripts (agent-*.jsonl) — no summaries by design */
         agentTranscripts: number;
         totalSessions: number;
         totalExchanges: number;
@@ -35,7 +38,6 @@ export interface AnalysisReport {
             earliest: string;
             latest: string;
         } | null;
-        /** retrying: 내부 실패 후 재시도 예산이 남아 아직 pending 인 세션 수 */
         extraction: {
             processed: number;
             seeded: number;
@@ -43,7 +45,6 @@ export interface AnalysisReport {
             retrying: number;
             pending: number;
         };
-        /** Summary coverage over main conversations only */
         summaries: {
             withSummary: number;
             withoutSummary: number;
@@ -52,40 +53,35 @@ export interface AnalysisReport {
     facts: {
         active: number;
         inactive: number;
-        byCategory: Array<{
+        byCategory: {
             category: string;
             count: number;
-        }>;
-        byScope: Array<{
+        }[];
+        byScope: {
             scope: string;
             count: number;
-        }>;
+        }[];
     };
-    domains: Array<{
+    domains: {
         domain: string;
         facts: number;
-    }>;
-    projects: ProjectRollup[];
-    timeline: MonthlyActivity[];
+    }[];
+    projects: {
+        facts: number;
+        exchanges: number;
+        sessions: number;
+        conversations: number;
+        firstActivity: string | null;
+        lastActivity: string | null;
+        project: string;
+    }[];
+    timeline: {
+        month: string;
+        exchanges: number;
+        sessions: number;
+    }[];
     recommendations: string[];
-}
-export interface AnalyzeOptions {
-    dbPath?: string;
-    topProjects?: number;
-    timelineMonths?: number;
-}
-/**
- * Convert a filesystem path to the Claude Code project slug used in the
- * `exchanges.project` column (e.g. /Users/me/app → -Users-me-app).
- * Uses the canonical slug rule from project-canon ('/', '.', '_' → '-').
- * Values that already look like slugs are returned unchanged.
- */
-export declare function projectSlug(project: string): string;
-/**
- * Whether an archive path is a main-session conversation (UUID-named file)
- * as opposed to a subagent transcript (agent-*.jsonl). Summaries are only
- * ever generated for main sessions.
- */
-export declare function isMainConversation(archivePath: string): boolean;
-export declare function analyzeHistory(options?: AnalyzeOptions): Promise<AnalysisReport>;
-export declare function formatAnalysisMarkdown(report: AnalysisReport): string;
+}>;
+/** A value from the database as the cell of a table: it must not end the cell or the row. The escape itself goes first. */
+export declare const mdCell: (value: string) => string;
+export declare function formatAnalysisMarkdown({ generatedAt, coverage, facts, domains, projects, timeline, recommendations }: AnalysisReport): string;

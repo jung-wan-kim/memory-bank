@@ -1,15 +1,8 @@
 /**
- * The working directory of THIS process, or null when it cannot be read (the directory was removed).
- *
- * Only a session's own process calls this — the stdio entry point and the relay, whose working directory is
- * the session's. Code that serves sessions (server-core and everything under it) must never import it:
- * test/server-scope-guard.test.ts keeps it out of that set.
+ * What only a session's own process can say: where it runs and how it writes dates. Code a shared server loads must
+ * not ask, its process belongs to no session (test/source-rules.test.ts).
  */
+/** The working directory of this process, or null when it cannot be read (it was removed). */
 export declare function ownCwd(): string | null;
-/**
- * The locale THIS process writes dates and numbers in — what Node made of the session's LANG / LC_*, read
- * back from Intl rather than worked out from those variables again. null when it cannot be told.
- *
- * A session's own process only, like ownCwd(): a shared server's default locale is nobody's.
- */
+/** The locale Node made of LANG and LC_*, or null when it is none that can be passed on. */
 export declare function ownLocale(): string | null;

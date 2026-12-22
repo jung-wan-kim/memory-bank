@@ -1,38 +1,24 @@
+import { RELEASED_VERSIONS_MAX } from './embedding-version.js';
 import { WORKER_PROMPT_PREFIXES } from './paths.js';
+/** The vector is of another model. One of a later release stays: a program of an older one would undo its work. */
+const ofAnotherModel = (row) => `(${row}.embedding_version < ? OR ${row}.embedding_version > max(?, ${RELEASED_VERSIONS_MAX}))`;
 /**
- * SQL predicate + bound params selecting exchanges the reembed worker must
- * (re)embed. Extracted from scripts/reembed-worker.js so this high-stakes
- * logic — a bug here silently makes tens of thousands of rows invisible to
- * semantic search, as happened before the missing-vector branch existed — is
- * unit-testable.
- *
- * Selects a row when EITHER:
- *   (a) its embedding_version is stale (model upgrade), OR
- *   (b) it has NO vec_exchanges row despite claiming the current version
- *       (stamp-vector mismatch — the version stamp lies; exact set-diff via the
- *       vec0 shadow `_rowids` table).
- * AND it is NOT one of the plugin's own worker-prompt exchanges (ephemeral
- * state that old-code sessions still index under real project slugs; without
- * this the (b) branch would "self-heal" pollution straight into vec_exchanges).
- *
- * The predicate references the exchanges table as alias `e`. Callers embed it
- * as `WHERE ${clause}` and pass `params` FIRST (before any trailing LIMIT etc).
- * `params` = [currentEmbeddingVersion, then (len, prefix) per worker prompt].
- *
- * @param currentEmbeddingVersion the version freshly-embedded rows are stamped with
- * @param prefixes worker-prompt leads to exclude (defaults to the real set;
- *        injectable for tests)
+ * The turns (`exchanges e`) that need a vector of model `version`: it is of another one, or not there, whatever the row
+ * says. The prompts of this plugin's own workers, which older versions put into the index, are to be found by nobody.
  */
-export function buildReembedPending(currentEmbeddingVersion, prefixes = WORKER_PROMPT_PREFIXES) {
-    const notWorker = prefixes.length
-        ? prefixes.map(() => 'substr(e.user_message, 1, ?) <> ?').join(' AND ')
-        : '1'; // no prefixes → exclude nothing
-    const clause = `(
-      e.embedding_version != ?
-      OR NOT EXISTS (SELECT 1 FROM vec_exchanges_rowids v WHERE v.id = e.id)
-    ) AND (${notWorker})`;
-    const params = [currentEmbeddingVersion];
-    for (const p of prefixes)
-        params.push(p.length, p);
-    return { clause, params };
+export function buildReembedPending(version, prefixes = WORKER_PROMPT_PREFIXES) {
+    return {
+        clause: `(${ofAnotherModel('e')} OR NOT EXISTS (SELECT 1 FROM vec_exchanges_rowids v WHERE v.id = e.id))`
+            + prefixes.map(() => ' AND substr(e.user_message, 1, length(?)) <> ?').join(''),
+        params: [version, version, ...prefixes.flatMap((prefix) => [prefix, prefix])],
+    };
+}
+/** The facts (`facts f`) that need vectors of model `version`: for the sentence, and for the Korean one when there is one. */
+export function buildFactReembedPending(version) {
+    return {
+        clause: `f.is_active = 1 AND (${ofAnotherModel('f')} OR f.embedding IS NULL
+      OR NOT EXISTS (SELECT 1 FROM vec_facts_rowids v WHERE v.id = f.id)
+      OR (f.fact_kr <> '' AND NOT EXISTS (SELECT 1 FROM vec_facts_kr_rowids k WHERE k.id = f.id)))`,
+        params: [version, version],
+    };
 }

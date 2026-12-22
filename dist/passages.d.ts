@@ -1,108 +1,64 @@
 import type Database from 'better-sqlite3';
 /**
- * Passage index over the conversations: every turn cut into short passages, each findable by its words.
- *
- * Why: a turn used to be found through ONE vector made from its first 2,000 characters (and of those the model
- * reads 512 tokens, about 1,000 Korean characters) and through a keyword index of whole words over the whole
- * turn. On the measured index 63% of the turns are longer than that window and in 43% of them the answer lay
- * outside it altogether; a Korean word with a particle attached was a different word; and the result showed the
- * first 200 characters of the question, so the answer itself was visible in 2% of the searches.
- *
- * What is stored:
- *  - `passage_owners`: one row per indexed turn (its exchange id under a small integer) with the version of the
- *    splitter that cut it. A turn without a row at PASSAGE_VERSION has not been cut yet; the search keeps using
- *    the whole-turn keyword index for it, so nothing is out of reach while a backfill runs.
- *  - `passages`: where each passage lies in the turn's stored messages (role + character range) and, when the
- *    transcript was read, the physical line of the message that holds it (`passage_owners.lines`: LINES_*).
- *  - `passage_texts`: one row per DISTINCT passage text. Skill bodies, pipeline prompts and pasted documents
- *    repeat across turns (a third of all passage text on the measured index), so a text is indexed once however
- *    many turns hold it - and a phrase of a prompt that was sent 134 times counts as one text in the ranking.
- *  - `passages_fts`: the keyword index over passageTerms(), keyed by passage_texts.id. No message text is
- *    copied: a passage is sliced out of `exchanges` when it is shown.
- *
- * Passages have no vectors of their own. That was built and measured first (docs/bench/2026-12-22-passages.md):
- * about an hour of CPU for this index and +3 points of Hit@10 over the ranking in passage-search.ts, which gets
- * more out of the one vector each turn already has.
- *
- * Consistency with code that does not know these tables (an older version sharing the database, a maintenance
- * command): deleting or replacing an `exchanges` row removes its passages through a trigger that touches
- * ordinary tables only. The index rows of a text no turn holds any more are removed by
- * collectUnusedPassageTexts().
+ * The passage index: every turn cut into short passages, each found by its words, so that a search can answer with the
+ * passage and not with the beginning of the turn. No text is copied - a passage is a range of a message in `exchanges`.
+ *  - `passage_owners`: a turn that has been cut, by which version of the rules, and the lines its answer is on;
+ *  - `passages`: its passages, in order;
+ *  - `passage_texts`: one row for a text, however many turns repeat it (a third of all passages are repeated prompts);
+ *  - `passages_fts`: the terms of each text, under the same id.
  */
-/** Whether the lines of a turn's passages are recorded: not looked up yet, recorded, or not to be had. */
-export declare const LINES_PENDING = 0;
-export declare const LINES_RECORDED = 1;
-/** The transcript is gone or unreadable, or does not hold the stored text at that place. */
-export declare const LINES_UNAVAILABLE = 2;
-/** Bump when splitPassages or passageTerms change what they return: turns cut by an older version are cut again. */
+/** Raise it when splitPassages or passageTerms return something else: every turn is cut again then. */
 export declare const PASSAGE_VERSION = 1;
-/**
- * A passage ends at the first paragraph / line / sentence end after half of the target, never past the max.
- * Measured at 200/280, 300/420, 360/480 and 480/640: the ranking is the same within noise, and the short ones
- * put the answer on the screen with about half the characters.
- */
 export declare const PASSAGE_TARGET_CHARS = 200;
 export declare const PASSAGE_MAX_CHARS = 280;
-export type PassageRole = 'user' | 'assistant';
-export declare const roleOfCode: (code: number) => PassageRole;
+/**
+ * `passage_owners.answers`: where in the answer each of its messages starts, and its line, as JSON; NULL until that was
+ * looked for. A passage can hold the end of one message and the whole of the next, so it has no line of its own.
+ */
+export declare const LINES_UNAVAILABLE = "[]";
+/** Of a turn that has no passages: nothing is missing. */
+export declare const NO_PASSAGES = "";
+declare const ROLES: readonly ["user", "assistant"];
+export type PassageRole = (typeof ROLES)[number];
 export interface PassageSpan {
     start: number;
     end: number;
 }
-/**
- * Cut a message into passages: consecutive, trimmed, non-empty character ranges that together hold every
- * non-space character of it exactly once.
- */
+/** Cut a message: ranges in order that begin and end with a character that is no space, and together hold every such one. */
 export declare function splitPassages(text: string, target?: number, max?: number): PassageSpan[];
+/** All but letters and digits, and the letters that were marks in Unicode 6.1, by which the tokenizer of SQLite goes. */
+export declare const BETWEEN_WORDS: RegExp;
 export declare const isUnspaced: (word: string) => boolean;
-/** The words of a text: lower-cased runs of letters and digits, cut where an unspaced script begins or ends. */
-export declare function passageWords(text: string): string[];
+/** The words of a text in lower case, cut where an unspaced script begins or ends. */
+export declare const passageWords: (text: string) => string[];
 /**
- * The index terms of one word. A Latin word or a number is one term. A Hangul run becomes its overlapping
- * two-character pieces: Korean attaches particles to the word ("설정을", "설정이") and writes compounds with or
- * without spaces, so whole words miss; the pieces of "설정" are in every form, and the ranking discounts the
- * pieces that are in every sentence. Chinese and Japanese runs are cut the same way. A single character stays.
+ * What a word is found by: itself, or its overlapping pairs of characters in an unspaced script. "설정을" and "설정이"
+ * have the pair of "설정", and the ranking makes little of the pairs that are in every sentence.
  */
 export declare function termsOfWord(word: string): string[];
-/** The terms of a text, as the keyword index holds them and as a query is looked up. */
-export declare function passageTerms(text: string): string[];
-/** Identity of a passage text: white space folded, so a re-wrapped copy is the same text. */
-export declare function passageHash(text: string): Buffer;
-export declare const PASSAGE_TABLES: readonly ["passage_owners", "passages", "passage_texts", "passages_fts"];
-/** Whether the passage tables are in this database (an older database gets them on its next writable open). */
-export declare function hasPassageTables(db: Database.Database): boolean;
-/** Create the passage tables. Idempotent; creates nothing that has to read existing rows. */
-export declare function ensurePassageTables(db: Database.Database): void;
-/** The messages of one turn, with the physical line each part of them came from when that is known. */
-export interface TurnText {
-    userMessage: string;
-    assistantMessage: string;
-    /** Line of the user message in the transcript. */
-    userLine?: number;
-    /** Where each assistant message starts in `assistantMessage`, and its line in the transcript, in order. */
-    assistantLines?: ReadonlyArray<{
-        start: number;
-        line: number;
-    }>;
-}
+/** The terms of a text, for the index and for a query. */
+export declare const passageTerms: (text: string) => string[];
+/** The same for texts that differ in white space only, which have the same terms; another one in each version. */
+export declare const passageHash: (text: string, version?: number) => Buffer;
+/** An older database that is only read has none. */
+export declare const hasPassageTables: (db: Database.Database) => boolean;
+/** A text as it comes back from the database: half of a character is stored as U+FFFD. */
+export declare const asStored: (text: string) => string;
 export interface PreparedPassage extends PassageSpan {
     role: PassageRole;
-    line: number | null;
     text: string;
-    hash: Buffer;
 }
-/** Cut one turn: its user message, then its answer. */
-export declare function passagesOfTurn(turn: TurnText): PreparedPassage[];
-/**
- * Store the passages of one indexed turn, replacing what was stored for it. Call inside the transaction that
- * writes (or has just read) the exchange row, so a turn and its passages are never seen apart.
- * `lines`: left out, it follows from the passages - recorded when each of them has its line.
- */
-export declare function writePassages(db: Database.Database, exchangeId: string, passages: readonly PreparedPassage[], lines?: number): void;
-/** Whether the index holds a text no turn holds any more. */
-export declare function hasUnusedPassageTexts(db: Database.Database): boolean;
-/**
- * Remove the index rows of texts no turn holds any more (their turns were deleted, replaced by a longer
- * snapshot, or cut again). At most `max` per call, in one short transaction; returns how many went.
- */
-export declare function collectUnusedPassageTexts(db: Database.Database, max?: number): number;
+/** Cut a turn: the question, then the answer. */
+export declare const passagesOfTurn: ({ userMessage, assistantMessage }: {
+    userMessage: string;
+    assistantMessage: string;
+}) => PreparedPassage[];
+/** Where in the answer of a turn each of its messages starts, and its line in the transcript, in order. */
+export type AnswerLines = ReadonlyArray<{
+    start: number;
+    line: number;
+}>;
+export declare const storedLines: (lines: AnswerLines) => string;
+/** Store the passages of a turn in the place of those it had, in the transaction that writes or has just read the turn. */
+export declare function writePassages(db: Database.Database, exchangeId: string, passages: readonly PreparedPassage[], lines?: AnswerLines): void;
+export {};

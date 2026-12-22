@@ -1,14 +1,18 @@
 import { hasTable } from './sql.js';
 import { messageOf } from './text.js';
 export const VEC_INT8_SCALE = 127; // configurable-ok: on-disk format
-export const FACT_VEC_INT8_SCALE = 600; // configurable-ok: on-disk format
-/** Table of the recorded scales. Written in the transaction that swaps a table, so the two change together. */
+/**
+ * As fine as the distances allow: sqlite-vec squares the difference of two bytes in 16 bits, so it must not be over
+ * 181, and no component of this model's vectors is beyond 0.21 on either side. Until 1.10 it was 600.
+ */
+export const FACT_VEC_INT8_SCALE = 430; // configurable-ok: on-disk format
+/** The scales, written in the transaction that swaps a table. */
 export const VEC_INT8_SCALE_TABLE = 'vec_int8_scale';
 export const FACT_VEC_TABLES = ['vec_facts', 'vec_facts_kr', 'vec_categories'];
-const VEC_TABLES = ['vec_exchanges', ...FACT_VEC_TABLES];
-/** The largest k a vec0 search takes; one more and it throws, so a caller that wants more has to stop here. */
+export const VEC_TABLES = ['vec_exchanges', ...FACT_VEC_TABLES];
+/** The largest k a vec0 search takes: one more and it throws. */
 export const VEC0_KNN_K_MAX = 4096;
-export const factVecTableDdl = (table, type, { ifNotExists = false } = {}) => `CREATE VIRTUAL TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${table} USING vec0(id TEXT PRIMARY KEY, embedding ${type}[384])`;
+export const factVecTableDdl = (table, type) => `CREATE VIRTUAL TABLE ${table} USING vec0(id TEXT PRIMARY KEY, embedding ${type}[384])`;
 /** From the table itself, never from a flag. A table that is not there yet will be made with bytes. */
 export function getVecTableDtype(db, table) {
     if (!VEC_TABLES.includes(table))
@@ -28,6 +32,8 @@ export function getVecQuant(db, table) {
         throw new Error(`${VEC_INT8_SCALE_TABLE}: invalid scale ${scale} for ${table}`);
     return { dtype, scale: scale ?? VEC_INT8_SCALE };
 }
+/** The numbers of a vector that is stored as floats. (The bytes are copied: they may begin at any address.) */
+export const floatsOf = (stored) => new Float32Array(new Uint8Array(stored).buffer);
 export function embeddingToVecBlob(embedding, { dtype, scale }) {
     const stored = dtype === 'int8'
         ? Int8Array.from(embedding, (x) => Math.max(-127, Math.min(127, Math.round(x * scale))))
@@ -36,24 +42,26 @@ export function embeddingToVecBlob(embedding, { dtype, scale }) {
 }
 /** The placeholder for a vector in a statement on such a table. */
 export const vecParamSql = ({ dtype }) => (dtype === 'int8' ? 'vec_int8(?)' : '?');
+/** Distances of stored bytes come back multiplied by the scale. */
 export const normalizeVecDistance = (distance, { scale }) => distance / scale;
-/** Cosine similarity of two vectors of length 1 with this distance (normalized first when the table holds bytes). */
+/** Cosine similarity of two vectors of length 1 with this distance. */
 export const l2DistanceToSimilarity = (distance) => 1 - (distance * distance) / 2;
 /**
- * Run a query on a vec table. A migration or a compaction can swap the table between the look at its format and the
- * query, so a failure is tried once more; a table that does not exist holds nothing.
+ * Look at the format of a vec table and ask it, both at one moment: a migration can swap it for one with another scale,
+ * and what is worked out with the old one is wrong unnoticed. A failure is tried once more; no table holds nothing.
  */
-function onVecTable(nothing, query) {
+function onVecTable(db, nothing, query) {
+    const ask = db.transaction(query);
     try {
-        return query();
+        return ask();
     }
     catch (error) {
-        return /no such table/i.test(messageOf(error)) ? nothing : query();
+        return /no such table/i.test(messageOf(error)) ? nothing : ask();
     }
 }
 /** The `k` rows nearest to `embedding` (at most VEC0_KNN_K_MAX), nearest first. */
 export function nearest(db, table, embedding, k) {
-    return onVecTable([], () => {
+    return onVecTable(db, [], () => {
         const quant = getVecQuant(db, table);
         const rows = db.prepare(`SELECT id, distance FROM ${table} WHERE embedding MATCH ${vecParamSql(quant)} ORDER BY distance LIMIT ?`)
             .all(embeddingToVecBlob(embedding, quant), k);
@@ -62,7 +70,7 @@ export function nearest(db, table, embedding, k) {
 }
 /** Distance of one stored vector to `embedding`, or null when `id` has none. */
 export function distanceTo(db, table, id, embedding) {
-    return onVecTable(null, () => {
+    return onVecTable(db, null, () => {
         const quant = getVecQuant(db, table);
         const distance = db.prepare(`SELECT vec_distance_l2(embedding, ${vecParamSql(quant)}) FROM ${table} WHERE id = ?`)
             .pluck().get(embeddingToVecBlob(embedding, quant), id);
@@ -71,20 +79,20 @@ export function distanceTo(db, table, id, embedding) {
 }
 /** The vector stored for `id`, or null. Stored again in the same table it is the same bytes. */
 export function storedVector(db, table, id) {
-    return onVecTable(null, () => {
+    return onVecTable(db, null, () => {
         const { dtype, scale } = getVecQuant(db, table);
         const blob = db.prepare(`SELECT embedding FROM ${table} WHERE id = ?`).pluck().get(id);
         if (!blob)
             return null;
-        const bytes = new Uint8Array(blob).buffer;
-        return dtype === 'int8' ? Array.from(new Int8Array(bytes), (x) => x / scale) : Array.from(new Float32Array(bytes));
+        return dtype === 'int8' ? Array.from(new Int8Array(new Uint8Array(blob).buffer), (x) => x / scale) : Array.from(floatsOf(blob));
     });
 }
-/** vec0 has no REPLACE. */
-export function putVector(db, table, id, embedding) {
-    const quant = getVecQuant(db, table);
+/** In a transaction that has the write lock: the format it reads must be the one the table has when it writes. */
+export const putVector = (db, table, id, embedding) => putBytes(db, table, id, embeddingToVecBlob(embedding, getVecQuant(db, table)));
+/** The same for bytes that are in the format of the table. vec0 has no REPLACE. */
+export function putBytes(db, table, id, bytes) {
     dropVector(db, table, id);
-    db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(quant)})`).run(id, embeddingToVecBlob(embedding, quant));
+    db.prepare(`INSERT INTO ${table} (id, embedding) VALUES (?, ${vecParamSql(getVecQuant(db, table))})`).run(id, bytes);
 }
 export function dropVector(db, table, id) {
     db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);

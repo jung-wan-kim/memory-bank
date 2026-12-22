@@ -5,5 +5,5 @@ export declare const oneLine: (text: string) => string;
 export declare function head(text: string, max: number): string;
 /** At most `max` characters; the last one is "…" when something is left out. */
 export declare const clip: (text: string, max: number) => string;
-/** Two sentences are the same sentence when this is the same. */
+/** Two sentences are the same sentence when this is the same: case, white space and the Unicode form do not count. */
 export declare const sentenceKey: (sentence: string) => string;
