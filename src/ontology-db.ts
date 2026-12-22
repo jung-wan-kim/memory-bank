@@ -120,14 +120,10 @@ export function placesOf(db: Database.Database, facts: readonly Fact[]): Map<str
 /** A category near a fact, and how many active facts it holds. */
 export interface CategoryHit { category: OntologyCategory; domainName: string; distance: number; facts: number }
 
-/**
- * `+is_active`, here and below: versions up to 1.7 bring the index of active facts back, and without statistics
- * SQLite would then read all of those for each category instead of the category's own.
- */
 export function searchSimilarCategories(db: Database.Database, embedding: number[], k = 20): CategoryHit[] {
   const read = db.prepare(`
     SELECT c.id, c.domain_id, c.name, c.description, c.created_at, d.name AS domain_name,
-           (SELECT COUNT(*) FROM facts WHERE ontology_category_id = c.id AND +is_active = 1) AS facts
+           (SELECT COUNT(*) FROM facts WHERE ontology_category_id = c.id AND is_active = 1) AS facts
     FROM ontology_categories c LEFT JOIN ontology_domains d ON d.id = c.domain_id WHERE c.id = ?`);
   return nearest(db, 'vec_categories', embedding, k).flatMap(({ id, distance }) => {
     const row = read.get(id) as (OntologyCategory & { domain_name: string | null; facts: number }) | undefined;

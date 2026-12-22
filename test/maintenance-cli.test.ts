@@ -570,10 +570,9 @@ describe('exchanges that should not have been indexed', () => {
         const copy = new Database(backup, { readonly: true });
         const left = list(db, 'SELECT id FROM exchanges');
         expect(left).toEqual(there.filter((id) => !polluted.includes(id as string) || (id === polluted[0] && left.includes(id))));
-        const heldTexts = list(copy, 'SELECT assistant_message FROM exchanges WHERE id = ?', polluted[0]);
-        if (!left.includes(polluted[0])) expect(heldTexts.includes('new')).toBe(isRewritten);
-        expect(new Set(heldTexts).size).toBe(heldTexts.length);
-        for (const id of polluted.filter((other) => other !== polluted[0])) expect(list(copy, 'SELECT id FROM exchanges WHERE id = ?', id)).toHaveLength(1);
+        const held = polluted.map((id) => list(copy, 'SELECT assistant_message FROM exchanges WHERE id = ?', id));
+        if (!left.includes(polluted[0])) expect(held[0].includes('new')).toBe(isRewritten);
+        for (const texts of held) expect([texts.length > 0, texts.length]).toEqual([true, new Set(texts).size]);
         expect(fs.readdirSync(path.dirname(backup))).toHaveLength(1);
         copy.close();
       }

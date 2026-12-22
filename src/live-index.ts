@@ -73,7 +73,7 @@ export function startLiveIndex({
           forSync.add(file);
           continue;
         }
-        const { indexed, errors } = await syncConversations(sources, { only: file, vectorsLater: true });
+        const { indexed, errors } = await syncConversations(sources, { only: file, vectorsLater: true, db: db() });
         if (indexed > 0 || errors.length > 0) forSync.add(file);
         for (const { error } of errors) log(`live index: ${path.basename(file)} is left to the next sync: ${error}`);
       }
@@ -114,6 +114,6 @@ export function startLiveIndex({
 /** For a server: of the agents on this machine, unless MEMORY_BANK_LIVE_INDEX=0 leaves it all to the syncs. */
 export function startLiveIndexOfServer(): LiveIndex | undefined {
   if (process.env.MEMORY_BANK_LIVE_INDEX === '0') return undefined;
-  const startSync = (): void => startDetached('dist/sync-cli.js', ['--index-only']);
+  const startSync = (): void => { startDetached('dist/sync-cli.js', ['--index-only']); };
   return startLiveIndex({ sources: conversationSources(), db: getSearchDb, startSync, log: (line) => console.error(`[memory-bank] ${line}`) });
 }

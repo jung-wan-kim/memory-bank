@@ -1638,17 +1638,6 @@
     "to": "FROM facts WHERE is_active = 1 GROUP BY 1"
   },
   {
-    "id": "all-active-facts-read-for-a-category",
-    "bugs": [
-      "B5-029"
-    ],
-    "test": "test/ontology.test.ts",
-    "name": "is asked about as it is written",
-    "source": "src/ontology-db.ts",
-    "from": "ontology_category_id = c.id AND +is_active = 1) AS facts",
-    "to": "ontology_category_id = c.id AND is_active = 1) AS facts"
-  },
-  {
     "id": "all-active-facts-read-for-a-neighbour",
     "bugs": [
       "B5-029"

@@ -415,7 +415,7 @@ describe('rebuild', () => {
       const [before, layer, state, inode] = [fullRows(db), keptLayer(db), dump(db), fs.statSync(m.dbFile).ino];
       const lost = before.filter(({ file, last }) => {
         const { isReadable, marked, spans: turns } = fates.get(file)!;
-        return !isReadable || (!marked && last > (turns.at(-1)?.last ?? 0));
+        return !isReadable || marked || last > (turns.at(-1)?.last ?? 0);
       });
 
       const wanted = [...fates].flatMap(([file, { marked, isReadable, spans: turns }]) =>

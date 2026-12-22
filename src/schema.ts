@@ -221,7 +221,8 @@ export function ensureExchangeTurnIndex(db: Database.Database): void {
 
 /**
  * An index on a column of two values, which the planner picks where there are better ones. 1.7.x makes it at every
- * open, reading all facts under the write lock: while both versions run it is dropped once in this time only.
+ * open, reading all facts under the write lock: while both versions run it is dropped once in this time only, and a
+ * statement that says `+is_active` does not take it.
  */
 export const FACTS_ACTIVE_INDEX_REDROP_MS = 6 * 60 * 60 * 1000; // configurable-ok
 const DROPPED_AT = 'idx_facts_active_dropped_at';

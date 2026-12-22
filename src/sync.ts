@@ -47,6 +47,8 @@ export interface SyncOptions {
   readOnly?: boolean;
   /** Write the text only. The next run without this comes back to the conversation for its vectors. */
   vectorsLater?: boolean;
+  /** Write with this connection and leave it open, instead of with one of its own. */
+  db?: Database.Database;
 }
 
 /** One conversation to be read into the index, and what its source and its file in the archive were before that. */
@@ -58,7 +60,8 @@ export const conversationSources = (): AgentSource[] =>
 export async function syncConversations(sources: readonly AgentSource[], options: SyncOptions = {}): Promise<SyncRun> {
   const run: SyncRun = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [], files: [], read: [], turns: 0, excluded: [] };
   const archive = getArchiveDir();
-  const records = options.again ? NO_RECORDS : readRecords(archive);
+  // Reading what is recorded of all of them takes longer than a turn does, and who wants the text only knows that something was said.
+  const records = options.again || options.vectorsLater ? NO_RECORDS : readRecords(archive);
   const work = await copyNew(sources, archive, records, options, run);
   const isLookedThrough = isOld(records.lookedAt) && !options.sessionId && !options.only;
   if (isLookedThrough) {
@@ -148,10 +151,10 @@ async function copyNew(sources: readonly AgentSource[], archive: string, records
 const whereabouts = ({ id, lineStart, lineEnd }: ConversationExchange): Indexed['turns'][number] => ({ id, lineStart, lineEnd });
 
 /** With this work done, the index has a record of every conversation that was in the archive at `lookedAt`, unless that is 0. */
-async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly, vectorsLater }: SyncOptions, run: SyncRun): Promise<void> {
+async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly, vectorsLater, db: given }: SyncOptions, run: SyncRun): Promise<void> {
   const { initDatabase } = await import('./db.js');
   const { fillVectors, indexExchanges } = await import('./index-exchanges.js');
-  const db = initDatabase();
+  const db = given ?? initDatabase();
   try {
     const written: Indexed[] = [];
     for (const { project, file, source, archived, before, codingAgent } of work) {
@@ -175,6 +178,6 @@ async function indexWork(work: readonly Work[], archive: string, lookedAt: numbe
     }
     if (lookedAt > 0 && !vectorsLater && run.errors.length === 0) setMark(db, archive, lookedAt);
   } finally {
-    db.close();
+    if (!given) db.close();
   }
 }

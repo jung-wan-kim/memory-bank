@@ -631,6 +631,8 @@ describe('the sync command', () => {
       expect([status, startsAnother], `${age} s ago, ${setting}`).toEqual([0, !(age >= 0 && age < interval)]);
       if (startsAnother) expect(started).toEqual([{ args: [path.join(REPO, 'dist/sync-cli.js')], options: { detached: true, stdio: 'ignore', windowsHide: true } }]);
     }
+    vi.stubEnv('MEMORY_BANK_SESSION_START_SPAWN', '0');
+    expect(await command(['--background'])).toMatchObject({ status: 0, startsAnother: false, out: expect.stringContaining('Sync skipped - MEMORY_BANK_') });
   });
 
   forAll('it says how it went: by its exit code, by one line in its log, and by whether the next one in the background is due', [
@@ -653,7 +655,7 @@ describe('the sync command', () => {
     expect((log()[0]?.error_samples as unknown[] | undefined)?.length).toBe(hasLog && unreadable > 0 ? Math.min(20, unreadable) : undefined);
     expect(new Set(query('SELECT coding_agent AS name FROM exchanges'))).toEqual(new Set(['claude-code', ...agents].map((name) => ({ name }))));
     const isNextDue = async (): Promise<boolean> => (await command(['--background'])).startsAnother;
-    expect(await isNextDue(), 'though some conversations failed').toBe(false);
+    expect(await isNextDue(), 'when some conversations failed').toBe(unreadable > 0);
     for (const file of bad) fs.chmodSync(file, 0o600);
     expect([(await command()).status, query('SELECT 1 FROM exchanges').length]).toEqual([0, folders.length + unreadable]);
     process.env.MEMORY_BANK_CONFIG_DIR = path.join(m.dir, 'another index of the same home folder');

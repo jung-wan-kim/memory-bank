@@ -66,11 +66,15 @@ export const DETACHED = [
 
 /**
  * Start one of them, `by` node or another program. Nobody waits for it or sees what it prints; without `windowsHide` it
- * would open a window. MEMORY_BANK_SESSION_START_SPAWN=0: only say so (tests).
+ * would open a window. False, and only a line about it, under MEMORY_BANK_SESSION_START_SPAWN=0 (tests).
  */
-export function startDetached(program: typeof DETACHED[number], args: string[] = [], { by = process.execPath, env }: { by?: string; env?: NodeJS.ProcessEnv } = {}): void {
-  if (process.env.MEMORY_BANK_SESSION_START_SPAWN === '0') return console.error(`would start ${program}`);
+export function startDetached(program: typeof DETACHED[number], args: string[] = [], { by = process.execPath, env }: { by?: string; env?: NodeJS.ProcessEnv } = {}): boolean {
+  if (process.env.MEMORY_BANK_SESSION_START_SPAWN === '0') {
+    console.error(`would start ${program}`);
+    return false;
+  }
   const child = spawn(by, [path.join(INSTALL_DIR, program), ...args], { detached: true, stdio: 'ignore', windowsHide: true, env });
   child.on('error', (error) => console.error(`[memory-bank] ${program} could not be started: ${error.message}`));
   child.unref();
+  return true;
 }

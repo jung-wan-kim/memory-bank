@@ -47,7 +47,7 @@ export class RebuildWouldLoseIndexError extends Error {
     const from = (turns: Turn[]): number => new Set(turns.map(({ file }) => file)).size;
     const unread = `, or it cannot be read to the end (${damaged.length} exchange(s) from ${from(damaged)} damaged file(s))`;
     super(`rebuild refused — nothing was changed. ${lost.length} indexed exchange(s) from ${from(lost)} file(s) cannot be re-created: their file is not `
-      + `among the ${conversations} archive conversation(s) the re-index reads (it is in an excluded project, gone, or shorter than what is indexed)`
+      + `among the ${conversations} archive conversation(s) the re-index reads (it is in an excluded project, gone, or shorter than what is indexed), or marked not to be indexed`
       + `${damaged.length > 0 ? unread : ''}. Pass --allow-index-loss to clear them anyway (they are backed up first).`);
   }
 }
@@ -97,7 +97,7 @@ function judgeTurns(db: Database.Database, conversations: readonly Conversation[
   const moved = new Map<string, string>();
   const lost = turns.filter(({ id, file, first, last }) => {
     const conversation = fileAt.get(file);
-    if (!conversation || conversation.error !== undefined || (!conversation.excluded && last > conversation.lastLine)) return true;
+    if (!conversation || conversation.error !== undefined || conversation.excluded || last > conversation.lastLine) return true;
     again.push(id);
     const turn = conversation.turns.find(([from, to]) => from <= first && first <= to);
     if (turn && turn[2] !== id) moved.set(id, turn[2]);

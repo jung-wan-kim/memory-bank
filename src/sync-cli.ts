@@ -48,8 +48,8 @@ const started = Date.now();
 const version = ownVersion() ?? '0.0.0';
 
 if (args.includes('--background')) {
-  const reasonNot = reasonNotToSync();
-  if (!reasonNot) startDetached('dist/sync-cli.js', args.filter((arg) => arg !== '--background'));
+  const reasonNot = reasonNotToSync()
+    ?? (startDetached('dist/sync-cli.js', args.filter((arg) => arg !== '--background')) ? null : 'MEMORY_BANK_SESSION_START_SPAWN=0');
   console.log(reasonNot ? `Sync skipped - ${reasonNot}` : 'Sync started in background...');
   process.exit(0);
 }
@@ -110,8 +110,7 @@ try {
   for (const { sourceDir, name } of sources) console.log(`Source: ${sourceDir} (${name})`);
   console.log(`Destination: ${getArchiveDir()}\n`);
 
-  // A run that is stopped or fails as a whole does not keep the next one away. One that could not do some of the
-  // conversations does, for they may never be readable; they have no record in the index, so the next one tries again.
+  // Only a run that did all of it keeps the next one away for a while.
   const isWhole = !args.includes('--index-only');
   if (isWhole) fs.rmSync(lastSyncFile(), { force: true });
   const { syncConversations } = await import('./sync.js');
@@ -130,7 +129,7 @@ try {
   console.log(`  Copied: ${copied}\n  Skipped: ${skipped}\n  Indexed: ${indexed}\n  Summarized: ${summarized}`);
   for (const { file, error } of errors) console.error(`  ${file}: ${error}`);
   if (failed) process.exitCode = 1;
-  if (isWhole) fs.writeFileSync(lastSyncFile(), String(Date.now()));
+  else if (isWhole) fs.writeFileSync(lastSyncFile(), String(Date.now()));
 } catch (error) {
   log('failed', { error: messageOf(error) });
   console.error('Error syncing:', error);

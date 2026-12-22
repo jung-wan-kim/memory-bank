@@ -47,7 +47,7 @@ const onNewMachine = (): NodeJS.ProcessEnv => { machine(); return { ...process.e
 /** Every command with its arguments, how its help begins, how it ends on a computer that has nothing yet, and with what. */
 const COMMANDS: Array<[args: string[], help: RegExp, status: number, says: RegExp]> = [
   [['sync'], /^\nUsage: memory-bank sync/, 0, /✅ Sync complete![^]*Indexed: 0/],
-  [['sync', '--background'], /^\nUsage: memory-bank sync/, 0, /^Sync started in background/],
+  [['sync', '--background'], /^\nUsage: memory-bank sync/, 0, /^Sync skipped - MEMORY_BANK_SESSION_START_SPAWN=0/],
   [['index'], /^index-conversations - /, 0, /Indexing complete! Conversations: 0/],
   [['index', '--cleanup'], /^index-conversations - /, 0, /already processed/],
   [['index', '--session', 'no-such-session'], /^index-conversations - /, 0, /no-such-session/],

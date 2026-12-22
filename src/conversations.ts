@@ -14,8 +14,9 @@ export interface ConversationListing {
   temporary: string[];
 }
 
+type Entry = Pick<fs.Dirent, 'name' | 'isDirectory' | 'isSymbolicLink'>;
 /** The names that this version gives them, and versions up to 1.10. */
-const isTemporary = (entry: fs.Dirent): boolean =>
+const isTemporary = (entry: Entry): boolean =>
   (entry.isDirectory() ? /^\.mb-stage-/ : /\.jsonl\.tmp$|-summary\.txt\.[-\w]+\.tmp$/).test(entry.name);
 
 /**
@@ -37,9 +38,12 @@ export function listConversations(root: string, excludedProjects: readonly strin
       return nothing;
     }
   };
-  const isWanted = (file: string): boolean => only === undefined || (only + path.sep).startsWith(file + path.sep);
-  const entriesOf = (dir: string): fs.Dirent[] => reported(dir, [], () => fs.readdirSync(dir, { withFileTypes: true })
-    .filter(({ name }) => isWanted(path.join(dir, name))).sort((a, b) => (a.name < b.name ? -1 : 1)));
+  const entriesOf = (dir: string): Entry[] => reported(dir, [], () => {
+    if (only === undefined) return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    const [name] = path.relative(dir, only).split(path.sep);
+    const entry = name === '..' ? undefined : fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+    return entry ? [Object.assign(entry, { name })] : [];
+  });
   const isFolder = (dir: string, mayBeAbsent: boolean): boolean => reported(dir, false, () =>
     fs.statSync(dir, { throwIfNoEntry: !mayBeAbsent })?.isDirectory() ?? false);
 
