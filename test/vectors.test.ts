@@ -9,7 +9,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import * as fc from 'fast-check';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { analyzeFactTables, reconcileFactVectors } from '../src/db-maintenance.js';
 import { initDatabase } from '../src/db.js';
 import { EMBEDDING_VERSION } from '../src/embedding-version.js';
@@ -241,6 +241,7 @@ describe('the commands', () => {
     fs.writeFileSync(path.join(old, 'package.json'), '{"name":"memory-bank","version":"1.7.6"}');
     fs.writeFileSync(path.join(old, 'dist', 'x.js'), 'setInterval(() => {}, 1000)');
     const running = spawn(process.execPath, [path.join(old, 'dist', 'x.js')]);
+    onTestFinished(() => { running.kill(); });
     migrate([], 2, /BLOCKS — runs 1\.7\.6[^]*install dir .*1\.7\.6: BLOCKS[^]*refused: 1 process\(es\) and 1 installed/);
     running.kill();
     expect([contents(), fs.existsSync(backups)]).toEqual([before, false]);

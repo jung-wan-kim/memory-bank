@@ -36,7 +36,6 @@ export function initDatabase(): Database.Database {
   const file = getDbPath();
   assertNotLiveDbUnderTest(file);
   preparePrivateDbFile(file);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file, { timeout: BUSY_TIMEOUT_MS });
   try {
     sqliteVec.load(db);

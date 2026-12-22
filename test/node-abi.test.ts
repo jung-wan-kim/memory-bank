@@ -1,264 +1,158 @@
-import { describe, it, expect, afterAll } from 'vitest';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { spawn, spawnSync } from 'child_process';
-import { requiredNativeAbi, candidateNodePaths, findNodeForAbi, probeNodeAbi, rerunWithInput, rerunBudgetMs } from '../src/node-abi.js';
-import { initDatabase } from '../src/db.js';
-import { insertFact } from '../src/fact-db.js';
-import { suppressConsole } from './test-utils.js';
+/**
+ * Programs that a host starts under whatever node comes first in its PATH, and installs that lack a module.
+ * monotonicity-ok: the 14 examples that were here are now properties and tables over every program; each forAll() declares a test.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { execFile, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as fc from 'fast-check';
+import { candidateNodes, requiredNativeAbi, rerunWithInput } from '../src/node-abi.js';
+import { npm } from '../src/npm.js';
+import { DETACHED } from '../src/proc.js';
+import { forAll } from './kit/property.js';
+import { putFile, REPO, tempDir } from './kit/world.js';
 
-const REPO = path.resolve(__dirname, '..');
-const restoreConsole = suppressConsole();
-afterAll(() => restoreConsole());
+/** What `spawn` is asked for while there is a list: such a program ends at once with this code. */
+const { npms } = vi.hoisted(() => ({ npms: { asked: null as Array<[string, string[], Record<string, unknown>]> | null, code: 0 } }));
+vi.mock('node:child_process', async (real) => {
+  const all = await real<typeof import('node:child_process')>();
+  return { ...all, spawn: (...args: Parameters<typeof all.spawn>) => {
+    if (!npms.asked) return all.spawn(...args);
+    npms.asked.push(args as never);
+    const child = Object.assign(new EventEmitter(), { kill: () => true });
+    setTimeout(() => child.emit('close', npms.code), 20);
+    return child;
+  } };
+});
 
-const ABI_ERROR = "The module '/x/node_modules/better-sqlite3/build/Release/better_sqlite3.node'\n" +
-  'was compiled against a different Node.js version using\nNODE_MODULE_VERSION 127. This version of Node.js requires\n' +
-  'NODE_MODULE_VERSION 147. Please try re-compiling or re-installing';
+const read = (file: string): string => fs.readFileSync(path.join(REPO, file), 'utf8');
+const abiError = (needed: number, has = process.versions.modules): string => `The module '/x/better_sqlite3.node'\nwas compiled against a different Node.js version using\n`
+  + `NODE_MODULE_VERSION ${needed}. This version of Node.js requires\nNODE_MODULE_VERSION ${has}. Please try re-compiling or re-installing`;
 
-describe('node-abi helpers', () => {
-  it('reads the required ABI from the dlopen error and ignores other errors', () => {
-    expect(requiredNativeAbi(new Error(ABI_ERROR))).toBe(127);
-    expect(requiredNativeAbi(new Error("Cannot find module 'better-sqlite3'"))).toBeNull();
+describe('a node that can load the database module', () => {
+  forAll('is asked for by the version in the message of the module, and by no other error', [fc.nat(999), fc.nat(999), fc.string()], (needed, has, other) => {
+    expect(requiredNativeAbi(new Error(abiError(needed, String(has))))).toBe(needed);
+    expect(requiredNativeAbi(new Error(`${other} NODE_MODULE_VERSION`))).toBeNull();
   });
 
-  it('lists MEMORY_BANK_NODE, PATH, keg-only node@N and version managers — existing files only, once each', () => {
-    const files = new Set([
-      '/custom/node', '/a/bin/node', '/opt/homebrew/opt/node@22/bin/node', '/opt/homebrew/opt/node/bin/node',
-      '/h/.nvm/versions/node/v20.1.0/bin/node', '/usr/local/bin/node',
-    ]);
-    const dirs: Record<string, string[]> = {
-      '/opt/homebrew/opt': ['node@22', 'node', 'python@3.12'],
-      '/h/.nvm/versions/node': ['v20.1.0'],
-    };
-    const got = candidateNodePaths(
-      { MEMORY_BANK_NODE: '/custom/node', PATH: ['/a/bin', '/missing/bin', '/a/bin'].join(path.delimiter) },
-      '/h', (p) => files.has(p), (d) => dirs[d] ?? [],
-    );
-    expect(got).toEqual([
-      '/custom/node', '/a/bin/node', '/opt/homebrew/opt/node@22/bin/node', '/opt/homebrew/opt/node/bin/node',
-      '/h/.nvm/versions/node/v20.1.0/bin/node', '/usr/local/bin/node',
-    ]);
+  const PLACES = ['opt/homebrew/opt/node@22/bin', 'opt/homebrew/opt/node/bin', 'usr/local/opt/node@20/bin', 'home/.nvm/versions/node/v20.1.0/bin', 'home/.volta/tools/image/node/22.0.0/bin',
+    'home/.local/share/fnm/node-versions/v22.1.0/installation/bin', 'home/.asdf/installs/nodejs/21.0.0/bin', 'usr/local/bin', 'usr/bin'];
+  const NO_PLACES = ['opt/homebrew/opt/node-red/bin', 'opt/homebrew/opt/python@3.12/bin', 'home/bin', 'elsewhere'];
+  forAll('is looked for where the user says, in the PATH, and where Homebrew and the version managers put theirs: only what is there, and each once', [
+    fc.subarray([...PLACES, ...NO_PLACES]), fc.array(fc.constantFrom(...PLACES, ...NO_PLACES, 'missing')), fc.option(fc.constantFrom('elsewhere', 'missing')),
+  ], (there, inPath, named) => {
+    const root = tempDir('root');
+    const nodeIn = (place: string): string => path.join(root, place, 'node');
+    for (const place of there) putFile(nodeIn(place), '');
+    const env = { PATH: ['', ...inPath.map((place) => path.join(root, place)), ''].join(path.delimiter), ...(named && { MEMORY_BANK_NODE: nodeIn(named) }) };
+    const found = candidateNodes(env, path.join(root, 'home'), root);
+    const first = [...new Set([...(named ? [named] : []), ...inPath])].filter((place) => there.includes(place)).map(nodeIn);
+    expect(found.slice(0, first.length)).toEqual(first);
+    expect(found.toSorted()).toEqual([...new Set([...first, ...PLACES.filter((place) => there.includes(place)).map(nodeIn)])].sort());
+  }, { runs: 200 });
+
+  /** Every module a program loads, by a path that is written out. */
+  function loadedBy(program: string): string[] {
+    const files = new Set([program]);
+    for (const file of files) for (const [, name] of read(file).matchAll(/(?:\bfrom|\bimport)\s*\(?\s*'(\.[^']+\.m?js)'/g)) files.add(path.join(path.dirname(file), name));
+    return [...files];
+  }
+  it('is looked for by every program that opens the database, before that, unless one that has done so starts it', () => {
+    const programs = ['cli', 'scripts'].flatMap((folder) => fs.readdirSync(path.join(REPO, folder)).filter((name) => /\.m?js$/.test(name)).map((name) => `${folder}/${name}`));
+    const opens = programs.filter((program) => program !== 'cli/mcp-server-wrapper.js' && loadedBy(program).some((file) => /from 'better-sqlite3'/.test(read(file))));
+    expect(opens.length).toBeGreaterThan(20);
+    const looks = (program: string): boolean => [program, 'scripts/lib/repair.mjs'].some((file) => loadedBy(program).includes(file) && /^\s*ensureNativeAbi\('?[\w-]+'?\);/m.test(read(file)));
+    expect(opens.filter((program) => !looks(program) && !(DETACHED as readonly string[]).includes(program))).toEqual(['scripts/inject-context.js']); // looks when no server answers
+    // One that lives as long as a session has another process look: npm may compile the module anew where it is, under whoever has it loaded.
+    for (const file of ['cli/mcp-server-wrapper.js', 'src/relay.ts']) expect([/\bcompatibleNodeFor\(/.test(read(file)), /\b(compatibleNode|nativeAbiMismatch|ensureNativeAbi)\(/.test(read(file))]).toEqual([true, false]);
   });
 
-  it('picks the first candidate whose ABI matches', () => {
-    const abi: Record<string, number | null> = { '/n26': 147, '/broken': null, '/n22': 127, '/n22b': 127 };
-    expect(findNodeForAbi(127, ['/n26', '/broken', '/n22', '/n22b'], (p) => abi[p])).toBe('/n22');
-    expect(findNodeForAbi(115, ['/n26', '/n22'], (p) => abi[p])).toBeNull();
-  });
-
-  it('every hook entry point runs the ABI check before it reads stdin or opens the DB', () => {
-    const entries: Array<[string, string]> = [
-      ['scripts/fact-extract-hook.js', 'readStdin()'],
-      ['scripts/fact-consolidate-hook.js', 'readHookInput('],
-      ['scripts/sync-import-hook.js', 'importFromSync()'],
-      ['scripts/sync-export-hook.js', 'exportForSync()'],
-      ['cli/memory-bank.js', 'switch (command)'],
-      ['scripts/session-start-maintenance.js', 'main().catch'],
-    ];
-    for (const [file, firstUse] of entries) {
-      const src = fs.readFileSync(path.join(REPO, file), 'utf8');
-      expect(src, file).toContain("from '../dist/node-abi.js'");
-      const guard = src.indexOf('ensureNativeAbi(');
-      expect(guard, `${file}: ensureNativeAbi call`).toBeGreaterThan(-1);
-      const use = src.indexOf(firstUse); // the FIRST use: the guard must precede every one
-      expect(use, `${file}: ${firstUse} present`).toBeGreaterThan(-1);
-      expect(guard, `${file}: guard before ${firstUse}`).toBeLessThan(use);
+  /** One that can: it says so, notes what it is given, and is the one of this test, for which the module is as it is. */
+  const bin = tempDir('bin');
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n[ "$1" = -p ] && exec echo 999\nshift 2\nprintf '%s\\n' "$*" >> "$NOTES"\nFITS=1 exec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  /** Under any other the module fails as one does that was compiled for the version 999. */
+  putFile(path.join(bin, 'module.cjs'), `module.exports = class { constructor() { throw new Error(${JSON.stringify(abiError(999))}); } };`);
+  putFile(path.join(bin, 'preload.mjs'), `import { registerHooks } from 'node:module';
+    if (!process.env.FITS) registerHooks({ resolve: (name, context, next) => name === 'better-sqlite3' ? { url: new URL('./module.cjs', import.meta.url).href, shortCircuit: true } : next(name, context) });`);
+  const session = JSON.stringify({ session_id: 'session-0001', cwd: '/tmp/proj', source: 'startup', prompt: 'how did we decide to compact the vector tables last week?' });
+  const PROGRAMS: Array<[program: string, args: string[], input?: string]> = [
+    ['cli/memory-bank.js', ['stats']], ['cli/memory-bank.js', ['tag', '--browse']], ['cli/index-conversations.js', ['--verify']], ['cli/search-conversations.js', ['some words', '--limit', '3']],
+    ['scripts/fact-consolidate-hook.js', [], session], ['scripts/fact-extract-hook.js', [], session], ['scripts/session-start-maintenance.js', []], ['scripts/session-start.js', []],
+    ['scripts/sync-import-hook.js', []], ['scripts/sync-export-hook.js', []], ['scripts/dedupe-exchange-snapshots.mjs', []], ['scripts/inject-context.js', [], session],
+  ];
+  it('takes over from one that cannot, once, with the same arguments and input, and ends as it does; without one the reason is told', async () => {
+    const run = (kind: 'fits' | 'does not' | 'none', [program, args, input = '']: typeof PROGRAMS[number]) => new Promise<{ status: unknown; out: string; err: string; ran: string[] }>((resolve) => {
+      const dir = tempDir('home');
+      const notes = path.join(dir, 'notes');
+      const env = {
+        ...process.env, HOME: dir, MEMORY_BANK_CONFIG_DIR: path.join(dir, 'config'), TEST_PROJECTS_DIR: path.join(dir, 'projects'), NOTES: notes, MEMORY_BANK_SESSION_START_SPAWN: '0', MEMORY_BANK_DRIFT_REMOTE: 'off',
+        MEMORY_BANK_DRIFT_SWEEP: '0', ...(kind === 'fits' && { FITS: '1' }), ...(kind === 'does not' && { PATH: `${bin}:${process.env.PATH}` }),
+      };
+      const child = execFile(process.execPath, ['--import', path.join(bin, 'preload.mjs'), path.join(REPO, program), ...args], { env, encoding: 'utf8', timeout: 60_000 }, (error, stdout, stderr) => {
+        const clean = (text: string): string => text.replaceAll(dir, '<home>').replace(/\d+(\.\d+)? ?ms/g, '<ms>');
+        resolve({ status: error ? error.code ?? error.signal : 0, out: clean(stdout), err: clean(stderr), ran: fs.existsSync(notes) ? fs.readFileSync(notes, 'utf8').trim().split('\n') : [] });
+      });
+      child.stdin!.end(input);
+    });
+    for (const program of PROGRAMS) {
+      const [direct, through, none] = await Promise.all([run('fits', program), run('does not', program), run('none', program)]);
+      const [name, args] = program;
+      expect([name, direct.ran, direct.err.includes('NODE_MODULE_VERSION')]).toEqual([name, [], false]);
+      expect([name, through.status, through.out]).toEqual([name, direct.status, direct.out]);
+      if (name !== 'scripts/session-start.js') expect(through.ran).toEqual([[path.join(REPO, name), ...args].join(' ')]); // that one only starts others
+      expect(through.err).not.toContain('NODE_MODULE_VERSION');
+      expect(none.ran).toEqual([]);
+      if (name !== 'scripts/session-start.js') expect(none.err).toMatch(/better-sqlite3 needs NODE_MODULE_VERSION 999 .* set MEMORY_BANK_NODE to a node with ABI 999/);
     }
-    const inject = fs.readFileSync(path.join(REPO, 'scripts/inject-context.js'), 'utf8');
-    expect(inject.indexOf('nativeAbiMismatch()')).toBeLessThan(inject.indexOf("import(path.join(__dirname, '../dist/inject-core.js'))"));
-    const wrapper = fs.readFileSync(path.join(REPO, 'cli/mcp-server-wrapper.js'), 'utf8');
-    // The long-lived wrapper checks in a child process (it must not map the addon itself).
-    expect(wrapper).toMatch(/spawn\(compatibleNodeFor\(PLUGIN_ROOT, 'memory-bank wrapper'\) \?\? process\.execPath, \[SERVER_PATH\]/);
-    expect(wrapper).not.toMatch(/\bcompatibleNode\(/);
-  });
+  }, 120_000);
 
-  it('rerunBudgetMs: what is left of the hook budget after the time used and the log margin; null below the minimum', () => {
-    const opts = { budgetMs: 30_000, marginMs: 3_000, minMs: 3_000 };
-    expect(rerunBudgetMs(400, opts)).toBe(26_600);
-    expect(rerunBudgetMs(20_400, opts)).toBe(6_600); // after a full 20s daemon warming wait
-    expect(rerunBudgetMs(24_000, opts)).toBe(3_000);
-    expect(rerunBudgetMs(24_001, opts)).toBeNull();
-  });
-
-  it('rerunWithInput feeds the input and reports exit status, timeout — never a silent success', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-rerun-'));
-    try {
-      const echo = path.join(dir, 'echo.mjs');
-      fs.writeFileSync(echo, "let s=''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.exitCode = s === 'hello' ? 0 : 7; });");
-      expect(rerunWithInput(process.execPath, echo, 'hello', {})).toBeNull();
-      expect(rerunWithInput(process.execPath, echo, 'other', {})).toBe('exit 7');
-      const hang = path.join(dir, 'hang.mjs');
-      fs.writeFileSync(hang, 'setTimeout(() => {}, 60000);');
-      expect(rerunWithInput(process.execPath, hang, '', {}, 300)).toBe('timed out after 300ms');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it('gets the input that was read already, and how it ended is told: never as a success when it was none', () => {
+    const script = (code: string): string => { const file = path.join(tempDir('script'), 'x.mjs'); fs.writeFileSync(file, code); return file; };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const compare = script("let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.exitCode = s === '안녕' ? 0 : 7; });");
+    const hang = script('setTimeout(() => {}, 60_000);');
+    for (const [file, input, timeout, outcome] of [
+      [compare, '안녕', 20_000, null], [compare, 'other', 20_000, 'exit 7'], [hang, '', 300, 'timed out after 300ms'], [script("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 9e3);"), '', 20_000, 'killed by SIGTERM'],
+    ] as const) expect(rerunWithInput(process.execPath, file, input, {}, timeout)).toBe(outcome);
+    expect(rerunWithInput('/no/node', compare, '', {}, 1_000)).toMatch(/ENOENT/);
+    vi.restoreAllMocks();
   });
 });
 
-// Live reproduction: needs a second installed node with a different ABI (this
-// machine: Homebrew node 26 = ABI 147 next to node 22 = ABI 127). Skipped elsewhere.
-const otherNode = candidateNodePaths().find((p) => {
-  const abi = probeNodeAbi(p);
-  return abi !== null && abi !== Number(process.versions.modules);
-});
-
-describe.skipIf(!otherNode)('hooks under a node whose ABI does not match the addon', () => {
-  it('sync-export-hook re-runs under a compatible node and exports instead of failing', () => {
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-abi-'));
-    const dbPath = path.join(cfg, 'db.sqlite');
+describe('an install that lacks a module', () => {
+  forAll('has npm at work once at a time, started as the system wants it; who comes meanwhile waits and does not start another', [
+    fc.integer({ min: 1, max: 4 }), fc.constantFrom('install' as const, 'rebuild' as const), fc.constantFrom('darwin', 'linux', 'win32'), fc.constantFrom(0, 1),
+  ], async (callers, what, platform, code) => {
+    const folder = tempDir('install');
+    const real = process.platform;
+    Object.assign(npms, { asked: [], code });
+    Object.defineProperty(process, 'platform', { value: platform });
     try {
-      process.env.TEST_DB_PATH = dbPath;
-      const db = initDatabase();
-      insertFact(db, {
-        fact: 'ABI guard keeps hooks alive', category: 'knowledge', scope_type: 'global', scope_project: null,
-        source_exchange_ids: ['ex-1'], embedding: Array.from({ length: 384 }, (_, i) => Math.sin(i) * 0.05),
-      });
-      db.close();
-      const r = spawnSync(otherNode!, ['scripts/sync-export-hook.js'], {
-        cwd: REPO, encoding: 'utf8', timeout: 60_000,
-        env: { ...process.env, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: dbPath, MEMORY_BANK_NODE_REEXEC: '' },
-      });
-      expect(r.status, r.stderr).toBe(0);
-      expect(r.stderr).not.toMatch(/NODE_MODULE_VERSION/);
-      expect(r.stdout).toMatch(/sync-export: 1 facts/);
+      const said: string[] = [];
+      const [first, ...others] = await Promise.all(Array.from({ length: callers }, () => npm(folder, what, 'why', (line) => said.push(line))));
+      expect([first, ...others]).toEqual([code === 0, ...others.map(() => true)]);
+      const args = [what, ...(what === 'install' ? ['--prefer-offline', '--no-audit', '--no-fund'] : [])];
+      const isBatchFile = platform === 'win32'; // only a shell starts one
+      expect(npms.asked).toEqual([[...(isBatchFile ? [`npm ${args.join(' ')}`, []] : ['npm', args]), expect.objectContaining({ cwd: folder, shell: isBatchFile, windowsHide: true })]]);
+      expect(said).toEqual([`running npm ${what} (why)...`, `npm ${what} ${code === 0 ? 'done' : 'FAILED'}.`]);
+      expect(fs.readdirSync(folder)).toEqual([]);
     } finally {
-      delete process.env.TEST_DB_PATH;
-      fs.rmSync(cfg, { recursive: true, force: true });
+      Object.defineProperty(process, 'platform', { value: real });
+      npms.asked = null;
     }
-  });
+  }, { runs: 12 });
 
-  it('the MCP wrapper under a mismatched node serves a DB-opening tool call (server child runs under a compatible node)', async () => {
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-abi-wrap-'));
-    const dbPath = path.join(cfg, 'db.sqlite');
-    process.env.TEST_DB_PATH = dbPath;
-    initDatabase().close();
-    delete process.env.TEST_DB_PATH;
-    const child = spawn(otherNode!, ['cli/mcp-server-wrapper.js'], {
-      cwd: REPO, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: dbPath, MEMORY_BANK_WRAPPER_NO_NPM: '1', MEMORY_BANK_NODE_REEXEC: '' },
-    });
-    let stderr = '';
-    child.stderr!.on('data', (d) => { stderr += d; });
-    const responses = new Map<number, Record<string, unknown>>();
-    let buf = '';
-    child.stdout!.on('data', (d) => {
-      buf += d;
-      let nl;
-      while ((nl = buf.indexOf('\n')) > -1) {
-        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-        try { const m = JSON.parse(line); if (typeof m.id === 'number') responses.set(m.id, m); } catch { /* not JSON-RPC */ }
-      }
-    });
-    const send = (m: unknown) => child.stdin!.write(JSON.stringify(m) + '\n');
-    const waitFor = async (id: number) => {
-      for (let i = 0; i < 300 && !responses.has(id); i++) await new Promise((r) => setTimeout(r, 100));
-      return responses.get(id);
-    };
-    try {
-      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
-      expect(await waitFor(1), stderr).toBeTruthy();
-      send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'graph_stats', arguments: {} } });
-      const r = await waitFor(2) as { result?: { isError?: boolean; content?: Array<{ text: string }> }; error?: unknown };
-      expect(r, stderr).toBeTruthy();
-      expect(r.error, JSON.stringify(r)).toBeUndefined();
-      expect(r.result?.isError ?? false, JSON.stringify(r)).toBe(false);
-      expect(JSON.stringify(r)).not.toMatch(/NODE_MODULE_VERSION/);
-    } finally {
-      child.kill();
-      await new Promise((resolve) => child.once('exit', resolve));
-      fs.rmSync(cfg, { recursive: true, force: true });
-    }
-  }, 60_000);
-
-  it('UserPromptSubmit injection under a mismatched node re-runs the cold path under a compatible one and logs it (no error line)', () => {
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-abi-inject-'));
-    const dbPath = path.join(cfg, 'db.sqlite');
-    try {
-      process.env.TEST_DB_PATH = dbPath;
-      initDatabase().close();
-      delete process.env.TEST_DB_PATH;
-      const input = JSON.stringify({
-        session_id: 'abi-inject', cwd: cfg, hook_event_name: 'UserPromptSubmit',
-        prompt: 'How did we decide to compact the fact vector tables in memory-bank last week?',
-      });
-      const r = spawnSync(otherNode!, ['scripts/inject-context.js'], {
-        cwd: REPO, encoding: 'utf8', timeout: 60_000, input,
-        env: { ...process.env, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: dbPath, MEMORY_BANK_NODE_REEXEC: '', MEMORY_BANK_INJECT_FALLBACK_REASON: '' },
-      });
-      expect(r.status, r.stderr).toBe(0);
-      expect(r.stderr).not.toMatch(/NODE_MODULE_VERSION|re-run under .* failed/);
-      const logFile = path.join(cfg, 'conversation-index', 'logs', 'inject-context.jsonl');
-      const lines = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-      const last = lines[lines.length - 1];
-      expect(last.via, JSON.stringify(last)).toBe('fallback');
-      expect(last.status, JSON.stringify(last)).not.toBe('error');
-      expect(lines.filter((l) => l.status === 'error')).toEqual([]);
-    } finally {
-      fs.rmSync(cfg, { recursive: true, force: true });
-    }
-  }, 90_000);
-
-  it('UserPromptSubmit injection with no hook budget left records an error line instead of a re-run the host would cancel', () => {
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-abi-budget-'));
-    const dbPath = path.join(cfg, 'db.sqlite');
-    try {
-      process.env.TEST_DB_PATH = dbPath;
-      initDatabase().close();
-      delete process.env.TEST_DB_PATH;
-      const input = JSON.stringify({
-        session_id: 'abi-budget', cwd: cfg, hook_event_name: 'UserPromptSubmit',
-        prompt: 'How did we decide to compact the fact vector tables in memory-bank last week?',
-      });
-      const r = spawnSync(otherNode!, ['scripts/inject-context.js'], {
-        cwd: REPO, encoding: 'utf8', timeout: 60_000, input,
-        env: {
-          ...process.env, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: dbPath, MEMORY_BANK_NODE_REEXEC: '',
-          MEMORY_BANK_INJECT_FALLBACK_REASON: '', MEMORY_BANK_INJECT_HOOK_BUDGET_MS: '5000', // < used + 3s margin + 3s minimum
-        },
-      });
-      expect(r.status, r.stderr).toBe(0);
-      const lines = fs.readFileSync(path.join(cfg, 'conversation-index', 'logs', 'inject-context.jsonl'), 'utf8')
-        .trim().split('\n').map((l) => JSON.parse(l));
-      expect(lines).toHaveLength(1);
-      expect(lines[0].status).toBe('error');
-      expect(lines[0].error).toMatch(/native-ABI re-run under .* failed: no time left in the 5000ms hook budget/);
-    } finally {
-      fs.rmSync(cfg, { recursive: true, force: true });
-    }
-  }, 60_000);
-
-  it('the re-run keeps the hook stdin: SessionStart key facts for the stdin cwd come out the same as under a matching node', () => {
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-abi-stdin-'));
-    const dbPath = path.join(cfg, 'db.sqlite');
-    const proj = path.join(cfg, 'proj-from-stdin');
-    try {
-      process.env.TEST_DB_PATH = dbPath;
-      const db = initDatabase();
-      insertFact(db, {
-        fact: 'Only visible when the hook reads cwd from stdin', category: 'decision', scope_type: 'project',
-        scope_project: proj, source_exchange_ids: ['ex-1'], embedding: Array.from({ length: 384 }, (_, i) => Math.cos(i) * 0.05),
-      });
-      db.close();
-      const hook = (node: string, input: string) => spawnSync(node, ['scripts/fact-consolidate-hook.js'], {
-        cwd: REPO, encoding: 'utf8', timeout: 60_000, input,
-        env: { ...process.env, MEMORY_BANK_CONFIG_DIR: cfg, MEMORY_BANK_DB_PATH: dbPath, MEMORY_BANK_SESSION_START_SPAWN: '0', MEMORY_BANK_NODE_REEXEC: '' },
-      });
-      const stdin = (sid: string) => JSON.stringify({ session_id: sid, cwd: proj, hook_event_name: 'SessionStart' });
-      const control = hook(process.execPath, stdin('abi-stdin-control')); // separate session ids: separate ledgers
-      expect(control.status, control.stderr).toBe(0);
-      expect(control.stdout).toContain('Only visible when the hook reads cwd from stdin');
-      const noStdin = hook(process.execPath, '');
-      expect(noStdin.stdout).not.toContain('Only visible when the hook reads cwd from stdin');
-      const viaReexec = hook(otherNode!, stdin('abi-stdin-reexec'));
-      expect(viaReexec.status, viaReexec.stderr).toBe(0);
-      expect(viaReexec.stderr).not.toMatch(/NODE_MODULE_VERSION/);
-      expect(viaReexec.stdout).toBe(control.stdout);
-    } finally {
-      delete process.env.TEST_DB_PATH;
-      fs.rmSync(cfg, { recursive: true, force: true });
+  it('from npm itself has its database module compiled when that does not load, and only then', () => {
+    const { postinstall } = JSON.parse(read('package.json')).scripts as Record<string, string>;
+    const bin = tempDir('bin');
+    fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\necho "npm $*"\n', { mode: 0o755 });
+    for (const [module, runs] of [['module.exports = class {};', ''], [`module.exports = class { constructor() { throw new Error(${JSON.stringify(abiError(9))}); } };`, 'npm rebuild better-sqlite3\n'], [null, 'npm rebuild better-sqlite3\n']] as const) {
+      const folder = tempDir('install');
+      if (module) putFile(path.join(folder, 'node_modules/better-sqlite3/index.js'), module);
+      const { status, stdout, stderr } = spawnSync('/bin/sh', ['-c', postinstall], { cwd: folder, encoding: 'utf8', env: { PATH: `${bin}:${path.dirname(process.execPath)}:/bin:/usr/bin` } });
+      expect([status, stdout, stderr]).toEqual([0, runs, '']);
     }
   });
 });

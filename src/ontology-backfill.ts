@@ -3,6 +3,12 @@ import { backfillClassifyBatch, MAX_CLASSIFY_ATTEMPTS, parkExhaustedFacts, type 
 import { oweRelations, owedRelations, settleRelations } from './ontology-relations.js';
 import { messageOf } from './text.js';
 
+const STRAY = 'ontology_category_id IS NOT NULL AND ontology_category_id NOT IN (SELECT id FROM ontology_categories)';
+
+/** Whether a run would find anything to do. */
+export const ontologyBackfillPending = (db: Database.Database): boolean => owedRelations(db, 1).length > 0
+  || db.prepare(`SELECT 1 FROM facts WHERE (+is_active = 1 AND ontology_category_id IS NULL) OR (${STRAY}) LIMIT 1`).get() !== undefined;
+
 /** Facts whose neighbours are judged in a run when saves left some, one call each. */
 const RELATIONS_PER_RUN = 20; // configurable-ok: as many as one save makes
 
@@ -17,9 +23,7 @@ export async function backfillOntology(
   log: (line: string) => void,
   { max, concurrency, batchSize, relations }: { max: number; concurrency: number; batchSize: number; relations: boolean },
 ): Promise<void> {
-  const stray = db.prepare(`
-    UPDATE facts SET ontology_category_id = NULL
-    WHERE ontology_category_id IS NOT NULL AND ontology_category_id NOT IN (SELECT id FROM ontology_categories)`).run().changes;
+  const stray = db.prepare(`UPDATE facts SET ontology_category_id = NULL WHERE ${STRAY}`).run().changes;
   if (stray > 0) log(`backfill-ontology: ${stray} facts pointed at a category that is gone`);
   const parked = parkExhaustedFacts(db);
   if (parked > 0) log(`backfill-ontology: parked ${parked} ledger orphan(s) into fallback`);

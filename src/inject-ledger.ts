@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
 import type { Fact } from './types.js';
 
 /**
@@ -57,8 +57,7 @@ export function appendLedger(sessionId: string | null | undefined, _read: Set<st
   const file = ledgerOf(sessionId);
   if (!file || keys.length === 0) return;
   try {
-    const folder = path.dirname(file);
-    fs.mkdirSync(folder, { recursive: true });
+    const folder = privateDir(path.dirname(file));
     if (!fs.existsSync(file)) removeOld(folder);
     fs.appendFileSync(file, `\n${JSON.stringify(keys)}`);
   } catch { /* the facts are shown once more */ }

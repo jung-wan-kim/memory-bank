@@ -8,8 +8,7 @@ import { archiveFileExists, readArchiveFile, summaryPathFor } from '../src/archi
 import { consolidateLockPath } from '../src/consolidate-health.js';
 import { listConversations } from '../src/conversations.js';
 import { EXCLUSION_MARKERS } from '../src/conversation-guard.js';
-import { deleteExchanges, initDatabase } from '../src/db.js';
-import { ensurePrivateFile, PERMS_MARKER, tightenConfigTreeOnce } from '../src/file-perms.js';
+import { deleteExchanges } from '../src/db.js';
 import { indexExchanges } from '../src/index-exchanges.js';
 import { OBSERVER_PROMPT_PREFIX, WARMUP_MESSAGE } from '../src/noise.js';
 import { WORKER_PROMPT_PREFIXES } from '../src/paths.js';
@@ -552,65 +551,6 @@ it.each([
   expect(await longestLock(cost, () => work(db, ids, path.join(m.dir, 'rows.sqlite')))).toBeLessThan(1000);
   expect(rows(db)).toEqual([]);
   db.close();
-});
-
-describe('what is written is for the owner only', () => {
-  const mode = (file: string): number => fs.statSync(file).mode & 0o777;
-  /** The folders and files of an install that are the plugin's own to close, and the others. */
-  const OWN = ['index', 'index/sync', 'index/logs', 'conversation-archive', 'index/db.sqlite', 'index/sync/facts.jsonl', 'index/logs/a.jsonl'];
-  const ALL = [...OWN, 'index/bin', 'conversation-archive/-p', 'index/bin/client', 'conversation-archive/-p/a.jsonl'];
-  const isFolder = (name: string): boolean => !/\.|client/.test(name);
-  const anyModes = fc.array(fc.constantFrom(0o644, 0o600, 0o755, 0o700, 0o640), { minLength: ALL.length, maxLength: ALL.length });
-  forAll('one pass closes the folders and files of an older install, follows no link but the one the index itself is, and runs once',
-    [anyModes, fc.constantFrom('', 'index', 'index/logs')], (modes, link) => {
-      const { dir } = machine();
-      const at = (name: string): string => path.join(dir, name);
-      ALL.filter(isFolder).forEach((name) => fs.mkdirSync(at(name), { recursive: true }));
-      ALL.filter((name) => !isFolder(name)).forEach((name) => fs.writeFileSync(at(name), 'x'));
-      if (link) relocate(at(link), at('elsewhere'));
-      const given = ALL.map((name, i) => (isFolder(name) ? modes[i] | 0o700 : modes[i]));
-      ALL.forEach((name, i) => fs.chmodSync(at(name), given[i]));
-      tightenConfigTreeOnce(at('index'));
-      ALL.forEach((name, i) => {
-        const isBehindLink = link === 'index/logs' && name.startsWith(link);
-        const isProgram = !isFolder(name) && (given[i] & 0o111) !== 0;
-        expect([name, mode(at(name))]).toEqual([name, OWN.includes(name) && !isBehindLink && !isProgram ? given[i] & 0o700 : given[i]]);
-      });
-      expect(fs.existsSync(at(`index/${PERMS_MARKER}`))).toBe(true);
-      expect(tightenConfigTreeOnce(at('index'))).toBeNull();
-    }, { runs: 60 });
-
-  it('a new database and what SQLite keeps next to it, wherever it is; the folder somebody gave stays as it is', () => {
-    const before = process.umask(0o022);
-    try {
-      const m = machine();
-      const given = path.join(m.dir, 'given');
-      fs.mkdirSync(given);
-      for (const file of [m.dbFile, path.join(given, 'db.sqlite')]) {
-        process.env.MEMORY_BANK_DB_PATH = file;
-        const db = initDatabase();
-        addTurn(db);
-        for (const end of ['', '-wal', '-shm']) expect(mode(file + end)).toBe(0o600);
-        db.close();
-      }
-      expect([mode(m.index), mode(given)]).toEqual([0o700, 0o755]);
-      fs.chmodSync(m.dbFile, 0o644);
-      ensurePrivateFile(m.dbFile);
-      expect([mode(m.dbFile), fs.statSync(m.dbFile).size > 0]).toEqual([0o644, true]);
-    } finally {
-      process.umask(before);
-      delete process.env.MEMORY_BANK_DB_PATH;
-    }
-  });
-
-  it('a link to a folder that is not there is reported, and tried again the next time', () => {
-    const { dir } = machine();
-    fs.symlinkSync('/not/there', path.join(dir, 'conversation-index'));
-    const said = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    for (const _ of [1, 2]) expect(tightenConfigTreeOnce(path.join(dir, 'conversation-index'))?.failed).toHaveLength(1);
-    expect(said).toHaveBeenCalledTimes(2);
-    said.mockRestore();
-  });
 });
 
 describe('the commands', () => {

@@ -266,7 +266,7 @@ describe('the programs', () => {
     fs.writeFileSync(path.join(folder, `${SID}.jsonl`), transcript);
     const input = JSON.stringify({ session_id: SID, cwd: '/p', reason: 'exit' });
     const hook = runNode('scripts/fact-extract-hook.js', [], { input, answer: JSON.stringify([A_FACT]), env: { ...kit, MB_TEST_DELAY_MS: '3000' } });
-    expect([hook.status, hook.out]).toEqual([0, expect.stringMatching(new RegExp(`^fact-extract: queued session ${SID} \\(worker pid \\d+\\)\\n$`))]);
+    expect([hook.status, hook.out]).toEqual([0, `fact-extract: queued session ${SID}\n`]);
     expect(said()).not.toContain('extracted=');
     for (let i = 0; i < 1200 && !said().includes('extracted='); i++) await new Promise((resolve) => { setTimeout(resolve, 25); });
     expect(said()).toMatch(new RegExp(`extracting session=${SID} project=/p reason=exit[^]*extracted=1 saved=1`));

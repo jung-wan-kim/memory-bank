@@ -1,88 +1,46 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /**
- * Test-run guard for the live database.
+ * Keeps tests away from the real database. A test that forgets to name a database gets the path of the real one, and
+ * opening that brings its tables up to date: code that was never released did that to one of 4 GB once.
  *
- * `getDbPath()` falls back to the real home config dir whenever a test forgets
- * to point MEMORY_BANK_CONFIG_DIR / MEMORY_BANK_DB_PATH / TEST_DB_PATH at a temp
- * dir, and `initDatabase()` is a write connection that runs migrations as it
- * opens — one such test applied unreleased migration code to the developer's
- * own 4 GB database on every `npm test`. With the guard on, opening a database
- * under the live config dir throws instead.
- *
- * On only when MEMORY_BANK_TEST_GUARD=1, which test/setup.ts sets for every
- * test file (child processes a test spawns inherit it). It is this plugin's own
- * variable on purpose: VITEST is also set in the hooks and MCP server of a
- * Claude Code session that some other project's test run started, and those
- * must keep opening the live database.
+ * test/setup.ts turns it on with a variable of its own. VITEST will not do: that is set too in a session that the tests
+ * of some other project started, and there the real database is meant.
  */
 export const TEST_GUARD_ENV = 'MEMORY_BANK_TEST_GUARD';
-
-/** Test-only: one more directory to protect (can only add protection, never lift it). */
+/** One more folder to keep away from, for the tests of this. */
 export const TEST_GUARD_EXTRA_ROOT_ENV = 'MEMORY_BANK_TEST_GUARD_EXTRA_ROOT';
 
-/**
- * Directories a test run must not open a database under: the account's
- * `~/.config/superpowers`, plus the extra root when set.
- *
- * The home comes from the account database (os.userInfo), not $HOME: a test
- * that points HOME at a temp dir keeps the real home protected, and its fake
- * home stays usable. If the account lookup fails, $HOME is what is protected.
- */
-export function liveConfigRoots(env: NodeJS.ProcessEnv = process.env): string[] {
-  let home: string;
-  try {
-    home = os.userInfo().homedir;
-  } catch {
-    home = os.homedir();
-  }
-  const roots = [path.join(home, '.config', 'superpowers')];
-  const extra = env[TEST_GUARD_EXTRA_ROOT_ENV];
-  if (extra) roots.push(extra);
-  return roots;
+/** The home of the account, whatever HOME says: tests put another one there. */
+function homeOfAccount(): string {
+  try { return os.userInfo().homedir; } catch { return os.homedir(); }
 }
 
-/**
- * The path with symlinks resolved as far as it exists; the part that does not
- * exist yet (a database about to be created) is appended unchanged.
- */
-function resolveExisting(p: string): string {
-  let current = path.resolve(p);
-  const rest: string[] = [];
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync.native(current), ...rest);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return path.join(current, ...rest);
-      rest.unshift(path.basename(current));
-      current = parent;
-    }
-  }
+/** Where a path leads, all links followed, also those to what is not there yet: opening a database there would make it. */
+function whereTo(file: string, links = 40): string {
+  try { return fs.realpathSync.native(file); } catch { /* not all of it is there */ }
+  const parent = path.dirname(file);
+  if (parent === file) return file;
+  const here = path.join(whereTo(parent, links), path.basename(file));
+  let target: string;
+  try { target = fs.readlinkSync(here); } catch { return here; }
+  return links > 0 ? whereTo(path.resolve(path.dirname(here), target), links - 1) : here;
 }
 
-function isInside(candidate: string, root: string): boolean {
-  const rel = path.relative(root, candidate);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
+const isIn = (root: string, file: string): boolean => {
+  const rest = path.relative(root, file);
+  return rest !== '..' && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest);
+};
 
-/**
- * Throws when a test run is about to open a database under a live config dir.
- * Does nothing outside a test run.
- */
+/** Throws when a test is about to open a database in the config dir of the account. */
 export function assertNotLiveDbUnderTest(dbPath: string, env: NodeJS.ProcessEnv = process.env): void {
   if (env[TEST_GUARD_ENV] !== '1') return;
-  const literal = path.resolve(dbPath);
-  const resolved = resolveExisting(dbPath);
-  for (const root of liveConfigRoots(env)) {
-    const resolvedRoot = resolveExisting(root);
-    if (isInside(literal, path.resolve(root)) || isInside(resolved, resolvedRoot)) {
-      throw new Error(
-        `memory-bank test guard: refusing to open ${dbPath} — it is under the live config dir ${root}. ` +
-        `Point MEMORY_BANK_CONFIG_DIR (or MEMORY_BANK_DB_PATH / TEST_DB_PATH) at a temp dir; test/setup.ts sets one when none is given.`,
-      );
-    }
+  const file = path.resolve(dbPath);
+  for (const root of [path.join(homeOfAccount(), '.config', 'superpowers'), env[TEST_GUARD_EXTRA_ROOT_ENV]]) {
+    if (!root || !(isIn(path.resolve(root), file) || isIn(whereTo(path.resolve(root)), whereTo(file)))) continue;
+    throw new Error(`memory-bank test guard: refusing to open ${dbPath} — it is under the live config dir ${root}. `
+      + 'Point MEMORY_BANK_CONFIG_DIR (or MEMORY_BANK_DB_PATH / TEST_DB_PATH) at a temp dir; test/setup.ts sets one when none is given.');
   }
 }

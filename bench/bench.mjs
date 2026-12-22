@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { EMBEDDING_VERSION } from '../dist/embedding-version.js';
+import { isProgram } from '../dist/proc.js';
 import { columnsOf } from '../dist/sql.js';
 import { putVector, storedVector } from '../dist/vectors.js';
 
@@ -112,7 +113,7 @@ async function measure(files, isReference) {
   console.log(`recall@10: ${now.recall.toFixed(3)}\np50_ms: ${now.p50}\np95_ms: ${now.p95}\nidx_db_kb: ${now.idx_db_kb}\nbench_score: ${score.toFixed(2)}`);
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isProgram(import.meta.url)) {
   const { setup, baseline, dir, from, size, queries } = parseArgs({
     options: {
       setup: { type: 'boolean' }, baseline: { type: 'boolean' }, dir: { type: 'string', default: path.join(REPO, '.autoresearch') },

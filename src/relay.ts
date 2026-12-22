@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compatibleNodeFor } from './node-abi.js';
 import { takeLock } from './pid-lock.js';
+import { privateDir } from './paths.js';
 import { commandLineOf, INSTALL_DIR, isRunning } from './proc.js';
 import { sharedLockPath, sharedPidPath, sharedServerArg, spawnEnvFor } from './shared-identity.js';
 import { sharedMode, type SharedMode } from './shared-mode.js';
@@ -277,7 +278,7 @@ export class Relay {
   /** Detached, in the index dir and with the settings of a server only: nothing of it belongs to this session. */
   private spawnServer(): ChildProcess {
     const { indexDir, serverEntry, identity, serverEnv } = this.mode;
-    fs.mkdirSync(path.dirname(this.log), { recursive: true, mode: 0o700 });
+    privateDir(path.dirname(this.log));
     if ((fs.statSync(this.log, { throwIfNoEntry: false })?.size ?? 0) > LOG_MAX_BYTES) fs.renameSync(this.log, `${this.log}.old`);
     const log = fs.openSync(this.log, 'a', 0o600);
     try {

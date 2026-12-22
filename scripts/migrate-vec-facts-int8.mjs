@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { getIndexDir } from '../dist/paths.js';
+import { getIndexDir, privateDir } from '../dist/paths.js';
 import { ensureSchema } from '../dist/schema.js';
 import { hasTable } from '../dist/sql.js';
 import { convertVecTable, vecTableFill } from '../dist/vec-compact.js';
@@ -55,8 +55,8 @@ function writeBackup(db, tables, dir) {
   const at = new Date().toISOString();
   const header = { format: BACKUP_FORMAT, created_at: at, db: fs.realpathSync(db.name), tables: counts, sha256: digestOf(lines) };
   const file = path.join(dir, `vec-facts-float32-${at.replace(/[:.]/g, '-')}.jsonl.gz`);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file, zlib.gzipSync(`${[JSON.stringify(header), ...lines].join('\n')}\n`), { flag: 'wx' });
+  privateDir(dir);
+  fs.writeFileSync(file, zlib.gzipSync(`${[JSON.stringify(header), ...lines].join('\n')}\n`), { flag: 'wx', mode: 0o600 });
   readBackup(file);
   console.log(`backup: ${file} (verified)`);
 }

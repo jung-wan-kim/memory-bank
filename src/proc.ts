@@ -1,7 +1,8 @@
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 
 /**
  * Whether a process of this user has that pid. One that may not be signalled belongs to another user, so it is not
@@ -22,6 +23,18 @@ export const commandLineOf = (pid: number): string => ps('command', pid);
 /** Whether the process of this pid began after `time`: the pid was given out again. False when that cannot be told. */
 export const startedAfter = (pid: number, time: number): boolean => Date.parse(`${ps('lstart', pid)} UTC`) > time + 2_000;
 
+/** End a process: it is asked to, and killed when it has not gone after a while. Whether it is gone. */
+export async function endProcess(pid: number, patienceMs = 3_000): Promise<boolean> {
+  for (const [signal, waitMs] of [['SIGTERM', patienceMs], ['SIGKILL', 1_000]] as const) {
+    try { process.kill(pid, signal); } catch { return true; }
+    for (const until = Date.now() + waitMs; Date.now() < until;) {
+      await sleep(100);
+      if (!isRunning(pid)) return true;
+    }
+  }
+  return false;
+}
+
 /** The package.json of an install, or null when it has none that can be read. */
 export function packageAt(dir: string): Record<string, unknown> & { name?: string; version?: string } | null {
   try {
@@ -32,6 +45,11 @@ export function packageAt(dir: string): Record<string, unknown> & { name?: strin
   }
 }
 
+/** Whether the module with this URL is the program that was started, also through a link: a URL never has one in it. */
+export function isProgram(url: string): boolean {
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(url)); } catch { return false; }
+}
+
 /** The folder of this install: every file of src/ and dist/ is one level below it, and so is the bundle. */
 export const INSTALL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -40,4 +58,22 @@ let own: string | null | undefined;
 export function ownVersion(): string | null {
   if (own === undefined) own = packageAt(INSTALL_DIR)?.version || null;
   return own;
+}
+
+/** What goes on after the program that started it. Those of an older version are ended after an update (scripts/version-drift-check.js). */
+export const DETACHED = [
+  'dist/sync-cli.js', 'scripts/backfill-extract-worker.js', 'scripts/backfill-ontology-worker.js', 'scripts/build-native-client.sh', 'scripts/deps-heal.js',
+  'scripts/fact-consolidate-worker.js', 'scripts/fact-extract-worker.js', 'scripts/passage-backfill-worker.js', 'scripts/reembed-worker.js',
+  'scripts/session-start-maintenance.js', 'scripts/sync-import-hook.js',
+] as const;
+
+/**
+ * Start one of them, `by` node or another program. Nobody waits for it or sees what it prints; without `windowsHide` it
+ * would open a window. MEMORY_BANK_SESSION_START_SPAWN=0: only say so (tests).
+ */
+export function startDetached(program: typeof DETACHED[number], args: string[] = [], { by = process.execPath, env }: { by?: string; env?: NodeJS.ProcessEnv } = {}): void {
+  if (process.env.MEMORY_BANK_SESSION_START_SPAWN === '0') return console.error(`would start ${program}`);
+  const child = spawn(by, [path.join(INSTALL_DIR, program), ...args], { detached: true, stdio: 'ignore', windowsHide: true, env });
+  child.on('error', (error) => console.error(`[memory-bank] ${program} could not be started: ${error.message}`));
+  child.unref();
 }

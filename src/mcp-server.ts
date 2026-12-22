@@ -4,11 +4,11 @@
  * the shared server without starting this file. It loads no database and no model: the servers that do are reached by
  * a path worked out at run time, which keeps them out of the bundle.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ownCwd, ownLocale } from './own-cwd.js';
 import { Relay, type Shared } from './relay.js';
+import { isProgram } from './proc.js';
 import { childEnvFor } from './shared-identity.js';
 import { sharedMode, type BrokenReason, type SessionLocalReason, type SharedMode } from './shared-mode.js';
 import { EXIT_CANNOT_RUN, EXIT_INSTALL } from './shared-protocol.js';
@@ -16,7 +16,7 @@ import { LastingSession, onLines } from './wrapper-core.js';
 
 // All the wrapper needs besides, in this one file.
 export { compatibleNodeFor } from './node-abi.js';
-export { takeLock } from './pid-lock.js';
+export { npm, npmLock } from './npm.js';
 export { INSTALL_DIR, packageAt } from './proc.js';
 export { answersWithinMs, relayTimes } from './relay.js';
 export { positiveMs } from './shared-protocol.js';
@@ -73,8 +73,7 @@ async function main(): Promise<void> {
   await runStdioServer();
 }
 
-const program = process.argv[1];
-if (program && fs.existsSync(program) && fs.realpathSync(program) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+if (isProgram(import.meta.url)) {
   main().catch((error) => {
     console.error('Server error:', error);
     process.exit(EXIT_INSTALL);

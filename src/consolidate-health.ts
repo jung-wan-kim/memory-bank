@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { readJson, replaceFile } from './files.js';
-import { getDbPath } from './paths.js';
+import { getDbPath, privateDir } from './paths.js';
 import { head, messageOf } from './text.js';
 
 /** Kept next to the database it is about: a run on a copy neither speaks for the real one nor holds it back. */
@@ -143,7 +143,7 @@ export function healthAfter(
 export function saveConsolidateHealth(health: ConsolidateHealth | null): void {
   const file = consolidateHealthPath();
   if (!health) return fs.rmSync(file, { force: true });
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  privateDir(path.dirname(file));
   replaceFile(file, `${JSON.stringify(health, null, 2)}\n`);
 }
 

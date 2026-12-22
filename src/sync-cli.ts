@@ -1,11 +1,10 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { lastSyncFile, reasonNotToSync } from './due.js';
 import { appendJsonLog } from './files.js';
-import { getAgentSources, getArchiveDir, getIndexDir } from './paths.js';
+import { getAgentSources, getArchiveDir } from './paths.js';
 import type { LockResult } from './pid-lock.js';
-import { commandLineOf, isRunning, ownVersion } from './proc.js';
+import { commandLineOf, endProcess, ownVersion, startDetached } from './proc.js';
 import type { SyncResult } from './sync.js';
 import { takeSyncLock } from './sync-lock.js';
 import { messageOf } from './text.js';
@@ -47,35 +46,11 @@ EXAMPLES:
 
 const started = Date.now();
 const version = ownVersion() ?? '0.0.0';
-/** When the last sync of this index came to its end. */
-const LAST_SYNC = path.join(getIndexDir(), 'sync.last');
-
-/** How long after a finished sync the hook starts no other: sessions begin every few minutes on a busy machine. */
-function minIntervalMs(): number {
-  const seconds = Number(process.env.MEMORY_BANK_SYNC_MIN_INTERVAL_S?.trim() || 600);
-  return (Number.isInteger(seconds) && seconds >= 0 && seconds <= 86_400 ? seconds : 600) * 1000;
-}
-
-/** Infinity when that is not known; a time ahead of the clock is not believed. */
-function lastSyncAgeMs(): number {
-  try {
-    const at = Number(fs.readFileSync(LAST_SYNC, 'utf8'));
-    return at > 0 && at <= started ? started - at : Infinity;
-  } catch {
-    return Infinity;
-  }
-}
 
 if (args.includes('--background')) {
-  const age = lastSyncAgeMs();
-  if (age < minIntervalMs()) {
-    console.log(`Sync skipped - last sync finished ${Math.round(age / 1000)}s ago (min interval ${minIntervalMs() / 1000}s)`);
-    process.exit(0);
-  }
-  spawn(process.execPath, [process.argv[1], ...args.filter((arg) => arg !== '--background')], {
-    detached: true, stdio: 'ignore', windowsHide: true,
-  }).unref();
-  console.log('Sync started in background...');
+  const reasonNot = reasonNotToSync();
+  if (!reasonNot) startDetached('dist/sync-cli.js', args.filter((arg) => arg !== '--background'));
+  console.log(reasonNot ? `Sync skipped - ${reasonNot}` : 'Sync started in background...');
   process.exit(0);
 }
 
@@ -84,24 +59,7 @@ const ERROR_SAMPLES = 20; // configurable-ok
 /** A line in logs/sync.jsonl. The hook ignores what this program prints, so it is the only trace of what went wrong. */
 function log(action: 'ran' | 'failed' | 'terminated', { errors, ...rest }: Partial<SyncResult> & { error?: string; signal?: string }): void {
   const errorFields = errors && { errors: errors.length, ...(errors.length > 0 && { error_samples: errors.slice(0, ERROR_SAMPLES) }) };
-  try {
-    appendJsonLog('sync', { pid: process.pid, action, version, duration_ms: Date.now() - started, ...rest, ...errorFields });
-  } catch (error) {
-    console.error('sync: cannot write the sync log:', messageOf(error));
-  }
-}
-
-/** End another sync, if that is what the process still is. False when it is not, or does not end. */
-async function endSync(pid: number): Promise<boolean> {
-  if (!commandLineOf(pid).includes('sync-cli')) return false;
-  for (const [signal, looks] of [['SIGTERM', 8], ['SIGKILL', 2]] as const) {
-    try { process.kill(pid, signal); } catch { return true; }
-    for (let i = 0; i < looks; i++) {
-      await sleep(400);
-      if (!isRunning(pid)) return true;
-    }
-  }
-  return false;
+  appendJsonLog('sync', { pid: process.pid, action, version, duration_ms: Date.now() - started, ...rest, ...errorFields });
 }
 
 /**
@@ -120,7 +78,7 @@ async function takeLockFromOldSync(): Promise<LockResult> {
   const why = syncHolderMustEnd(text, ageMs, version);
   if (!why) return lock;
   console.log(`Preempting sync lock holder pid=${pid} (${why})`);
-  if (await endSync(pid)) return takeSyncLock();
+  if (commandLineOf(pid).includes('sync-cli') && await endProcess(pid)) return takeSyncLock();
   console.error(`Failed to terminate lock holder pid=${pid} - skip`);
   return lock;
 }
@@ -155,7 +113,7 @@ try {
   // A run that is stopped or fails as a whole does not keep the next one away. One that could not do some of the
   // conversations does, for they may never be readable; they have no record in the index, so the next one tries again.
   const isWhole = !args.includes('--index-only');
-  if (isWhole) fs.rmSync(LAST_SYNC, { force: true });
+  if (isWhole) fs.rmSync(lastSyncFile(), { force: true });
   const { syncConversations } = await import('./sync.js');
   const run = await syncConversations(sources);
   lock.release(); // the summaries take minutes and have a lock of their own
@@ -172,7 +130,7 @@ try {
   console.log(`  Copied: ${copied}\n  Skipped: ${skipped}\n  Indexed: ${indexed}\n  Summarized: ${summarized}`);
   for (const { file, error } of errors) console.error(`  ${file}: ${error}`);
   if (failed) process.exitCode = 1;
-  if (isWhole) fs.writeFileSync(LAST_SYNC, String(Date.now()));
+  if (isWhole) fs.writeFileSync(lastSyncFile(), String(Date.now()));
 } catch (error) {
   log('failed', { error: messageOf(error) });
   console.error('Error syncing:', error);

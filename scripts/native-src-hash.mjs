@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isProgram } from '../dist/proc.js';
 
 const CRATE = fileURLToPath(new URL('../native/inject-client', import.meta.url));
 
@@ -24,8 +25,7 @@ export function nativeSrcHash(crate = CRATE) {
   return hash.digest('hex').slice(0, 16);
 }
 
-// Real paths: the plugin may be reached through a link, and the URL of a module never has one in it.
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isProgram(import.meta.url)) {
   const hash = nativeSrcHash();
   const pin = path.join(CRATE, 'SRC_HASH');
   if (process.argv.includes('--write')) fs.writeFileSync(pin, `${hash}\n`);

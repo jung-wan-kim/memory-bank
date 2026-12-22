@@ -45,7 +45,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: async function* (quest
 /** What the command starts in the background: noted, not started. */
 const started = vi.hoisted(() => [] as Array<{ args: string[]; options: object }>);
 vi.mock('node:child_process', async (original) => ({
-  ...await original<object>(), spawn: (_: string, args: string[], options: object) => { started.push({ args, options }); return { unref() {} }; },
+  ...await original<object>(), spawn: (_: string, args: string[], options: object) => { started.push({ args, options }); return { on() {}, unref() {} }; },
 }));
 const givenTokenLimit = vi.hoisted(() => process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS);
 
@@ -632,9 +632,8 @@ describe('the sync command', () => {
       if (setting === undefined) delete process.env.MEMORY_BANK_SYNC_MIN_INTERVAL_S; else process.env.MEMORY_BANK_SYNC_MIN_INTERVAL_S = setting;
       const { status, startsAnother } = await command(['--background']);
       expect([status, startsAnother], `${age} s ago, ${setting}`).toEqual([0, !(age >= 0 && age < interval)]);
-      if (startsAnother) expect(started).toEqual([{ args: ['sync-cli.js'], options: { detached: true, stdio: 'ignore', windowsHide: true } }]);
+      if (startsAnother) expect(started).toEqual([{ args: [path.join(REPO, 'dist/sync-cli.js')], options: { detached: true, stdio: 'ignore', windowsHide: true } }]);
     }
-    expect(fs.readFileSync(path.join(REPO, 'hooks/hooks.json'), 'utf8').match(/\bsync\b(?!-)[^"]*/g)).toEqual(['sync --background']); // no session waits for it
   });
 
   forAll('it says how it went: by its exit code, by one line in its log, and by whether the next one in the background is due', [
@@ -660,11 +659,12 @@ describe('the sync command', () => {
     expect(await isNextDue(), 'though some conversations failed').toBe(false);
     for (const file of bad) fs.chmodSync(file, 0o600);
     expect([(await command()).status, query('SELECT 1 FROM exchanges').length]).toEqual([0, folders.length + unreadable]);
+    process.env.MEMORY_BANK_CONFIG_DIR = path.join(m.dir, 'another index of the same home folder');
+    expect(await isNextDue()).toBe(true);
+    process.env.MEMORY_BANK_CONFIG_DIR = m.dir;
     for (const file of [m.dbFile, `${m.dbFile}-wal`, `${m.dbFile}-shm`]) fs.rmSync(file, { force: true });
     fs.mkdirSync(m.dbFile);
     expect([(await command()).status, await isNextDue()], 'the run itself failed').toEqual([1, true]);
-    process.env.MEMORY_BANK_CONFIG_DIR = path.join(m.dir, 'another index of the same home folder');
-    expect(await isNextDue()).toBe(true);
   }, { runs: 12 });
 
   it('one runs at a time: it makes way for a sync that lives, unless that is an older one, which it ends', async () => {

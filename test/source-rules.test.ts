@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
+import { DETACHED } from '../src/proc.js';
 import { serverEnvKind } from '../src/shared-identity.js';
 import { machine, REPO, runNode } from './kit/world.js';
 
@@ -43,15 +44,12 @@ const RULES: Rule[] = [
     'src/test-guard.ts': 'settings of the server: a relative one was made absolute before the server started',
   }],
   ['starts a process', /'(node:)?(child_process|worker_threads|cluster)'/, ["import { spawn } from 'node:child_process';"], ["import net from 'node:net';"], {
-    'src/deps-heal.ts': 'npm, for an install that lacks a module',
-    'src/live-index.ts': 'a sync of the same index, with its own environment',
-    'src/proc.ts': 'ps, with an environment of its own',
+    'src/proc.ts': 'ps, with an environment of its own, and the workers, which are of its own index',
     'src/node-abi.ts': 'a server only reads an error with it',
   }],
   ['asks a model', /'@anthropic-ai\//, ["import { query } from '@anthropic-ai/claude-agent-sdk';"], [], { 'src/llm.ts': 'with the settings of the call' }],
   ['reads the LLM settings of a session', /\.childEnv\b/, ['spawn(program, { env: ctx.childEnv })'], ['sessionLlmEnv(ctx)'], {
     'src/session-context.ts': 'the one check that all of them arrived',
-    'src/avatar-responder.ts': 'hands down what was checked',
     'src/llm.ts': 'uses what was checked',
   }],
   ['uses the whole environment of its process', /\bprocess\.env(?![.[\w])|\b(process\.)?env\[(?!')/,
@@ -75,6 +73,7 @@ describe('no module a server loads', () => {
     expect([breaks.every((line) => pattern.test(line)), fine.some((line) => pattern.test(line))]).toEqual([true, false]);
     const found = SERVER.flatMap((file) => linesOf(file).filter((line) => pattern.test(line)).map((line) => `${file}: ${line.trim()}`));
     expect(found.filter((line) => !Object.hasOwn(except, line.split(':')[0]))).toEqual([]);
+    expect(Object.keys(except).filter((file) => !found.some((line) => line.startsWith(`${file}:`))), 'needs no exception any more').toEqual([]);
   });
 
   it('reads a variable that a server is not started with', () => {
@@ -121,9 +120,39 @@ describe('in the whole source', () => {
     expect(bundle.filter((line) => /^\/\/ .*node_modules\//.test(line))).toEqual([]); // a module that was taken in says where it is from
   });
 
+  it('what runs at every prompt or start of a session loads neither the model nor all that writes, and most of it no database', () => {
+    /** Files of this repository and packages that are loaded before the program does anything. */
+    const loads = (program: string): string[] => {
+      const names = new Set([program]);
+      for (const name of names) {
+        if (!/^(dist|scripts|cli)\//.test(name)) continue;
+        for (const [, what] of linesOf(name).join('\n').matchAll(/^(?:import|export)\b(?:[^'"();=]*\bfrom)?\s*['"]([^'"]+)['"]/gm)) names.add(what.startsWith('.') ? path.join(path.dirname(name), what) : what);
+      }
+      return ['@xenova/transformers', 'dist/db.js', 'better-sqlite3'].filter((name) => names.has(name));
+    };
+    expect(loads('dist/server-core.js')).toEqual(expect.arrayContaining(['better-sqlite3', 'dist/db.js'])); // it finds what is there
+    for (const program of ['scripts/session-start.js', 'scripts/ledger-reset-hook.js', 'scripts/inject-context.js']) expect([program, loads(program)]).toEqual([program, []]);
+    expect(loads('scripts/fact-consolidate-hook.js')).toEqual(['better-sqlite3']); // it reads the facts of the project
+  });
+
   it('nothing is loaded with require, which a bundle of modules does not have, except the native module that may not fit', () => {
     const uses = under('src').filter((file) => linesOf(file).some((line) => /\brequire\s*\(|\bcreateRequire\b/.test(line)));
     expect(uses).toEqual(['src/node-abi.ts']);
+  });
+
+  it('what goes on after the program that started it is started in one place, and shows no window; none needs a tool of the workshop', () => {
+    const starts = ['src', 'scripts', 'cli', 'ui'].flatMap(under).flatMap((file) =>
+      [...linesOf(file).join('\n').matchAll(/\bspawn(?:Sync)?\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g)].map(([call]) => ({ file, call })));
+    expect(starts.length).toBeGreaterThan(10);
+    const goingOn = starts.filter(({ call }) => /\bdetached\b/.test(call));
+    expect(goingOn.map(({ file }) => file)).toEqual(['src/proc.ts', 'src/relay.ts', 'scripts/version-drift-check.js']); // the shared server, which Windows has not; git, for as long as it is waited for
+    expect(goingOn.filter(({ file, call }) => file !== 'src/relay.ts' && !call.includes('windowsHide: true'))).toEqual([]);
+    expect(starts.filter(({ file, call }) => file !== 'src/npm.ts' && /['"](npm|npx|tsx|vitest)\b/.test(call))).toEqual([]);
+    // Each of them is there, and is on the list by which those of older versions are ended.
+    const users = ['src', 'scripts'].flatMap(under).filter((file) => file !== 'src/proc.ts' && linesOf(file).some((line) => /\bstartDetached\b/.test(line)));
+    const named = users.flatMap((file) => [...linesOf(file).join('\n').matchAll(/'((?:scripts|dist)\/[\w-]+\.(?:js|sh))'/g)].map(([, program]) => program));
+    expect([...new Set(named)].sort()).toEqual([...DETACHED].sort());
+    expect(DETACHED.filter((program) => !fs.existsSync(path.join(REPO, program)))).toEqual([]);
   });
 
   it('every file is text, which a search and a comparison show, unless it is a picture, a film or a font', () => {

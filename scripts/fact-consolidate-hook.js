@@ -11,21 +11,21 @@
  * them again.
  *
  * MEMORY_BANK_SESSION_CONTINUITY=1 adds what the last session was about, MEMORY_BANK_INTENT_PROFILE=1 which tools the
- * project uses. MEMORY_BANK_SESSION_START_SPAWN=0: say what would be started instead of starting it (tests).
+ * project uses.
  */
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { reasonToSkipConsolidation } from '../dist/consolidate-health.js';
+import { reasonNotToMaintain } from '../dist/due.js';
 import { factTextKey, truncateFact } from '../dist/fact-text.js';
 import { categoryLabel } from '../dist/fact-validity.js';
+import { appendJsonLog } from '../dist/files.js';
 import { readHookInput } from '../dist/hook-stdin.js';
 import { appendLedger, loadLedger } from '../dist/inject-ledger.js';
 import { appendInjectLog, pluginVersion, sessionKey, shortId } from '../dist/inject-log.js';
 import { ensureNativeAbi } from '../dist/node-abi.js';
 import { getDbPath } from '../dist/paths.js';
+import { startDetached } from '../dist/proc.js';
 import { head, messageOf } from '../dist/text.js';
 import { getTopFacts, topFactsGlobalMax } from '../dist/top-facts.js';
 
@@ -61,13 +61,6 @@ function reasonToSkip(db) {
   } catch {
     return null;
   }
-}
-
-function start(script) {
-  try {
-    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), script);
-    spawn(process.execPath, [file], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  } catch { /* the next session starts it */ }
 }
 
 // Before stdin is read: goes on under another node when this one cannot load better-sqlite3.
@@ -107,12 +100,10 @@ appendInjectLog({
   ...outcome, duration_ms: Date.now() - startedAt,
 });
 
-if (process.env.MEMORY_BANK_SESSION_START_SPAWN === '0') {
-  console.error(`fact-consolidate: would ${skipConsolidation ? 'skip' : 'start'} fact-consolidate-worker.js (${skipConsolidation ?? 'pending facts'})`);
-} else {
-  if (!skipConsolidation) start('fact-consolidate-worker.js');
-  start('session-start-maintenance.js');
-}
+if (!skipConsolidation) startDetached('scripts/fact-consolidate-worker.js');
+const reason = reasonNotToMaintain(); // the maintenance looks for itself, but that takes a process
+if (reason) appendJsonLog('maintenance', { pid: process.pid, action: 'skipped', reason });
+else startDetached('scripts/session-start-maintenance.js');
 
 const extras = {
   MEMORY_BANK_SESSION_CONTINUITY: async () => {

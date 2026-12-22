@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { privateDir } from './paths.js';
 import { isRunning, startedAfter } from './proc.js';
 import { messageOf } from './text.js';
 
@@ -101,7 +102,7 @@ function takeOver(lock: string, dead: number, options: LockOptions = {}): boolea
 export function takeLock(lock: string, options: LockOptions = {}): LockResult {
   const mine: LockResult = { acquired: true, release: () => release(lock) };
   try {
-    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+    privateDir(path.dirname(lock));
     for (let look = 0; look < 2; look++) {
       if (create(lock, options)) return mine;
       let holder: LockHolder;

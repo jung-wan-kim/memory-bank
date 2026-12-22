@@ -6,7 +6,7 @@ import { listConversations } from './conversations.js';
 import { initDatabase } from './db.js';
 import { readJson, replaceFile } from './files.js';
 import { shouldIndexExchange } from './noise.js';
-import { getArchiveDir, getIndexDir, isExcludedProject } from './paths.js';
+import { getArchiveDir, getIndexDir, isExcludedProject, privateDir } from './paths.js';
 import { ownVersion } from './proc.js';
 import { copiesOfExchanges, deleteBackedUp, newBackupPath, writeRowBackup } from './row-backup.js';
 import { isSessionExcluded, parseForIndex } from './session-exclusion.js';
@@ -112,7 +112,7 @@ export async function readConversations(
     onRead(conversations.length);
   }
   try {
-    fs.mkdirSync(path.dirname(contentsFile()), { recursive: true, mode: 0o700 });
+    privateDir(path.dirname(contentsFile()));
     replaceFile(contentsFile(), JSON.stringify(state));
   } catch (error) {
     console.error(`What was read could not be noted, so the next run reads it all again: ${messageOf(error)}`);

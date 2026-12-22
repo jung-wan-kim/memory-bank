@@ -8,7 +8,7 @@
  *
  * Usage: node scripts/mutants.mjs [<file> ...] [--only <id>] [--jobs <n>]
  */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,7 +32,7 @@ function builtCopy({ source, from, to, id }) {
   const code = fs.readFileSync(path.join(copy, source), 'utf8');
   if (code.split(from).length !== 2) throw new Error(`${id}: the text to replace is not there exactly once`);
   fs.writeFileSync(path.join(copy, source), code.replace(from, () => to));
-  if (source.startsWith('src/')) execFileSync('npx', ['tsc', '--noCheck', '-p', '.'], { cwd: copy });
+  if (source.startsWith('src/')) for (const build of ['npx tsc --noCheck -p .', 'npm run -s bundle']) execSync(build, { cwd: copy, stdio: 'ignore' });
   return copy;
 }
 

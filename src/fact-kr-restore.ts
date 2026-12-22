@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3';
 import { setFactKorean } from './fact-db.js';
 import { factKrRejectReason } from './fact-validity.js';
 import { readJson, replaceFile } from './files.js';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
 import { secretRejectReason } from './secret-scan.js';
 import { isLocked } from './sql.js';
 import { messageOf } from './text.js';
@@ -72,7 +72,7 @@ function lastPass(pluginVersion: string | null): State | null {
 }
 
 function notePass(state: Omit<State, 'at'>): void {
-  fs.mkdirSync(path.dirname(koreanRestoreStatePath()), { recursive: true });
+  privateDir(path.dirname(koreanRestoreStatePath()));
   replaceFile(koreanRestoreStatePath(), `${JSON.stringify({ at: new Date().toISOString(), ...state }, null, 2)}\n`);
 }
 

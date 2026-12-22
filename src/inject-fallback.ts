@@ -4,7 +4,6 @@ import { appendInjectLog, pluginVersion, sessionKey, type InjectLogEntry } from 
 import { HOOK_BUDGET_MS, LOG_MARGIN_MS, millisecondsOf, MIN_COMPUTE_MS, type HookInput } from './inject-protocol.js';
 import { logSkipped, readRequest } from './inject-request.js';
 import { compatibleNode, nativeAbiMismatch, rerunWithInput } from './node-abi.js';
-import { INSTALL_DIR } from './proc.js';
 import { messageOf } from './text.js';
 
 /**
@@ -56,7 +55,7 @@ export async function computeHere(input: HookInput, reason: string, script: stri
     const message = messageOf(error);
     console.error(`[${new Date().toISOString()} v${pluginVersion() ?? '?'}] inject-context: error: ${message}`);
     log('error', { error: message.slice(0, 300), duration_ms: Date.now() - began });
-    if (/Cannot find (package|module)|ERR_MODULE_NOT_FOUND/.test(message)) selfHealDeps(INSTALL_DIR, 'inject-context');
+    if (/Cannot find (package|module)|ERR_MODULE_NOT_FOUND/.test(message)) selfHealDeps('inject-context');
   } finally {
     clearTimeout(timer);
   }

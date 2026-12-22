@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deleteExchanges } from './db.js';
 import { ensurePrivateFile } from './file-perms.js';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
 import { inBatches } from './sql.js';
 
 /**
@@ -36,7 +36,7 @@ export function withBackup<T>(db: Database.Database, file: string, work: () => T
  * read from one snapshot and without the write lock: a large copy takes a minute, and the others wait 5 s for the lock.
  */
 export function writeRowBackup(db: Database.Database, file: string, copies: readonly BackupCopy[], { append = false } = {}): Record<string, number> {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  privateDir(path.dirname(file));
   // Made here or refused: of two runs with the same file name, the one that fails must not remove what the other has written.
   if (!append) fs.closeSync(fs.openSync(file, 'wx', 0o600));
   const copyRows = db.transaction(() => copies.map(({ table, select, list }) => {

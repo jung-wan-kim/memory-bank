@@ -549,8 +549,8 @@
   "name": "the hook does not wait",
   "built": true,
   "source": "scripts/fact-extract-hook.js",
-  "from": "worker.unref();\n",
-  "to": "await new Promise((resolve) => { worker.on('exit', resolve); });\n"
+  "from": "startDetached('scripts/fact-extract-worker.js', [], {",
+  "to": "(await import('node:child_process')).spawnSync(process.execPath, [new URL('./fact-extract-worker.js', import.meta.url).pathname], {"
  },
  {
   "id": "an-error-ends-the-worker",

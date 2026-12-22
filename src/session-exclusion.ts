@@ -5,7 +5,7 @@ import path from 'node:path';
 import { FILE_START, type LinePosition } from './archive-lines.js';
 import { placeToBegin } from './archive-progress.js';
 import { parseGuarded, type GuardedConversation } from './conversation-guard.js';
-import { getDbPath } from './paths.js';
+import { getDbPath, privateDir } from './paths.js';
 import { EXTRACTION_STATE } from './pending-extraction.js';
 
 /**
@@ -27,7 +27,7 @@ function noteFiles(dbPath: string, sessionId: string): string[] {
 export function stageSessionExclusion(sessionId: string, dbPath = getDbPath()): void {
   const [file] = noteFiles(dbPath, sessionId);
   if (!file) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  privateDir(path.dirname(file));
   fs.writeFileSync(file, '', { flag: 'a', mode: 0o600 });
 }
 

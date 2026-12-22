@@ -1,9 +1,8 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { getArchiveDir, type AgentSource } from './paths.js';
-import { INSTALL_DIR } from './proc.js';
+import { startDetached } from './proc.js';
 import { getSearchDb } from './search.js';
 import { conversationSources, syncConversations } from './sync.js';
 import { takeSyncLock } from './sync-lock.js';
@@ -115,10 +114,6 @@ export function startLiveIndex({
 /** For a server: of the agents on this machine, unless MEMORY_BANK_LIVE_INDEX=0 leaves it all to the syncs. */
 export function startLiveIndexOfServer(): LiveIndex | undefined {
   if (process.env.MEMORY_BANK_LIVE_INDEX === '0') return undefined;
-  const startSync = (): void => {
-    const sync = spawn(process.execPath, [path.join(INSTALL_DIR, 'dist', 'sync-cli.js'), '--index-only'], { detached: true, stdio: 'ignore', windowsHide: true });
-    sync.on('error', (error) => console.error(`[memory-bank] live index: no sync could be started: ${error.message}`));
-    sync.unref();
-  };
+  const startSync = (): void => startDetached('dist/sync-cli.js', ['--index-only']);
   return startLiveIndex({ sources: conversationSources(), db: getSearchDb, startSync, log: (line) => console.error(`[memory-bank] ${line}`) });
 }

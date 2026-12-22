@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vitest/config';
 
 /**
@@ -21,6 +22,8 @@ function mutant(name: string): Plugin {
 
 export default defineConfig({
   plugins: process.env.MUTANT ? [mutant(process.env.MUTANT)] : [],
+  // A script that a test runs in its own process gets the sources as they are, not as they were built last.
+  resolve: { alias: [{ find: /^(\.\.\/)+dist\/([\w-]+)\.js$/, replacement: fileURLToPath(new URL('./src/$2.ts', import.meta.url)) }] },
   test: {
     globals: true,
     environment: 'node',

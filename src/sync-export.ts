@@ -7,7 +7,7 @@ import type Database from 'better-sqlite3';
 import { initDatabase } from './db.js';
 import { fileIdentity, readJson, replaceFile } from './files.js';
 import { syncJudgmentFingerprint } from './import-guard.js';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
 import { columnsOf } from './sql.js';
 import { FACTS, getSyncDir, metaIn, refusalOf, SYNC_FILES, type Row, type SyncFile, type SyncMeta } from './sync-files.js';
 import { messageOf } from './text.js';
@@ -201,7 +201,7 @@ export function exportForSync(): SyncExport {
     const record: LastExport = { meta: text, files, ...ids, ...judgment };
     if (!isDeepStrictEqual(record, last?.record)) {
       try {
-        fs.mkdirSync(path.dirname(recordFile()), { recursive: true, mode: 0o700 });
+        privateDir(path.dirname(recordFile()));
         replaceFile(recordFile(), JSON.stringify(record));
       } catch (error) {
         console.error('sync-export: could not record this export locally (the next import will read the files in full):', messageOf(error));

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { initDatabase } from './db.js';
+import { filesInSync, noteFilesRead } from './due.js';
 import { EMBEDDING_VERSION } from './embedding-version.js';
 import { deactivateFact, updateFact } from './fact-db.js';
 import { normalizeCategory, ontologyNameRejectReason } from './fact-validity.js';
@@ -346,11 +347,7 @@ function tell(r: SyncImport): void {
   const told = causes.filter(([count]) => count > 0);
   if (told.length === 0) return;
   console.error(`sync-import: passed over ${told.map(([count, , , said]) => `${count} ${said}`).join('; ')}`);
-  try {
-    appendJsonLog('sync-import', { action: 'skipped', new_facts: r.newFacts, ...Object.fromEntries(told.map(([, name, recorded]) => [name, recorded])) });
-  } catch (error) {
-    console.error('sync-import: cannot write log:', messageOf(error));
-  }
+  appendJsonLog('sync-import', { action: 'skipped', new_facts: r.newFacts, ...Object.fromEntries(told.map(([, name, recorded]) => [name, recorded])) });
 }
 
 /**
@@ -360,19 +357,21 @@ function tell(r: SyncImport): void {
 export async function importFromSync(): Promise<SyncImport> {
   const folder = getSyncDir();
   const result = nothing();
-  if (fs.existsSync(path.join(folder, FACTS.name))) {
-    const db = initDatabase();
-    try {
-      if (ownExportStillInDb(db, folder)) return result;
-      result.filesNotMatchingMeta = syncFilesNotMatchingMeta(folder);
+  const db = fs.existsSync(path.join(folder, FACTS.name)) ? initDatabase() : null;
+  const files = filesInSync(); // before they are read: what is written meanwhile is for the next import
+  try {
+    const isOwn = db !== null && ownExportStillInDb(db, folder);
+    if (!isOwn) result.filesNotMatchingMeta = syncFilesNotMatchingMeta(folder);
+    if (db && !isOwn) {
       const intake = new Intake(db, folder, result);
       const domains = intake.takeNames(DOMAINS);
       await intake.takeFacts(intake.takeNames(CATEGORIES, domains));
       intake.takeRelations();
-    } finally {
-      db.close();
     }
-  } else result.filesNotMatchingMeta = syncFilesNotMatchingMeta(folder);
+  } finally {
+    db?.close();
+  }
   tell(result);
+  if (result.failedFacts === 0) noteFilesRead(files);
   return result;
 }

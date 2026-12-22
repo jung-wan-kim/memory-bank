@@ -31,7 +31,7 @@ import { putVector } from '../src/vectors.js';
 import { during, placed, queryBaseline } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn, vecAt } from './kit/rows.js';
-import { emptyDb, jsonLines, machine, REPO } from './kit/world.js';
+import { emptyDb, jsonLines, machine, putFile, REPO } from './kit/world.js';
 
 const SPACE = fc.constantFrom('', ' ', '\n\n', '\u00a0', '\ufeff', '\u3000\t');
 /** Texts around the shortest that is searched for: a control character is not a space, nor is one of no width. */
@@ -210,7 +210,7 @@ describe('the block of a prompt', () => {
     fc.constantFrom('works', 'works', 'works', 'breaks'), fc.constantFrom('session-1', ''), fc.constantFrom(true, true, true, false),
   ], async (seeds, relations, prompt, model, session, hasLog) => {
     const { index } = machine();
-    if (!hasLog) fs.writeFileSync(index, 'a file');
+    if (!hasLog) putFile(path.join(index, 'logs'), 'a file');
     const ids = put(seeds, relations);
     const { gated, topMargins } = select(await queryBaseline(vecAt(0)));
     during.embedding = () => { if (model === 'breaks') throw new Error('no model'); };

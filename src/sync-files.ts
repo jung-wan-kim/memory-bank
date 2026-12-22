@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { instructionLikeReason, syncFactRefusal, type SyncFactRefusal } from './import-guard.js';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
 import { secretRejectReason } from './secret-scan.js';
 
 /**
@@ -124,11 +124,7 @@ export interface SyncMeta extends Record<SyncFile['count'], number> {
   withheld_facts: { count: number; by_reason: Record<string, number> };
 }
 
-export function getSyncDir(): string {
-  const dir = path.join(getIndexDir(), 'sync');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
-}
+export const getSyncDir = (): string => privateDir(path.join(getIndexDir(), 'sync'));
 
 /** The meta.json in the folder, or null when there is none that can be read. It may be another device's. */
 export function metaIn(folder: string): { text: string; meta: Partial<SyncMeta> | null } | null {

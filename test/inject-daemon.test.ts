@@ -122,7 +122,7 @@ describe('every order of the steps of several processes', () => {
     };
     const mocks = {
       'node:fs': { default: { ...files, statSync } }, 'node:net': kit.netModule, 'node:child_process': kit.processModule,
-      '../src/paths.js': { getIndexDir: () => FOLDER },
+      '../src/paths.js': { getIndexDir: () => FOLDER, privateDir: (dir: string) => { files.mkdirSync(dir, { recursive: true }); return dir; } },
     };
     for (const [name, mock] of Object.entries(mocks)) vi.doMock(name, () => mock);
     code = await load();

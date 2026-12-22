@@ -1,38 +1,19 @@
 #!/usr/bin/env node
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
-import { spawn } from 'child_process';
-import { realpathSync } from 'fs';
+/** memory-bank <command>: runs the program of that command, in this process. */
+import { fileURLToPath } from 'node:url';
 import { ensureNativeAbi } from '../dist/node-abi.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(realpathSync(__filename));
-
-const command = process.argv[2];
-const args = process.argv.slice(3);
-
-function runScript(scriptPath, args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [scriptPath, ...args], {
-      stdio: 'inherit'
-    });
-
-    child.on('exit', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`Command failed with exit code ${code}`));
-      }
-    });
-
-    child.on('error', (err) => {
-      reject(new Error(`Failed to run command: ${err.message}`));
-    });
-  });
-}
-
-function showHelp() {
-  console.log(`memory-bank - Manage and search Claude Code conversations
+const PROGRAMS = {
+  sync: ['../dist/sync-cli.js'],
+  index: ['./index-conversations.js'],
+  search: ['../dist/search-cli.js'],
+  show: ['../dist/show-cli.js'],
+  stats: ['../dist/stats-cli.js'],
+  analyze: ['../dist/analyze-cli.js'],
+  tag: ['../dist/tag-cli.js'],
+  tags: ['../dist/tag-cli.js', '--browse'],
+};
+const HELP = `memory-bank - Manage and search Claude Code conversations
 
 USAGE:
   memory-bank <command> [options]
@@ -44,83 +25,25 @@ COMMANDS:
   show        Display a conversation in readable format
   stats       Show index statistics
   analyze     Analyze full conversation history (coverage, projects, facts)
+  tag, tags   Label facts, and browse the labels
 
 Run 'memory-bank <command> --help' for command-specific help.
 
 EXAMPLES:
-  # Index all conversations
-  memory-bank index --cleanup
-
-  # Search for something
+  memory-bank index --cleanup                                       # index what is not indexed yet
   memory-bank search "React Router auth"
-
-  # Display a conversation
   memory-bank show path/to/conversation.jsonl
+  memory-bank show --format html conversation.jsonl > output.html`;
 
-  # Generate HTML output
-  memory-bank show --format html conversation.jsonl > output.html`);
-}
-
-async function main() {
-  // Every command opens the DB in this process or in a child spawned with
-  // process.execPath — fix the node before either (dist/node-abi.js).
+const [command, ...args] = process.argv.slice(2);
+if (command === undefined || command === '--help' || command === '-h') {
+  console.log(HELP);
+} else if (!Object.hasOwn(PROGRAMS, command)) {
+  console.error(`Unknown command: ${command}\nTry: memory-bank --help`);
+  process.exitCode = 1;
+} else {
   ensureNativeAbi('memory-bank');
-  try {
-    const distDir = join(__dirname, '../dist');
-
-    switch (command) {
-      case 'index':
-        await runScript(join(__dirname, 'index-conversations.js'), args);
-        break;
-
-      case 'search':
-        await runScript(join(distDir, 'search-cli.js'), args);
-        break;
-
-      case 'show':
-        await runScript(join(distDir, 'show-cli.js'), args);
-        break;
-
-      case 'stats':
-        await runScript(join(distDir, 'stats-cli.js'), args);
-        break;
-
-      case 'analyze':
-        await runScript(join(distDir, 'analyze-cli.js'), args);
-        break;
-
-      case 'sync':
-        await runScript(join(distDir, 'sync-cli.js'), args);
-        break;
-
-      // Tags: the one labelling axis the user controls directly.
-      // 'tag' writes, 'tags' browses (same script, --browse selects the mode).
-      case 'tag':
-        await runScript(join(distDir, 'tag-cli.js'), args);
-        break;
-
-      case 'tags':
-        await runScript(join(distDir, 'tag-cli.js'), ['--browse', ...args]);
-        break;
-
-      case '--help':
-      case '-h':
-      case undefined:
-        showHelp();
-        break;
-
-      default:
-        console.error(`Unknown command: ${command}`);
-        console.error('Try: memory-bank --help');
-        process.exit(1);
-    }
-  } catch (error) {
-    console.error(`Error: ${error.message}`);
-    process.exit(1);
-  }
+  const [program, ...first] = PROGRAMS[command];
+  process.argv = [process.execPath, fileURLToPath(new URL(program, import.meta.url)), ...first, ...args];
+  await import(program);
 }
-
-main().catch((error) => {
-  console.error(`Unexpected error: ${error.message}`);
-  process.exit(1);
-});

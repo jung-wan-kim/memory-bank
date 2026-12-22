@@ -1,205 +1,83 @@
 #!/usr/bin/env node
-
 /**
- * Live-apply — propagate the newest release's code into OLDER versioned
- * plugin cache dirs, so already-running sessions pick the update up WITHOUT
- * a restart:
+ * Put the code of this version into the folders of older ones, so that sessions that are open go on with it: a hook is a
+ * new process every time, and the wrapper starts its server again when the version on disk is another (src/supervisor.ts).
  *
- *  - hooks / detached workers: every event spawns a fresh node process that
- *    reads these files → they run the new code from the very next event.
- *  - MCP servers: the supervising wrapper (v1.4.5+) polls package.json and
- *    live-swaps its child at an idle moment, replaying the MCP handshake.
- *
- * Safety:
- *  - node_modules is NEVER touched. A dir is only patched when its dependency
- *    set (dependencies + optionalDependencies) is identical to the source —
- *    native binaries stay known-good (sharp startup-crash incident 2026-07-14
- *    came from a fresh npm install, not from propagation).
- *  - First patch of a dir backs its code up to <marketplace>/.live-apply-backup/.
- *  - Content-version based and idempotent: dirs already carrying the same
- *    version are skipped, so concurrent/repeated runs converge to no-ops.
+ * node_modules stays as it is, so a folder that needs other dependencies is left alone. What a folder had is kept beside
+ * it, once for each version. package.json goes in last: as long as it is the old one, the next run does it all again.
  */
-
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { takeLock } from '../dist/pid-lock.js';
+import { INSTALL_DIR, isProgram, packageAt } from '../dist/proc.js';
 import { compareVersions } from '../dist/version-guard.js';
 
-// package.json is applied LAST as the commit marker: a crash mid-release
-// leaves the OLD package.json in place, so the next run still sees the dir as
-// older and re-applies (no permanent skip / mixed-version stranding — HIGH 3).
-const CODE_ITEMS = [
-  'dist',
-  'scripts',
-  'cli',
-  'hooks',
-  'native', // the inject client's sources + SRC_HASH pin — must move with the hooks/scripts that read the pin
-  'ui', // the dashboard: server.cjs needs its server-guards.cjs and reads ../dist — left behind, an older-named dir serves old code
-  'prompts',
-  'commands',
-  'agents',
-  'skills',
-  '.claude-plugin',
-  'package.json',
-];
+/** Made on this computer from the user's own data (ui/relations/generate-data.mjs): it belongs to the folder it is in. */
+const OWN_DATA = path.join('ui', 'relations', 'data.json');
 
-/**
- * Files a user generates inside a code item — made on this machine from their
- * own data, not part of a release. They stay where they are: not taken from the
- * newer dir, not dropped from the older one, not copied into the backup.
- */
-const LOCAL_FILES = {
-  ui: ['relations/data.json'], // written by ui/relations/generate-data.mjs (gitignored: it holds the user's facts)
-};
+const isVersion = (name) => /^\d+(\.\d+)*$/.test(name);
+const dependenciesOf = ({ dependencies, optionalDependencies }) => JSON.stringify(Object.entries({ ...dependencies, ...optionalDependencies }).sort());
 
-/** Copies a code item (a dir or a file) without its LOCAL_FILES. */
-function copyCode(item, src, dst) {
-  const local = new Set((LOCAL_FILES[item] || []).map((rel) => path.join(src, rel)));
-  fs.cpSync(src, dst, { recursive: true, filter: (from) => !local.has(from) });
+function copy(from, to, item) {
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.cpSync(path.join(from, item), to, { recursive: true, filter: (file) => path.relative(from, file) !== OWN_DATA });
 }
 
-function readPkg(dir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  } catch {
-    return null;
-  }
+/** Whoever looks at an item of the folder finds the old one or the new one, whole; of one that is a folder, for a moment none. */
+function replaceItem(root, dir, item) {
+  const [mine, next, old] = [path.join(dir, item), path.join(dir, `${item}.live-apply.new`), path.join(dir, `${item}.live-apply.old`)];
+  if (!fs.existsSync(mine) && fs.existsSync(old)) fs.renameSync(old, mine); // a run broke off in that moment
+  copy(root, next, item);
+  const own = path.join(dir, OWN_DATA);
+  if (own.startsWith(mine + path.sep) && fs.existsSync(own)) fs.cpSync(own, path.join(next, path.relative(mine, own)));
+  fs.rmSync(old, { recursive: true, force: true });
+  if (fs.statSync(mine, { throwIfNoEntry: false })?.isDirectory()) fs.renameSync(mine, old);
+  fs.renameSync(next, mine);
+  fs.rmSync(old, { recursive: true, force: true });
 }
 
-function depsKey(pkg) {
-  const merged = { ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) };
-  return JSON.stringify(Object.fromEntries(Object.entries(merged).sort()));
-}
+/** `root` is a folder <cache>/<version>. Returns which folders beside it have the code of it now, and which do not and why. */
+export function liveApply(root, log = console.error) {
+  const [base, own, pkg] = [path.dirname(root), path.basename(root), packageAt(root)];
+  const [applied, skipped] = [[], []];
+  if (!isVersion(own) || !pkg?.version) return { applied, skipped, reason: 'this is no folder of the plugin cache' };
+  const older = () => fs.readdirSync(base).filter((name) => {
+    if (!isVersion(name) || name === own) return false;
+    const theirs = packageAt(path.join(base, name)); // none: a run broke off here
+    const reason = !fs.lstatSync(path.join(base, name)).isDirectory() ? 'it is no folder, or a link that leads out of the cache'
+      : theirs?.version && compareVersions(theirs.version, pkg.version) >= 0 ? 'same or newer'
+        : theirs && dependenciesOf(theirs) !== dependenciesOf(pkg) ? 'its dependencies are others: it needs an install' : null;
+    if (reason) skipped.push({ dir: name, reason });
+    return !reason;
+  });
+  if (older().length === 0) return { applied, skipped };
 
-/**
- * Propagate code from selfRoot (a versioned cache dir) into sibling version
- * dirs whose CONTENT version is older. Returns {applied, skipped}.
- */
-export function liveApply(selfRoot, log = (m) => console.error(m)) {
-  const base = path.dirname(selfRoot);
-  const selfName = path.basename(selfRoot);
-  if (!/^\d+(\.\d+)*$/.test(selfName)) {
-    return { applied: [], skipped: [], reason: 'not-a-versioned-cache-dir' };
-  }
-  const selfPkg = readPkg(selfRoot);
-  const myVersion = selfPkg && typeof selfPkg.version === 'string' ? selfPkg.version : null;
-  if (!myVersion) return { applied: [], skipped: [], reason: 'no-self-version' };
-
-  // One at a time over the whole cache: a slower run of an older version would otherwise put its code over what a
-  // newer one has just written.
+  // One run at a time: a slow one of an older version would put its code over what a newer one has just written.
   const lock = takeLock(path.join(base, '.live-apply.lock'), { directory: true });
-  if (!lock.acquired) return { applied: [], skipped: [], reason: lock.problem ?? 'lock-held' };
+  if (!lock.acquired) return { applied, skipped, reason: lock.problem ?? 'another run is at it' };
   try {
-    return applyUnlocked(selfRoot, base, selfName, selfPkg, myVersion, log);
+    const items = [...new Set(pkg.files.map((file) => file.split('/')[0]))].filter((item) => item !== 'package.json' && fs.existsSync(path.join(root, item)));
+    skipped.length = 0;
+    for (const name of older()) {
+      const dir = path.join(base, name);
+      const from = packageAt(dir)?.version ?? null;
+      const kept = path.join(path.dirname(base), '.live-apply-backup', `${name}-${from ?? 'unknown'}`);
+      if (!fs.existsSync(kept)) {
+        fs.mkdirSync(`${kept}.new`, { recursive: true });
+        for (const item of [...items, 'package.json']) if (fs.existsSync(path.join(dir, item))) copy(dir, path.join(`${kept}.new`, item), item);
+        fs.renameSync(`${kept}.new`, kept);
+      }
+      for (const item of [...items, 'package.json']) replaceItem(root, dir, item);
+      applied.push({ dir: name, from, to: pkg.version });
+      log(`[live-apply] ${name}: ${from ?? 'broken'} -> ${pkg.version} (live sessions pick this up without restart)`);
+    }
+    return { applied, skipped };
   } finally {
     lock.release();
   }
 }
 
-function applyUnlocked(selfRoot, base, selfName, selfPkg, myVersion, log) {
-  const applied = [];
-  const skipped = [];
-  let siblings = [];
-  try {
-    siblings = fs.readdirSync(base).filter((d) => /^\d+(\.\d+)*$/.test(d) && d !== selfName);
-  } catch {
-    return { applied, skipped, reason: 'no-base-dir' };
-  }
-
-  for (const name of siblings) {
-    const dir = path.join(base, name);
-    // Reject a versioned sibling that is a symlink — following it would let
-    // rm/rename/cp operate on files OUTSIDE the cache (MEDIUM 7).
-    try {
-      if (fs.lstatSync(dir).isSymbolicLink()) {
-        log(`[live-apply] SKIP ${name}: symlink — refusing to patch outside cache`);
-        skipped.push({ dir: name, reason: 'symlink' });
-        continue;
-      }
-    } catch {
-      skipped.push({ dir: name, reason: 'lstat-failed' });
-      continue;
-    }
-    const pkg = readPkg(dir);
-    const theirVersion = pkg && typeof pkg.version === 'string' ? pkg.version : null;
-    // null theirVersion = a crashed prior release left this dir without a
-    // readable package.json → it needs REPAIR, not a permanent skip (HIGH 3).
-    if (theirVersion && compareVersions(theirVersion, myVersion) >= 0) {
-      skipped.push({ dir: name, reason: 'same-or-newer-content' });
-      continue;
-    }
-    // deps check needs a readable pkg; a null-pkg repair dir reuses self's deps
-    // (its node_modules predates the crash and matches the same release line).
-    if (pkg && depsKey(pkg) !== depsKey(selfPkg)) {
-      // Different dependency set — patched code could require modules the old
-      // node_modules lacks. Loudly skip; this dir needs a real install.
-      log(`[live-apply] SKIP ${name}: dependency set differs from ${myVersion} — needs full install`);
-      skipped.push({ dir: name, reason: 'deps-differ' });
-      continue;
-    }
-
-    // One-time backup of the dir's current code (outside the version listing).
-    // Complete the backup under a temp name then rename in — a crash mid-backup
-    // must not leave a partial backup that later reads as "already backed up".
-    const backupTag = theirVersion || 'unknown';
-    const backupRoot = path.join(path.dirname(base), '.live-apply-backup', `${name}-${backupTag}`);
-    if (!fs.existsSync(backupRoot)) {
-      const backupTmp = `${backupRoot}.tmp.${process.pid}`;
-      fs.rmSync(backupTmp, { recursive: true, force: true });
-      fs.mkdirSync(backupTmp, { recursive: true });
-      for (const item of CODE_ITEMS) {
-        const src = path.join(dir, item);
-        if (fs.existsSync(src)) copyCode(item, src, path.join(backupTmp, item));
-      }
-      try { fs.renameSync(backupTmp, backupRoot); }
-      catch { fs.rmSync(backupTmp, { recursive: true, force: true }); }
-    }
-
-    // pid-scoped temp names so concurrent runs never clobber each other's
-    // in-progress swaps (HIGH 2 — the base lock already serializes, this is
-    // belt-and-suspenders against a stale-lock reclaim overlap).
-    const sfx = `.live-apply.${process.pid}`;
-    for (const item of CODE_ITEMS) {
-      const src = path.join(selfRoot, item);
-      const dst = path.join(dir, item);
-      if (!fs.existsSync(src)) continue;
-      // Near-atomic per item: full copy lands beside the target first, then a
-      // rename swap — a hook process spawning mid-patch must never read a
-      // half-copied dist. package.json is LAST (CODE_ITEMS order) so its
-      // presence-at-new-version means every other item already swapped.
-      const tmp = `${dst}${sfx}.tmp`;
-      const old = `${dst}${sfx}.old`;
-      fs.rmSync(tmp, { recursive: true, force: true });
-      fs.rmSync(old, { recursive: true, force: true });
-      copyCode(item, src, tmp);
-      // A locally generated file of the dir being patched goes into the new copy before the swap.
-      for (const rel of LOCAL_FILES[item] || []) {
-        const mine = path.join(dst, rel);
-        if (!fs.existsSync(mine)) continue;
-        fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
-        fs.cpSync(mine, path.join(tmp, rel));
-      }
-      if (fs.existsSync(dst)) fs.renameSync(dst, old);
-      fs.renameSync(tmp, dst);
-      fs.rmSync(old, { recursive: true, force: true });
-    }
-
-    const after = readPkg(dir);
-    if (after && after.version === myVersion) {
-      log(`[live-apply] ${name}: ${theirVersion || 'broken'} -> ${myVersion} (live sessions pick this up without restart)`);
-      applied.push({ dir: name, from: theirVersion, to: myVersion });
-    } else {
-      log(`[live-apply] ${name}: patch verification FAILED`);
-      skipped.push({ dir: name, reason: 'verify-failed' });
-    }
-  }
-  return { applied, skipped };
-}
-
-// CLI entry: `node scripts/live-apply.js` from any versioned cache dir.
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const selfRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const result = liveApply(selfRoot);
-  console.error(`[live-apply] applied=${result.applied.length} skipped=${result.skipped.length}`);
+if (isProgram(import.meta.url)) {
+  const { applied, skipped, reason } = liveApply(INSTALL_DIR);
+  console.error(`[live-apply] applied=${applied.length} skipped=${skipped.length}${reason ? ` (${reason})` : ''}`);
 }

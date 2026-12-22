@@ -32,7 +32,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   },
 }));
 vi.mock('../src/deps-heal.js', async (real) => ({ ...(await real<object>()), noteSdkFailure: vi.fn() }));
-vi.mock('node:child_process', async (real) => ({ ...(await real<object>()), spawn: vi.fn(() => ({ unref() {} })) }));
+vi.mock('node:child_process', async (real) => ({ ...(await real<object>()), spawn: vi.fn(() => ({ on() {}, unref() {} })) }));
 
 /** The API that a key opens: a server on this machine. */
 interface Reply { status: number; body: Message }
@@ -367,14 +367,14 @@ describe('programs that ask on their own', () => {
   ], async (failures) => {
     const { noteSdkFailure } = await vi.importActual<typeof import('../src/deps-heal.js')>('../src/deps-heal.js');
     const root = tempDir('install');
-    const told = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const told = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.mocked(spawn).mockClear();
     const errors = failures.map((platform) => new Error(platform ? `Native CLI binary for ${platform} not found.` : '429 Too Many Requests'));
     for (const error of errors) noteSdkFailure(error, 'llm', root);
     const lines = told.mock.calls.map(([line]) => String(line));
     told.mockRestore();
     const missing = failures.filter(Boolean).length;
-    expect(vi.mocked(spawn).mock.calls.map(([command, args, options]) => [command, args[0], options.cwd])).toEqual(missing ? [['npm', 'install', root]] : []);
-    expect([lines.length > 0, lines.filter((line) => line.includes('platform binary missing')).length]).toEqual([missing > 0, missing]);
+    expect(vi.mocked(spawn).mock.calls.map(([, args]) => args)).toEqual(missing ? [[path.join(REPO, 'scripts/deps-heal.js'), root]] : []);
+    expect([lines.length > 0, lines.filter((line) => line.includes('the program of the Agent SDK for')).length]).toEqual([missing > 0, missing]);
   });
 });

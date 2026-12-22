@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { getIndexDir } from './paths.js';
+import { getIndexDir, privateDir } from './paths.js';
+import { messageOf } from './text.js';
 
 /**
  * Replace a file whole: whoever reads it sees the text before or this one, and two writers do not mix. Returns what the
  * new file is known by, as `fileIdentity` has it.
  */
-export function replaceFile(file: string, text: string | Uint8Array): string {
+export function replaceFile(file: string, text: string | Uint8Array, mode = 0o600): string {
   const own = `${file}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(own, text, { mode: 0o600 });
+    fs.writeFileSync(own, text, { mode });
     const { known } = fileIdentity(own)!;
     fs.renameSync(own, file);
     return known;
@@ -48,11 +49,14 @@ const MAX_BYTES = 1024 * 1024; // configurable-ok: the established size of these
 
 /**
  * Append one line to `<index dir>/logs/<name>.jsonl`, for programs whose output nobody sees. A log that has grown
- * past `maxBytes` starts anew, the old one is kept once. Throws when the line cannot be written.
+ * past `maxBytes` starts anew, the old one is kept once. Never throws: the program has done its work.
  */
 export function appendJsonLog(name: string, entry: object, { maxBytes = MAX_BYTES, old = '.1' } = {}): void {
-  const file = path.join(getIndexDir(), 'logs', `${name}.jsonl`);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > maxBytes) fs.renameSync(file, file + old);
-  fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
+  try {
+    const file = path.join(privateDir(path.join(getIndexDir(), 'logs')), `${name}.jsonl`);
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > maxBytes) fs.renameSync(file, file + old);
+    fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
+  } catch (error) {
+    console.error(`[memory-bank] logs/${name}.jsonl cannot be written: ${messageOf(error)}`);
+  }
 }

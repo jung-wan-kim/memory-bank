@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fc from 'fast-check';
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 vi.mock('../src/llm.js', async (real) => ({ ...(await real<object>()), callHaiku: (await import('./kit/llm.js')).callHaiku }));
@@ -178,7 +178,8 @@ describe('the hook at the start of a session', () => {
     }
     if (db) addTurn(db, { project: '-tmp-proj', sessionId: 'before', userMessage: 'Fix it' });
     const wanted = db ? getTopFacts(db, PROJECT, 10, { globalMax: 3 }) : [];
-    db?.close();
+    db?.exec('BEGIN IMMEDIATE'); // somebody writes all the while, and the hook has five seconds
+    onTestFinished(() => { db?.close(); });
     const input = sessionId === undefined ? 'run by hand' : JSON.stringify({ session_id: sessionId, cwd: PROJECT, source: 'startup' });
     let [out, last] = ['', ''];
     if (what === 'nobody listens') {
@@ -190,8 +191,8 @@ describe('the hook at the start of a session', () => {
       fs.writeFileSync(preload, `import D from ${JSON.stringify(library)};\nD.prototype.close = () => { throw new Error('broken afterwards'); };`);
       const env = { ...settings, ...(what === 'breaks afterwards' && { NODE_OPTIONS: `--import ${preload}` }) };
       const ran = runNode('scripts/fact-consolidate-hook.js', [], { input, env });
-      const why = db ? facts.length > 0 ? 'start fact-consolidate-worker.js (pending facts)' : 'skip fact-consolidate-worker.js (no pending facts)' : 'skip';
-      expect(ran.err).toContain(`would ${why}`);
+      expect(ran.err.includes('would start scripts/fact-consolidate-worker.js')).toBe(db !== null && facts.length > 0);
+      expect(ran.err).toContain('would start scripts/session-start-maintenance.js');
       [out, last = ''] = ran.out.split('\n📋');
     }
     expect(last.includes('마지막 요청: "Fix it..."'), 'the session before').toBe(what === 'arrives');
