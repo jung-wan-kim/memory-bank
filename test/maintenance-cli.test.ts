@@ -506,10 +506,12 @@ describe('sessions marked as extracted before they were indexed', () => {
         else addRow(process, { id: 'read', session_id: first, is_sidechain: 0, last_indexed: MARKED });
       };
       const undoFile = path.join(m.dir, 'undo.jsonl');
-      const { removed } = await joinedAt(when, m.dbFile, write, () => requeueZeroMarkers(db, { limit, undoFile, dbPath: 'db', onSurvey: () => {} }));
+      let seen = waiting; // what the other did before the look is not among what it chooses from
+      const onSurvey = ({ targets }: { targets: number }): void => { if (targets < waiting.length) seen = waiting.slice(1); };
+      const { removed } = await joinedAt(when, m.dbFile, write, () => requeueZeroMarkers(db, { limit, undoFile, dbPath: 'db', onSurvey }));
       const left = list(db, 'SELECT session_id FROM extraction_log');
       const gone = waiting.filter((session) => !left.includes(session));
-      expect(gone).toEqual(waiting.slice(0, limit).filter((session) => session !== first || !wasThere || other === 'nothing'));
+      expect(gone).toEqual(seen.slice(0, limit).filter((session) => session !== first || !wasThere || other === 'nothing'));
       expect([removed, jsonLines(undoFile).slice(1).map((row) => row.session_id)]).toEqual([gone.length, gone]);
       expect(left).toHaveLength(before.length - gone.length);
       if (removed > 0) expect(restoreZeroMarkers(db, undoFile)).toEqual({ restored: removed, of: removed });

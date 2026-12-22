@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import ort from 'onnxruntime-node';
 import { DEFAULT_MODEL, EMBEDDED_CHARS, EMBEDDING_MODEL, EMBEDDING_VERSION, exchangeText } from './embedding-version.js';
@@ -13,10 +14,10 @@ export type EmbeddingMode = 'query' | 'passage';
 type Embed = (text: string) => Promise<ArrayLike<number>>;
 
 /**
- * One thread. The runtime starts one for every core, which spend four to nine times the processor time of one on texts
- * this short, waiting for each other. It reads these options only when it is given the model as a file, not as bytes.
+ * Four threads are as fast as one for every core, which is what the runtime starts by itself, and take a fifth less
+ * processor time (docs/bench/2026-12-23-speed.md). It reads these options only when it is given the model as a file.
  */
-const ONE_THREAD = { intraOpNumThreads: 1, interOpNumThreads: 1 };
+const THREADS = { intraOpNumThreads: Math.min(4, os.availableParallelism()), interOpNumThreads: 1 }; // configurable-ok: measured
 
 const MODELS = process.env.MEMORY_BANK_MODEL_DIR || path.join(getIndexDir(), 'models');
 const FOLDER = path.join(MODELS, DEFAULT_MODEL);
@@ -59,7 +60,7 @@ async function loadDefaultModel(): Promise<Embed> {
     replaceFile(vocabularyFile, buildVocabulary(tokenizer!.model.vocab));
   }
   const vocabulary = readVocabulary(fs.readFileSync(vocabularyFile));
-  const session = await ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), ONE_THREAD);
+  const session = await ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), THREADS);
   return async (text) => {
     const tokens = tokenize(vocabulary, text);
     const input = (valueOf: (token: number) => number): ort.Tensor =>

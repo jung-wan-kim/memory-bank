@@ -101,7 +101,7 @@
     "test": "test/embedding-model.test.ts",
     "name": "fetched whole",
     "source": "src/embeddings.ts",
-    "from": "'model_quantized.onnx'), ONE_THREAD)",
+    "from": "'model_quantized.onnx'), THREADS)",
     "to": "'model_quantized.onnx'))"
   },
   {
@@ -112,8 +112,8 @@
     "test": "test/embedding-model.test.ts",
     "name": "fetched whole",
     "source": "src/embeddings.ts",
-    "from": "ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), ONE_THREAD)",
-    "to": "ort.InferenceSession.create(fs.readFileSync(path.join(FOLDER, 'onnx', 'model_quantized.onnx')), ONE_THREAD)"
+    "from": "ort.InferenceSession.create(path.join(FOLDER, 'onnx', 'model_quantized.onnx'), THREADS)",
+    "to": "ort.InferenceSession.create(fs.readFileSync(path.join(FOLDER, 'onnx', 'model_quantized.onnx')), THREADS)"
   },
   {
     "id": "no-word-in-front",

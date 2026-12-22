@@ -242,7 +242,9 @@ describe('the archive and the index', () => {
     /** Does harm to what the source still has, and says whether it did. */
     const harm = (what: string, t: Transcript, copy: string): boolean => {
       const held = archived().get(copy);
-      const isInSource = held !== undefined && fs.existsSync(t.file) && fs.readFileSync(t.file, 'utf8').startsWith(held);
+      // The name of a file that was deleted is free. One of the other agent's may get it, and then rows of the old one stay.
+      const mayGoToOther = what === 'is lost from the archive' && transcripts.filter((other, i) => copyOf(i) === copy && fs.existsSync(other.file)).length > 1;
+      const isInSource = held !== undefined && !mayGoToOther && fs.existsSync(t.file) && fs.readFileSync(t.file, 'utf8').startsWith(held);
       if (isInSource) HARM[what](t, copy);
       if (isInSource) before = archivedLines();
       return isInSource;

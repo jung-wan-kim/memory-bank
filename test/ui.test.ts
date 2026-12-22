@@ -87,8 +87,10 @@ describe('who gets an answer', () => {
     expect(await outcome(() => textsOf({ list: { texts }, none: undefined, text: { texts: 'a' } }[kind]))).toEqual(error ? [400, error] : kind === 'none' ? [] : texts);
   });
 
+  // Rows, that is: their keys are the names of columns. A script takes the key `__proto__` for something else.
+  const rows = fc.jsonValue().filter((value) => !JSON.stringify(value).includes('"__proto__":'));
   forAll('the first page holds the numbers it is given, whatever is written in them, and is otherwise as it was', [
-    fc.jsonValue(), fc.array(fc.constantFrom('</script>', '<!--', '$&', "$'", '$1', '\u2028', '\u2029', '&amp;', 'var DOM=', '`${1}`', '\\', '"')),
+    rows, fc.array(fc.constantFrom('</script>', '<!--', '$&', "$'", '$1', '\u2028', '\u2029', '&amp;', 'var DOM=', '`${1}`', '\\', '"')),
   ], (value, parts) => {
     const numbers = { value, text: parts.join('') };
     const filled = withNumbers('<script>var R={"a":1};\nvar DOM={};</script>', numbers);

@@ -492,7 +492,9 @@ describe('rebuild', () => {
         const same = before.find((row) => row.id === id && row.text === text);
         if (same && how !== 'dies') expect(indexed).toBe(same.indexed);
       }
-      if (how !== 'dies') expect(embedded).toHaveLength(after.filter(({ text }) => !vectors.has(text)).length);
+      // The one row that had a text may have been written again before it was read.
+      const without = [before, before.filter(({ id }) => id !== rewritten)].map((had) => after.filter(({ text }) => !had.some((row) => row.vector && row.text === text)).length);
+      if (how !== 'dies') expect(without).toContain(embedded.length);
       checkTextIndex(db);
       db.close();
     }, { runs: 120 });

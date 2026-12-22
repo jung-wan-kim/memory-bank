@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as fc from 'fast-check';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { initDatabase } from '../src/db.js';
 import { WORKTREE_CONTAINERS } from '../src/project-family.js';
 import * as queries from '../ui/queries.mjs';
@@ -213,6 +213,7 @@ describe('the server', () => {
     const server = spawn(process.execPath, [path.join(root, 'ui/server.cjs')], {
       cwd: home, env: { PATH: process.env.PATH, HOME: home, MEMORY_BANK_CONFIG_DIR: dir, PORT: '0', HUE_OS_PUBLIC_PORT: '0', REPLACEMENT_OS_ACCESS_PASSWORD: '1234' }, stdio: ['ignore', 'pipe', 'inherit'],
     });
+    onTestFinished(() => { server.kill(); });
     let said = '';
     while (!said.includes('public listener')) said += (await once(server.stdout, 'data'))[0];
     const [port, publicPort] = [...said.matchAll(/ on 127\.0\.0\.1:(\d+)/g)].map(([, found]) => found);
@@ -251,7 +252,5 @@ describe('the server', () => {
     expect(JSON.parse((await ask('/api/replacement-os/profile', { headers: { cookie } }, publicPort)).text)).toMatchObject({ quota: { used: 0, limit: 200 }, model: {} });
     for (let i = 0; i < 5; i++) expect(await login('nope', '2.2.2.2')).toMatchObject({ status: 200, text: '{"ok":false,"error":"invalid_password"}', cookie: '' });
     expect([(await login('1234', '2.2.2.2')).status, (await login('1234', '3.3.3.3')).status]).toEqual([429, 200]);
-    server.kill();
-    await once(server, 'exit');
   });
 });

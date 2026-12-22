@@ -21,8 +21,6 @@ export const BASELINE_MARGIN = 0.045; // configurable-ok: measured, see above
 export const MAX_CONTEXT_FACTS = 8; // configurable-ok: the bench judged blocks of this size
 export const BLOCK_CHAR_BUDGET = 1000; // configurable-ok: the bench judged blocks of this size
 export const BLOCK_HEADER = '📌 관련 과거 결정:';
-/** So many lines fit into a block whatever they say. */
-export const LINES_THAT_FIT = 4;
 export const REL_SCORE_CAP = 30; // configurable-ok: the bench judged the gate with it
 
 export interface InjectSelectOptions {
@@ -121,16 +119,22 @@ export function selectInjectFacts(
   const isAmong = (some: SelectedLine[], id: string): boolean => some.some(({ fact }) => fact.id === id);
   const hits: SelectedLine[] = gated.map((hit) => ({ ...hit, note: '', origin: 'vec' }));
 
-  /** Takes a fact in with what corrects it, and what corrects that; without room for all of it, none. */
+  /**
+   * Takes a fact in with what corrects it; without room for both, neither. When facts replaced each other in a row, the
+   * last of them is enough, and the one that corrects even that, if one does: three lines, however long the row is.
+   */
   const take = (first: SelectedLine): void => {
-    const group = [first];
-    for (const { fact: { id } } of group) {
+    const row = [first];
+    let againstLast: SelectedLine | undefined;
+    for (const { fact: { id } } of row) {
       const corrections = neighboursOf(id).filter(({ relation }) => corrects(relation, id));
-      if (corrections.length === 0 || corrections.some(({ fact }) => isAmong([...lines, ...group], fact.id))) continue;
+      againstLast = row.filter((line) => corrections.some(({ fact }) => fact.id === line.fact.id)).at(-1);
+      if (corrections.length === 0 || againstLast || corrections.some(({ fact }) => isAmong(lines, fact.id))) break;
       const correction = corrections.find((other) => isAmong(hits, other.fact.id)) ?? corrections[0];
       const line = hits.find((hit) => hit.fact.id === correction.fact.id) ?? { fact: correction.fact, origin: 'rel', margin: null };
-      if (group.push({ ...line, note: noteOf(correction) }) > LINES_THAT_FIT) return;
+      row.push({ ...line, note: noteOf(correction) });
     }
+    const group = row.filter((line) => line === first || line === againstLast || line === row.at(-1));
     if (lines.length + group.length <= MAX_CONTEXT_FACTS) lines.push(...group);
   };
 
@@ -169,6 +173,6 @@ export function formatInjectBlock(items: ReadonlyArray<{ fact: Fact; note: strin
   while (fits < texts.length && texts[fits].length < room) room -= texts[fits++].length + 1;
   let shown = fits;
   while (shown > 0 && isCorrection(items[shown]?.note)) shown--;
-  if (shown === 0) shown = fits; // corrections all the way: the first LINES_THAT_FIT hold what belongs together
+  if (shown === 0) shown = fits; // corrections all the way: what belongs together is three lines, and four always fit
   return { lines: [BLOCK_HEADER, ...texts.slice(0, shown)], shown };
 }

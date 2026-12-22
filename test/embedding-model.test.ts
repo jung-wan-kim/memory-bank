@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as fc from 'fast-check';
 import { mean_pooling, pipeline, PreTrainedTokenizer, Tensor } from '@xenova/transformers';
@@ -102,7 +103,7 @@ forAll('the model is taken only when it was fetched whole, by whichever process'
     if (works) for (const name of [...files, 'vocabulary.bin']) expect(fs.existsSync(path.join(model, name))).toBe(true);
   }
   expect(fs.readdirSync(path.dirname(model))).toEqual([path.basename(model)]);
-  expect(session).toHaveBeenLastCalledWith(path.join(model, 'onnx/model_quantized.onnx'), { intraOpNumThreads: 1, interOpNumThreads: 1 });
+  expect(session).toHaveBeenLastCalledWith(path.join(model, 'onnx/model_quantized.onnx'), { intraOpNumThreads: Math.min(4, os.availableParallelism()), interOpNumThreads: 1 });
 }, { runs: 15 });
 
 const listOf = <T>(each: fc.Arbitrary<T>, length: number): fc.Arbitrary<T[]> => fc.array(each, { minLength: length, maxLength: length });

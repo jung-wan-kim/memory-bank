@@ -22,7 +22,7 @@ import { whileUnchanged } from './unchanged.js';
  */
 export const WEIGHT = { keyword: 3.5, window: 1.5, word: 1.4, project: 0.9, similarity: 4 } as const; // configurable-ok: fitted
 
-/** Turns each lane proposes at least. More of them rank no better, 40 / 30 and 25 / 15 worse. */
+/** Turns each lane proposes at least. From 25 / 15 to 100 / 60 rank the same (docs/bench/2026-12-22-passages.md). */
 export const KEYWORD_POOL = 50; // configurable-ok: measured
 export const SEMANTIC_POOL = 30; // configurable-ok: measured
 
@@ -41,11 +41,11 @@ const FUNCTION_WORDS = new Set((
 ).split(' '));
 
 /** Common terms are not looked up when others are left: what is in a tenth of all passages tells none of them apart. */
-const COMMON_SHARE = 0.1; // configurable-ok: measured
+const COMMON_SHARE = 0.1; // configurable-ok: measured, 0.05 to 0.2 find the same
 const COMMON_MIN_TEXTS = 1000; // Below this a share of the index says nothing about a term. // configurable-ok
 export const MIN_LOOKUP_TERMS = 3; // configurable-ok
 /** Index entries one lookup reads at most, unless its MIN_LOOKUP_TERMS rarest terms alone have more. */
-export const ENTRY_BUDGET = 20_000; // configurable-ok: measured. 10,000 finds as much but has twice the turns read
+export const ENTRY_BUDGET = 20_000; // configurable-ok: measured, 10,000 and 40,000 find as much
 export const MAX_QUERY_TERMS = 60; // A pasted page as a query. // configurable-ok
 /** Most passage texts one lookup goes through to fill the pool (many of them can belong to one long turn). */
 export const TEXTS_MAX = 4096; // configurable-ok
@@ -71,7 +71,7 @@ interface QueryTerm {
   weight: number;
   /** Passage texts it is in. */
   count: number;
-  /** Those texts by their ids, one entry per occurrence; undefined for a term that was not looked up (lookUp). */
+  /** Those texts by their ids, one entry per occurrence; undefined for a term this search did not look up (lookUp). */
   texts?: number[];
 }
 
@@ -103,7 +103,8 @@ export interface SearchQuery {
   scores?: Float64Array;
   /** The common terms were looked up as well (lookUpTheRest). */
   isWhole?: boolean;
-  /** The turns that were looked at for this query already (outlineTurns). */
+  /** What was read of the index for this query, by any search: the texts of a term, and turns (outlineTurns). */
+  postings: Map<string, number[]>;
   outlines: Map<string, Outline>;
 }
 
@@ -166,10 +167,11 @@ const passageIndex = (db: Database.Database) => whileUnchanged(db, 'passage inde
 
 /** The terms and words of a query with their weights in this index. */
 export function analyzeWords(db: Database.Database, query: string): SearchQuery {
-  // The last one is kept: a search asks for the facts that go with it as well, and may ask again for more results.
+  // The last one is kept: a search asks for the facts that go with it as well, and may ask again for more results. Each
+  // search looks its terms up itself, the telling ones first, or its answer would depend on the one before it.
   const last = whileUnchanged(db, 'last query', () => new Map<string, SearchQuery>());
   const known = last.get(query);
-  if (known) return known;
+  if (known) return { ...known, terms: known.terms.map((term) => ({ ...term, texts: undefined })), scores: undefined, isWhole: false };
   const all = [...new Set(passageTerms(query))].slice(0, MAX_QUERY_TERMS);
   const kept = abbreviations(query);
   const telling = all.filter((term) => !FUNCTION_WORDS.has(term) || kept.has(term));
@@ -187,7 +189,7 @@ export function analyzeWords(db: Database.Database, query: string): SearchQuery 
     return [{ text, pieces, term: pieces[0], weight: sum(new Set(pieces), (t) => (t === undefined ? 0 : terms[t].weight)) }];
   }).sort((a, b) => a.term - b.term);
   const analyzed: SearchQuery = {
-    query, terms, words, texts, projects: new Map(), outlines: new Map(),
+    query, terms, words, texts, projects: new Map(), postings: new Map(), outlines: new Map(),
     termTotal: sum(terms, (term) => term.weight) || 1,
     wordTotal: sum(words, (word) => word.weight) || 1,
     termNeedles: needlesOf(terms.map((term) => term.text), words),
@@ -214,10 +216,11 @@ export function lookupTerms({ terms, texts }: Pick<SearchQuery, 'terms' | 'texts
 /** Read which texts the terms worth looking up are in, and add up what each text holds. */
 const lookUp = (db: Database.Database, q: SearchQuery): Float64Array => q.scores ?? lookUpTerms(db, q, lookupTerms(q));
 
-/** Look up the terms that were left out as well, for an answer that is not full without them. False: that was done before. */
+/** Look up the terms that were left out as well, for an answer that is not full without them. False: there are none, or it was done. */
 export function lookUpTheRest(db: Database.Database, q: SearchQuery): boolean {
-  if (q.isWhole || q.terms.every(({ count, texts }) => count === 0 || texts)) return false;
-  lookUpTerms(db, q, q.terms.filter(({ count }) => count > 0));
+  const all = q.terms.filter(({ count }) => count > 0);
+  if (q.isWhole || all.length === lookupTerms(q).length) return false;
+  lookUpTerms(db, q, all);
   return q.isWhole = true;
 }
 
@@ -225,7 +228,8 @@ function lookUpTerms(db: Database.Database, q: SearchQuery, terms: readonly Quer
   statement(db, 'CREATE VIRTUAL TABLE IF NOT EXISTS temp.passage_terms USING fts5vocab(main, passages_fts, instance)').run();
   const holding = statement(db, 'SELECT doc FROM temp.passage_terms WHERE term = ?').pluck();
   const found = terms.flatMap((term) => {
-    const texts = holding.all(foldTerm(term.text)) as number[];
+    const texts = q.postings.get(term.text) ?? holding.all(foldTerm(term.text)) as number[];
+    q.postings.set(term.text, texts);
     return texts.length > 0 ? [Object.assign(term, { texts })] : [];
   });
   const scores = new Float64Array(Math.max(0, ...found.map(({ texts }) => texts[texts.length - 1])) + 1);
@@ -551,8 +555,11 @@ export function partsOf(db: Database.Database, q: SearchQuery, turn: Conversatio
   });
 }
 
-/** A message up to this long is read at once; half of the best passages are in prompts many times longer. */
-const READ_AT_ONCE_CHARS = 4000; // Measured: a third of the characters read for the same answers. // configurable-ok
+/**
+ * A message up to this long is read at once; half of the best passages are in prompts many times longer. Measured:
+ * without the limit two answers in a hundred more are reached, with half as much text again to read.
+ */
+const READ_AT_ONCE_CHARS = 4000; // configurable-ok
 
 /**
  * The line a result sends its reader to: the message of the best passage that is in a message short enough to read at

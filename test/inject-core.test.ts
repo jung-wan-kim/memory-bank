@@ -24,10 +24,9 @@ import { getInjectLogPath, sessionKey, shortId } from '../src/inject-log.js';
 import type { HookInput } from '../src/inject-protocol.js';
 import { readRequest } from '../src/inject-request.js';
 import {
-  BASELINE_MARGIN, BLOCK_CHAR_BUDGET, BLOCK_HEADER, formatInjectBlock, LINES_THAT_FIT, MAX_CONTEXT_FACTS, PRODUCTION_SELECT_OPTIONS,
+  BASELINE_MARGIN, BLOCK_CHAR_BUDGET, BLOCK_HEADER, formatInjectBlock, MAX_CONTEXT_FACTS, PRODUCTION_SELECT_OPTIONS,
   REL_SCORE_CAP, selectInjectFacts, TOP_K,
 } from '../src/inject-select.js';
-import { createRelation } from '../src/ontology-db.js';
 import { ownVersion } from '../src/proc.js';
 import { exchangeProjectKeys } from '../src/project-canon.js';
 import { injectionQuery } from '../src/prompt-gate.js';
@@ -35,7 +34,7 @@ import type { Fact, RelationType } from '../src/types.js';
 import { putVector } from '../src/vectors.js';
 import { during, placed, queryBaseline } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
-import { addFact, addTurn, vecAt } from './kit/rows.js';
+import { addFact, addTurn, day, vecAt } from './kit/rows.js';
 import { emptyDb, jsonLines, machine, putFile, REPO } from './kit/world.js';
 
 const SPACE = fc.constantFrom('', ' ', '\n\n', '\u00a0', '\ufeff', '\u3000\t');
@@ -104,10 +103,16 @@ const seed = fc.record({
 type Seed = typeof seed extends fc.Arbitrary<infer T> ? T : never;
 interface Link { from: number; to: number; type: RelationType }
 const link: fc.Arbitrary<Link> = fc.record({ from: fc.nat(9), to: fc.nat(9), type: fc.constantFrom('SUPPORTS', 'INFLUENCES', 'CONTRADICTS', 'SUPERSEDES') });
+/** Facts that replaced each other in a row, and the first of them the last again: older builds left such circles. */
+const row = fc.record({ first: fc.nat(9), steps: fc.integer({ min: 2, max: 9 }), isCircle: fc.boolean() }).map(({ first, steps, isCircle }) =>
+  Array.from({ length: steps + Number(isCircle) }, (_, i): Link => ({ from: (first + ((i + 1) % (steps + 1))) % 10, to: (first + i) % 10, type: 'SUPERSEDES' })));
 /** One relation between two facts at most. */
-const links = fc.uniqueArray(link, { maxLength: 16, selector: ({ from, to }) => [from, to].sort().join() });
+const links = fc.tuple(fc.array(link, { maxLength: 16 }), fc.oneof(fc.constant([]), row)).map(([some, more]) =>
+  [...new Map([...some, ...more].map((one) => [[one.from, one.to].sort().join(), one])).values()]);
 
 const ONE: Seed = { at: 0, kr: null, active: true, scope: 'global', says: SENTENCES[0] };
+/** The last of two that replaced each other is at odds with a third, which the first of them replaced. */
+const TRIANGLE: Link[] = [{ from: 2, to: 0, type: 'CONTRADICTS' }, { from: 1, to: 0, type: 'SUPERSEDES' }, { from: 2, to: 1, type: 'SUPERSEDES' }];
 const nearness = ({ at, kr }: Seed): number => Math.cos(Math.min(at, kr ?? at) * STEP);
 const isVisible = (one: Seed | undefined): boolean => one !== undefined && one.active && one.scope !== 'other';
 /** The baseline with which the places up to `last` are near enough and the next one is not. */
@@ -122,7 +127,8 @@ function put(seeds: Seed[], relations: Link[] = []): string[] {
     if (!active) db.prepare('UPDATE facts SET is_active = 0 WHERE id = ?').run(id);
     return id;
   });
-  for (const { from, to, type } of relations) if (from !== to && ids[from] && ids[to]) createRelation(db, ids[from], type, ids[to]);
+  const relate = db.prepare('INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, created_at) VALUES (?, ?, ?, ?, ?)');
+  relations.forEach(({ from, to, type }, i) => { if (from !== to && ids[from] && ids[to]) relate.run(`r${i}`, ids[from], type, ids[to], day(i)); });
   return ids;
 }
 const select = (baseline: number, options = {}) =>
@@ -133,6 +139,12 @@ const neighboursOf = (some: number[], seeds: Seed[], relations: Link[]): number[
 /** The facts that say that fact `i` is wrong or out of date. */
 const correctionsOf = (i: number, seeds: Seed[], relations: Link[]): number[] =>
   neighboursOf([i], seeds, relations.filter(({ to, type }) => type === 'CONTRADICTS' || (type === 'SUPERSEDES' && to === i)));
+/** The facts that replaced fact `i`, one after the other. */
+function replacementsOf(i: number, seeds: Seed[], relations: Link[]): number[] {
+  const later = new Set([i]);
+  for (const one of later) for (const { from, to, type } of relations) if (type === 'SUPERSEDES' && to === one && isVisible(seeds[from])) later.add(from);
+  return [...later].slice(1);
+}
 
 describe('which facts are selected', () => {
   forAll('of the five nearest of the project those that are a margin above the baseline, at whatever level the scores are',
@@ -167,15 +179,17 @@ describe('which facts are selected', () => {
       expect([new Set(shown).size, shown.length <= MAX_CONTEXT_FACTS, shown.every((i) => isVisible(seeds[i]))]).toEqual([shown.length, true, true]);
       const roots = near.slice(0, 3);
       shown.forEach((i, position) => {
-        const corrections = correctionsOf(i, seeds, relations);
+        const corrections = [...correctionsOf(i, seeds, relations), ...replacementsOf(i, seeds, relations)];
         if (corrections.length > 0) expect(shown.slice(0, position + 2).some((other) => corrections.includes(other))).toBe(true);
         const { note } = lines[position];
         const isWhatItSays = (other: number): boolean => relations.some(({ from, to, type }) => (from === i && to === other && note === `[${type}]`)
-          || (to === i && from === other && note === `[${type === 'SUPERSEDES' ? 'SUPERSEDED' : type}]`));
+          || (to === i && from === other && note === `[${type === 'SUPERSEDES' ? 'SUPERSEDED' : type}]`))
+          || (note === '[SUPERSEDES]' && replacementsOf(other, seeds, relations).includes(i));
         expect(note ? [...roots, ...shown.slice(0, position)].some(isWhatItSays) : near.includes(i)).toBe(true);
       });
       const byThemselves = shown.filter((_, position) => !lines[position].note);
       expect(byThemselves).toEqual(near.filter((i) => byThemselves.includes(i)));
+      expect(shown[0]).toBe(near[0]);
 
       const isBelow = (i: number): boolean => relMargin !== null && nearness(seeds[i]) - baselineAt(6) < relMargin;
       const affirming = relations.filter(({ type }) => type === 'SUPPORTS' || type === 'INFLUENCES');
@@ -186,7 +200,8 @@ describe('which facts are selected', () => {
       expect(relGatedOut).toBeGreaterThanOrEqual(below.filter((i) => !shown.includes(i)).length);
       const left = [...near, ...neighboursOf(roots, seeds, relations)].filter((i) => !shown.includes(i) && !below.includes(i));
       expect(left.filter((i) => correctionsOf(i, seeds, relations).length === 0)).toEqual([]);
-    }, { runs: 500 });
+      expect(left.length === 0 || shown.length > MAX_CONTEXT_FACTS - 3).toBe(true); // a fact takes three lines at most, whatever became of it
+    }, { runs: 500, examples: [[[{ ...ONE, at: 1 }, ONE, { ...ONE, at: 2 }], TRIANGLE, null, null]] });
 
   it('with a margin no more neighbours of a fact are measured than the cap allows, and the others are counted', () => {
     const relations = Array.from({ length: REL_SCORE_CAP + 3 }, (_, i): Link => ({ from: 0, to: i + 1, type: 'SUPPORTS' }));
@@ -247,8 +262,9 @@ describe('the block of a prompt', () => {
         expect(context.length).toBeLessThanOrEqual(BLOCK_CHAR_BUDGET);
         told.push(...saidIn(context));
         for (const id of lastLine().injected_ids as string[]) {
-          const corrections = correctionsOf(ids.findIndex((full) => shortId(full) === id), seeds, relations);
-          expect(corrections.length === 0 || corrections.some((i) => told.includes(seeds[i].says))).toBe(true);
+          const i = ids.findIndex((full) => shortId(full) === id);
+          const corrections = [...correctionsOf(i, seeds, relations), ...replacementsOf(i, seeds, relations)];
+          expect(corrections.length === 0 || corrections.some((other) => told.includes(seeds[other].says))).toBe(true);
         }
         appendLedger('session-1', loadLedger('session-1'), ledgerKeys);
       }
@@ -312,7 +328,7 @@ describe('the block of a prompt', () => {
       });
       const fit = items.map((_, i) => i + 1).filter((n) => [...all.slice(0, n + 1), ''].join('\n').length <= BLOCK_CHAR_BUDGET);
       const whole = fit.filter((n) => !isCorrection(items[n]));
-      expect([shown, fit.length >= Math.min(items.length, LINES_THAT_FIT)]).toEqual([(whole.length > 0 ? whole : fit).at(-1), true]);
+      expect([shown, fit.length >= Math.min(items.length, 4)]).toEqual([(whole.length > 0 ? whole : fit).at(-1), true]);
     }, { runs: 400, examples: edges });
 });
 

@@ -3,7 +3,7 @@
 git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새로 찾은 버그다. 버그마다 무엇이 잘못됐는지, 어느 시험이 막는지, 그 버그를 되살리는 변경(`test/mutants/`)의 이름을 적는다.
 되살리는 변경을 넣으면 그 시험이 실패한다. `node scripts/mutants.mjs` 가 모두 확인하고, `node scripts/mutants.mjs store --only <이름>` 이 하나를 확인한다.
 
-버그 642건 가운데 코드 경로가 지금도 있는 것은 603건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 188, 무작위 입력 382, 사례 4건이다. 되살리는 변경은 모두 1128개다(숨은 조건의 것까지).
+버그 645건 가운데 코드 경로가 지금도 있는 것은 606건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 188, 무작위 입력 385, 사례 4건이다. 되살리는 변경은 모두 1133개다(숨은 조건의 것까지).
 
 - 모든 끼어들기: 프로세스 몇 개의 걸음이 섞이는 모든 순서를 실제 코드로 돌린다. 범위는 시험에 적힌 프로세스 수와 걸음까지다.
 - 전수: 시험에 적힌 범위의 모든 경우를 돌린다.
@@ -615,6 +615,9 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-082 |  | 분리 실행을 끈 환경에서 `sync --background` 가 띄우지 않고 띄웠다고 적었다 | 전수 | `sync.test.ts` in the background it leaves out what is due only later: less than the interval since a sync that came to its end | archive#says-it-started-what-it-did-not |
 | BX-083 |  | 1.10.0 이 만든 DB 에서 같은 사실 합치기가 `no such column: content_at` 으로 끝났다 | 전수 | `maintenance-cli.test.ts` dedupe-exact-facts --apply --counts sum ends with 0 | repair#columns-that-come-later |
 | BX-084 |  | 보관만 하고 죽은 실행이 남긴 대화를, 그때 돌던 다른 실행이 끝나면서 '모두 색인됨'으로 표시해 하루 동안 색인하지 않았다 | 무작위 입력 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing | archive#left-by-a-run-that-was-killed |
+| BX-085 |  | 여러 번 이어서 대체된 사실이 프롬프트에 가장 가까워도 블록에서 통째로 빠졌다 | 무작위 입력 | `inject-core.test.ts` none without one that corrects it, at once; the near ones, then neighbours of the first three - with a margin, those above it -, as many as fit | inject#left-out-for-its-history |
+| BX-086 |  | 같은 검색의 순서가 앞서 무엇을 검색했는지에 따라 달라졌다 | 무작위 입력 | `search.test.ts` in a large index no turn that passes the filter is missed, and the few that are read are the best ones | search#what-was-looked-up-before |
+| BX-087 |  | 대소문자만 다른 두 사실을 모델에 묻지 않고 합쳤다 | 무작위 입력 | `consolidate-merge.test.ts` is not needed for the same sentence, letter by letter: in other letters it may be a correction | graph#other-letters-are-the-same |
 
 ## 이제 없는 코드의 버그 39건
 

@@ -149,11 +149,15 @@ describe('a verdict about two facts', () => {
     expect(factLayer(db)).toEqual(before);
   }, { runs: 200 });
 
-  forAll('is not needed for the same sentence', [anyPair, fc.constantFrom(OLD, OLD.toUpperCase(), `  ${OLD.replace(/ /g, '\n ')} `)], async (pair, same) => {
+  forAll('is not needed for the same sentence, letter by letter: in other letters it may be a correction', [anyPair, fc.constantFrom(OLD, OLD.toUpperCase(), `${OLD} `)], async (pair, other) => {
     const { older, newer } = seed(pair);
-    db.prepare('UPDATE facts SET fact = ? WHERE id = ?').run(same, newer);
-    expect(await consolidateAllPending(db)).toMatchObject({ merged: 1, haikuCalls: 0, lastError: null });
-    expect(activeFacts(db)).toMatchObject([{ id: older, fact: OLD, consolidated_count: pair.older.count + pair.newer.count }]);
+    db.prepare('UPDATE facts SET fact = ? WHERE id = ?').run(other, newer);
+    model.answer = () => ({ relation: 'INDEPENDENT' });
+    const isSame = other === OLD;
+    expect(await consolidateAllPending(db)).toMatchObject({ merged: Number(isSame), haikuCalls: isSame ? 0 : 2, lastError: null });
+    const count = pair.older.count + (isSame ? pair.newer.count : 0);
+    expect(activeFacts(db).filter(({ id }) => id === older || isSame)).toMatchObject([{ id: older, fact: OLD, consolidated_count: count }]);
+    expect(activeFacts(db)).toHaveLength(isSame ? 1 : 2);
   });
 
   /** How it can end: with these active facts, so many revisions and confirmations, and a time at which it was said. */

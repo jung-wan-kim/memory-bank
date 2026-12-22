@@ -213,7 +213,8 @@ describe('the report', () => {
     fs.writeFileSync(path.join(out, file), JSON.stringify(value));
   };
   const otherScores = (row: Row): Row => ({ ...row, scores: Object.fromEntries(Object.entries(row.scores).map(([id, s]) => [id, (Number(s) + 1) % 3])) });
-  const otherReply = (row: Row): Row => ({ ...row, reply: JSON.stringify(JSON.parse(row.reply).map((s: Row) => ({ ...s, score: (s.score + 1) % 3 }))) });
+  const others = (scores: Row[]): Row[] => (scores.length > 0 ? scores.map((s) => ({ ...s, score: (s.score + 1) % 3 })) : [{}]);
+  const otherReply = (row: Row): Row => ({ ...row, reply: JSON.stringify(others(JSON.parse(row.reply))) });
   /** Change the lines of a prompt in every variant, as another replay would have made them. */
   const replayed = (change: (lines: Row[], out: string, qid: string) => Row[]) => (out: string, n: number): void => {
     const { qid } = jsonOf(path.join(out, 'sample.json'))[n % PROMPTS];

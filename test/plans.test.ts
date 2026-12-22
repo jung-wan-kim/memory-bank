@@ -11,6 +11,7 @@ import { getSearchDb, searchConversationsDetailed, searchMultipleConcepts, type 
 import { getTopFacts } from '../src/top-facts.js';
 import { placed } from './kit/embeddings.js';
 import { addFact, addTurn, day, vecAt } from './kit/rows.js';
+import { watched } from './kit/steps.js';
 import { machine } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -18,22 +19,10 @@ vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 interface Asked { sql: string; calls: number; plan: string[] }
 /** The statements `run` asks the shared connection, how often each is asked, and how SQLite goes about it. */
 async function askedBy(run: () => Promise<unknown>): Promise<Asked[]> {
-  getSearchDb().close(); // a new connection prepares every statement again
-  const db = getSearchDb();
-  const prepare = db.prepare.bind(db);
+  getSearchDb().close(); // a new connection remembers nothing
   const calls = new Map<string, number>();
-  db.prepare = ((sql: string) => {
-    const statement = prepare(sql);
-    calls.set(sql, calls.get(sql) ?? 0);
-    for (const method of ['get', 'all', 'iterate', 'run'] as const) {
-      const ask = (statement[method] as (...values: unknown[]) => unknown).bind(statement);
-      Object.assign(statement, { [method]: (...values: unknown[]) => { calls.set(sql, calls.get(sql)! + 1); return ask(...values); } });
-    }
-    return statement;
-  }) as typeof db.prepare;
-  expect(JSON.stringify(await run())).not.toContain('like-scan');
-  db.prepare = prepare as typeof db.prepare;
-  return [...calls].filter(([sql]) => /^\s*(SELECT|WITH)/i.test(sql)).map(([sql, n]) => ({ sql, calls: n, plan: planOf(db, sql) }));
+  expect(JSON.stringify(await watched((sql) => { calls.set(sql, (calls.get(sql) ?? 0) + 1); }, run))).not.toContain('like-scan');
+  return [...calls].filter(([sql]) => /^\s*(SELECT|WITH)/i.test(sql)).map(([sql, n]) => ({ sql, calls: n, plan: planOf(getSearchDb(), sql) }));
 }
 /** The plan does not depend on the values, only there have to be as many, or of those names. */
 function planOf(db: Database.Database, sql: string): string[] {

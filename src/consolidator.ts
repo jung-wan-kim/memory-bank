@@ -11,7 +11,7 @@ import { classifyLlmError, LlmCallError } from './llm-error-class.js';
 import { moveRelations } from './ontology-db.js';
 import { judgeAgain } from './ontology-relations.js';
 import { secretRejectReason } from './secret-scan.js';
-import { messageOf, sentenceKey } from './text.js';
+import { messageOf } from './text.js';
 import type { Fact } from './types.js';
 import { putVector } from './vectors.js';
 
@@ -100,9 +100,8 @@ export const buildConsolidationPrompt = (existingFact: string, newFact: string):
   `Existing fact: ${JSON.stringify(existingFact)}\nNew fact: ${JSON.stringify(newFact)}`;
 
 async function judge({ older, newer }: Pair, run: ConsolidationRun): Promise<Verdict | null> {
-  if (sentenceKey(older.fact) === sentenceKey(newer.fact)) {
-    return { relation: 'DUPLICATE', merged: null, mergedKr: null, reason: 'the same sentence' };
-  }
+  // Letter by letter: one in other letters may be a correction ("config.ts", not "Config.ts").
+  if (older.fact === newer.fact) return { relation: 'DUPLICATE', merged: null, mergedKr: null, reason: 'the same sentence' };
   run.haikuCalls++;
   const response = await callHaiku(CONSOLIDATION_SYSTEM_PROMPT, buildConsolidationPrompt(older.fact, newer.fact))
     .catch((error: unknown) => { throw new LlmCallError(error); });

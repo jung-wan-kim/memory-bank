@@ -22,6 +22,7 @@ import { during, embedded, placed, unit } from './kit/embeddings.js';
 import { everyList, forAll } from './kit/property.js';
 import { proves } from './kit/prove.js';
 import { addTurn, day, vecAt } from './kit/rows.js';
+import { watched } from './kit/steps.js';
 import { emptyDb, machine, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -328,6 +329,8 @@ forAll('in a large index no turn that passes the filter is missed, and the few t
   const ids = async (mode: 'vector' | 'both', limit = options.limit): Promise<string[]> =>
     (await searchConversationsDetailed(query, { ...options, limit, mode })).results.map(({ exchange }) => exchange.id);
   expect(await ids('vector')).toEqual(answerOf(db, crowd, query, 'vector', { ...options, isBuilt: true }).map((row) => row.id));
+  const asConcept = async (): Promise<string[]> => (await searchMultipleConcepts([query], options)).map(({ matchedBy, exchange }) => `${matchedBy} ${exchange.id}`);
+  const before = await asConcept();
 
   const q = analyzeQuery(db, query);
   const outlines = outlineTurns(db, q, crowd.filter((_, n) => n % 9 === angle % 9).map(turnOf));
@@ -337,9 +340,10 @@ forAll('in a large index no turn that passes the filter is missed, and the few t
     expect(matchTurn(q, turn).words).toBeLessThanOrEqual(most);
     for (const w of wordsHeld(q, row.user, row.assistant)) expect(maybe[w]).toBe(true);
   }
-  // Up to 30 results the lanes propose the same turns, so fewer results are the first of more.
+  // Up to 30 results the lanes propose the same turns, and more only behind these, so fewer results are the first of more.
   const all = await ids('both', 30);
-  expect((await ids('both', 5))).toEqual(all.slice(0, 5));
+  for (const fewer of [1, 5, 12, 20, 25, 30]) expect(await ids('both', fewer)).toEqual(all.slice(0, fewer));
+  expect(await asConcept(), 'whatever was asked before').toEqual(before);
   expect(all.length).toBe(Math.min(30, answerOf(db, crowd, query, 'both', { ...options, limit: 60, isBuilt: true }).length));
 }, { runs: 25, timeout: 120_000 });
 
@@ -488,7 +492,7 @@ forAll('whatever becomes of the file, a search answers from the database that is
 }, { runs: 40, timeout: 120_000 });
 
 forAll('a search sees the index as it is at one moment, whatever another process writes meanwhile', [
-  anyRows, anyQuery, fc.constantFrom('both', 'text', 'vector', 'concepts'), fc.constantFrom('floats', 'emptied', 'more'), fc.nat(30),
+  anyRows, anyQuery, fc.constantFrom('both', 'text', 'vector', 'concepts'), fc.constantFrom('floats', 'emptied', 'more'), fc.nat(60),
 ], async (rows, query, mode, change, at) => {
   indexOf(rows);
   placed.set(query, vecAt(0));
@@ -503,19 +507,12 @@ forAll('a search sees the index as it is at one moment, whatever another process
     for (const { id, vector } of vectors) putVector(other, 'vec_exchanges', id, vector);
   });
   const before = await answer();
-  getSearchDb().close(); // a new connection prepares every statement again
-  const db = getSearchDb();
-  const prepare = db.prepare.bind(db);
-  let calls = 0;
-  db.prepare = ((sql: string) => {
-    if (calls++ === at) write();
-    return prepare(sql);
-  }) as typeof db.prepare;
-  const between = await answer();
-  db.prepare = prepare;
-  if (calls <= at) write();
+  getSearchDb().close(); // a new connection remembers nothing
+  let steps = 0;
+  const between = await watched(() => { if (steps++ === at) write(); }, answer);
+  if (steps <= at) write();
   const isSame = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   expect(isSame(between, before) || isSame(between, await answer())).toBe(true);
   other.close();
-  if (change === 'floats') db.exec('DROP TABLE vec_exchanges; CREATE VIRTUAL TABLE vec_exchanges USING vec0(id TEXT PRIMARY KEY, embedding int8[384])');
+  if (change === 'floats') getSearchDb().exec('DROP TABLE vec_exchanges; CREATE VIRTUAL TABLE vec_exchanges USING vec0(id TEXT PRIMARY KEY, embedding int8[384])');
 }, { runs: 60, timeout: 120_000 });

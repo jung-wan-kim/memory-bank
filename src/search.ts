@@ -331,13 +331,14 @@ function searchText(
 
 /**
  * The default search: the first `want` turns by the score of passage-search.ts. The lanes propose more than is asked
- * for, and more again when copies used that up. `listed`: conversations that are shown already; the others are then
- * represented by one turn each.
+ * for, and more again when copies used that up; those come after the ones that were taken, so that a search for fewer
+ * finds the first of them. `listed`: conversations that are shown already; the others are then represented by one turn each.
  */
 function searchBoth(
   db: Database.Database, q: SearchQuery, embedding: number[], limit: number, filter: RowFilter, want = limit, listed?: ReadonlySet<string>,
 ): { taken: Judged[]; meta: SearchMeta } {
   const isBeyond = q.terms.length === 0 || isBeyondPassages(db, filter);
+  const taken: Judged[] = [];
   for (let times = 1; ; times *= 4) {
     const [nearPool, wordPool] = [SEMANTIC_POOL, KEYWORD_POOL].map((pool) => Math.max(limit, pool) * times);
     const { turns: near, vector } = semanticTurns(db, embedding, nearPool, filter, limit * 8);
@@ -353,7 +354,6 @@ function searchBoth(
       similarity: near.get(outline.turn) ?? similarities.get(outline.id),
       ranks: [nearRanks.get(outline.turn) ?? Infinity, wordRanks.get(outline.turn) ?? Infinity],
     }));
-    const taken: Judged[] = [];
     const isFull = take(taken, byScore(db, q, candidates), want, listed !== undefined);
     const isAll = near.size < nearPool && keyword.turns.length < wordPool && (whole?.turns.length ?? 0) < nearPool;
     if (isFull || (isAll && !lookUpTheRest(db, q))) {
@@ -421,7 +421,7 @@ function hitsOf(db: Database.Database, q: SearchQuery, turns: readonly Judged[],
   });
 }
 
-/** Characters of matched passages one answer shows, over all its results. Measured: 2,500 show the answer to 80%. */
+/** Characters of matched passages one answer shows, over all its results. Measured: 1,500 show 75 answers in 100, 2,500 80, 4,000 82. */
 const PASSAGE_BUDGET = 2500; // configurable-ok
 /** From this many results on the budget grows with them. */
 const PASSAGE_BUDGET_PER_RESULT = 160; // configurable-ok

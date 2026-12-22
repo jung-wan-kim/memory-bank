@@ -72,7 +72,10 @@ interface Behaviour {
 
 /** A server process, as far as a relay can see it. */
 class Process extends EventEmitter {
-  /** The calls it got; how silent it had been at every ping, null when it owed nothing; its connections, and when it refused one. */
+  /**
+   * The calls it got; how silent it had been at every ping, null when it owed nothing; its connections, and when it
+   * refused one. What it says in the very millisecond of a ping nobody can have heard yet.
+   */
   readonly got: Array<{ id: number; at: number }> = [];
   readonly refused: number[] = [];
   readonly pings: Array<number | null> = [];
@@ -117,8 +120,10 @@ class Process extends EventEmitter {
     const link = { from: Date.now(), to: Infinity, ready: false };
     const owed = new Set<number>();
     let quietSince = 0;
+    let quietBefore = 0;
     const say = (message: object): void => {
       if (this.hung()) return;
+      if (Date.now() > quietSince) quietBefore = Date.now() - quietSince;
       quietSince = Date.now();
       socket.write(`${JSON.stringify(message)}\n`);
     };
@@ -126,7 +131,7 @@ class Process extends EventEmitter {
     socket.on('close', () => { link.to = Date.now(); });
     onLines(socket as never, (line) => {
       const { mb_relay, ping, id, method } = JSON.parse(line);
-      if (ping) this.pings.push(owed.size > 0 ? Date.now() - quietSince : null);
+      if (ping) this.pings.push(quietSince === Date.now() ? quietBefore : owed.size > 0 ? Date.now() - quietSince : null);
       if (ping) return say({ mb_relay, pong: ping });
       if (mb_relay && !this.hung()) this.how.hello ? this.refused.push(Date.now()) : this.links.push(link);
       if (mb_relay) return say(this.how.hello ?? { mb_relay, ok: true, pid: this.pid, version: '1' });
@@ -410,7 +415,7 @@ describe('the shared server', () => {
   forAll('ends when it had no session for the time, soon when its code changed or its name is gone, and never under a session',
     [fc.array(fc.tuple(upTo(60_000), upTo(30_000)), { maxLength: 6 }), fc.option(upTo(60_000)), fc.option(upTo(60_000))], async (visits, changedAt, lostAt) => {
       const now = (): number => Date.now() - start;
-      const { start, stopped, released } = await serve(() => (changedAt !== null && now() >= changedAt ? 'other code' : null));
+      const { start, stopped, released } = await serve(() => (changedAt !== null && now() > changedAt ? 'other code' : null));
       const successor = (): void => {};
       if (lostAt !== null) setTimeout(() => { if (stopped.length === 0) sockets.set(SOCKET, successor); }, lostAt);
       const served: Array<{ from: number; to: number }> = [];
