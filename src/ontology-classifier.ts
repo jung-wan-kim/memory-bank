@@ -4,7 +4,7 @@ import type { Fact, OntologyCategory, RelationType } from './types.js';
 import { callHaiku, parseJsonResponse } from './llm.js';
 import { LlmRefusalError } from './llm-error-class.js';
 import { generateEmbedding } from './embeddings.js';
-import { searchSimilarFacts } from './fact-db.js';
+import { rowToFact, searchSimilarFacts } from './fact-db.js';
 import { orderFacts } from './fact-chronology.js';
 import { ontologyNameRejectReason } from './fact-validity.js';
 import {
@@ -1369,40 +1369,5 @@ function ensureFallbackCategory(db: Database.Database): { domainId: string; cate
   return { domainId: domain.id, categoryId: category.id };
 }
 
-function rowToFact(row: Record<string, unknown>): Fact {
-  const embeddingRaw = row['embedding'];
-  let embedding: Float32Array | null = null;
-  if (embeddingRaw instanceof Buffer) {
-    embedding = new Float32Array(
-      embeddingRaw.buffer,
-      embeddingRaw.byteOffset,
-      embeddingRaw.byteLength / 4,
-    );
-  } else if (embeddingRaw instanceof Uint8Array) {
-    embedding = new Float32Array(
-      embeddingRaw.buffer,
-      embeddingRaw.byteOffset,
-      embeddingRaw.byteLength / 4,
-    );
-  }
-
-  return {
-    id: row['id'] as string,
-    fact: row['fact'] as string,
-    category: row['category'] as Fact['category'],
-    scope_type: row['scope_type'] as Fact['scope_type'],
-    scope_project: (row['scope_project'] as string | null) ?? null,
-    source_exchange_ids: row['source_exchange_ids']
-      ? JSON.parse(row['source_exchange_ids'] as string)
-      : [],
-    embedding,
-    created_at: row['created_at'] as string,
-    ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
-    ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
-    updated_at: row['updated_at'] as string,
-    consolidated_count: row['consolidated_count'] as number,
-    is_active: Boolean(row['is_active']),
-  };
-}
 
 export { generateEmbedding };

@@ -124,8 +124,3 @@ export declare function consolidateWorkerGate(db: Database.Database, now: Date, 
     reason: string;
 };
 export declare function consolidateLockPath(): string;
-export declare function acquireConsolidateLock(file?: string): {
-    acquired: boolean;
-    problem?: string;
-};
-export declare function releaseConsolidateLock(file?: string): void;

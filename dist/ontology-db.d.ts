@@ -2,7 +2,6 @@ import Database from 'better-sqlite3';
 import type { OntologyDomain, OntologyCategory, OntologyRelation, RelationType, DomainTree, Fact } from './types.js';
 export declare function createDomain(db: Database.Database, name: string, description?: string): OntologyDomain;
 export declare function listDomains(db: Database.Database): OntologyDomain[];
-export declare function getDomain(db: Database.Database, id: string): OntologyDomain | null;
 export declare function getDomainByName(db: Database.Database, name: string): OntologyDomain | null;
 /**
  * Identity of a domain/category name: NFKC, lower case, "&" read as "and",
@@ -102,7 +101,6 @@ export declare function searchSimilarCategories(db: Database.Database, embedding
 }>;
 export declare function classifyFact(db: Database.Database, factId: string, categoryId: string): void;
 export declare function getFactsByCategory(db: Database.Database, categoryId: string): Fact[];
-export declare function getFactsByDomain(db: Database.Database, domainId: string): Fact[];
 /** createRelation declined to write a relation that cannot be true (see createRelation). */
 export declare class RelationRefusedError extends Error {
     readonly reason: 'self-relation' | 'supersedes-cycle';

@@ -29,7 +29,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getIndexDir } from './paths.js';
-import { acquirePidLock, releasePidLock } from './pid-lock.js';
 export function consolidateCursorPath() {
     return path.join(getIndexDir(), 'fact-consolidate-cursor.txt');
 }
@@ -239,10 +238,4 @@ export function consolidateWorkerGate(db, now, pluginVersion, env = process.env)
 }
 export function consolidateLockPath() {
     return path.join(getIndexDir(), 'fact-consolidate.lock');
-}
-export function acquireConsolidateLock(file = consolidateLockPath()) {
-    return acquirePidLock(file);
-}
-export function releaseConsolidateLock(file = consolidateLockPath()) {
-    releasePidLock(file);
 }

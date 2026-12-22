@@ -47,7 +47,7 @@ function factKnn(table, run, empty) {
     }
 }
 export function insertFact(db, params) {
-    // Last line of defence for every writer (extractor, capture-decision, the
+    // Last line of defence for every writer (extractor, the
     // cc-sync memory-doc importer): template residue never reaches the table.
     const rejectReason = factRejectReason(params);
     if (rejectReason)
@@ -780,7 +780,7 @@ export function searchFactsFiltered(db, embedding, opts) {
         }
     }
 }
-function rowToFact(row) {
+export function rowToFact(row) {
     const embeddingRaw = row['embedding'];
     let embedding = null;
     if (embeddingRaw instanceof Buffer) {

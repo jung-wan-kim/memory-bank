@@ -14,7 +14,8 @@
 
 import { backfillClassifyBatch, parkExhaustedFacts, MAX_CLASSIFY_ATTEMPTS } from '../dist/ontology-classifier.js';
 import { boundedCount } from '../dist/cli-args.js';
-import { messageOf, runWorker } from '../dist/worker.js';
+import { messageOf } from '../dist/text.js';
+import { runWorker } from '../dist/worker.js';
 
 const maxArg = process.argv.indexOf('--max');
 // Per-run cap (env-overridable). Bounded by DEFAULT — NOT Infinity — so a single

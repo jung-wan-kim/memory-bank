@@ -101,7 +101,7 @@ interface InsertRevisionParams {
 }
 
 export function insertFact(db: Database.Database, params: InsertFactParams): string {
-  // Last line of defence for every writer (extractor, capture-decision, the
+  // Last line of defence for every writer (extractor, the
   // cc-sync memory-doc importer): template residue never reaches the table.
   const rejectReason = factRejectReason(params);
   if (rejectReason) throw new Error(`insertFact refused (${rejectReason}): ${String(params.fact).slice(0, 60)}`);
@@ -961,7 +961,7 @@ export function searchFactsFiltered(
   }
 }
 
-function rowToFact(row: Record<string, unknown>): Fact {
+export function rowToFact(row: Record<string, unknown>): Fact {
   const embeddingRaw = row['embedding'];
   let embedding: Float32Array | null = null;
   if (embeddingRaw instanceof Buffer) {

@@ -43,7 +43,7 @@ function installVersion(v: string, deps: Record<string, string> = { a: '1' }) {
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
   for (const f of ['version-drift-check.js', 'live-apply.js']) fs.copyFileSync(path.join(REPO, 'scripts', f), path.join(dir, 'scripts', f));
-  for (const f of ['version-guard.js', 'paths.js']) fs.copyFileSync(path.join(REPO, 'dist', f), path.join(dir, 'dist', f));
+  for (const f of ['version-guard.js', 'paths.js', 'pid-lock.js', 'proc.js', 'text.js']) fs.copyFileSync(path.join(REPO, 'dist', f), path.join(dir, 'dist', f));
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
     name: 'memory-bank', version: v, type: 'module', dependencies: deps,
     repository: { type: 'git', url: 'https://example.invalid/never-contacted.git' },

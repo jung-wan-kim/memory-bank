@@ -265,6 +265,7 @@ export declare function searchFactsFiltered(db: Database.Database, embedding: nu
     examined: number;
     truncated: boolean;
 };
+export declare function rowToFact(row: Record<string, unknown>): Fact;
 /** Max characters in one tag. Long enough for "needs-verification", short
  *  enough that a tag stays a label rather than a sentence. */
 export declare const MAX_TAG_LENGTH = 64;

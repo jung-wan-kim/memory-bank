@@ -63,7 +63,7 @@ export function initDatabase() {
 export function getExtractionConfig() { return { minExchanges: 2, excludeProjects: [] }; }
 export function pendingExtractionCoreQuery() { return { sql: 'SELECT 1', params: [] }; }
 `);
-  for (const f of ['worker.js', 'pid-lock.js', 'cli-args.js']) fs.copyFileSync(path.join(__dirname, '..', 'dist', f), path.join(dist, f));
+  for (const f of ['worker.js', 'pid-lock.js', 'proc.js', 'text.js', 'cli-args.js']) fs.copyFileSync(path.join(__dirname, '..', 'dist', f), path.join(dist, f));
   fs.writeFileSync(path.join(dist, 'project-canon.js'), `export function canonicalizeProject(_d, p) { return p; }\n`);
   fs.writeFileSync(path.join(dist, 'paths.js'), `export function getIndexDir() { return ${JSON.stringify(path.join(sandbox, 'index'))}; }\n`);
 

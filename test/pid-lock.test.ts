@@ -40,26 +40,26 @@ const leftovers = (directory: boolean): Array<[string, Files]> => {
 
 describe.each([['file', false], ['directory', true]])('a lock that is a %s: every order in which processes can meet', (_, directory) => {
   const process = worker(directory);
-  it.each(leftovers(directory))('after %s', (_name, files) => {
+  it.each(leftovers(directory))('after %s', async (_name, files) => {
     const start = { files: { '/run': null, ...files }, writtenAt: NOW - 100_000, nowMs: NOW, alive: { 77: NOW - 5_000 }, check: exclusive };
     // Nobody dies: one of them always gets to work, and nothing is left behind.
-    explore({ ...start, processes: [process(11), process(12)], atEnd: ({ done, files: left }) => {
+    await explore({ ...start, processes: [process(11), process(12)], atEnd: ({ done, files: left }) => {
       expect([...done.values()]).toContain('worked');
       expect(Object.keys(left)).toEqual(['/run']);
     } });
     // One dies between any two steps: still never two at once, and the next process that comes gets to work.
     const left = new Map<string, Files>();
-    explore({ ...start, processes: [process(11), process(12)], crashes: 1, atEnd: ({ files: f }) => { left.set(JSON.stringify(Object.entries(f).sort()), f); } });
+    await explore({ ...start, processes: [process(11), process(12)], crashes: 1, atEnd: ({ files: f }) => { left.set(JSON.stringify(Object.entries(f).sort()), f); } });
     for (const f of left.values()) {
-      explore({ ...start, files: f, processes: [process(13)], atEnd: ({ done }) => { expect(done.get(13)).toBe('worked'); } });
+      await explore({ ...start, files: f, processes: [process(13)], atEnd: ({ done }) => { expect(done.get(13)).toBe('worked'); } });
     }
   });
 
   it.each([
     ['another process', lockWith(directory, '77'), NOW - 1_000],
     ['an older build that is about to write its pid', unnamed(directory), NOW - 1_000],
-  ])('held by %s: nobody gets it and it stays as it is', (_name, files, writtenAt) => {
-    explore({ files: { '/run': null, ...files }, writtenAt, nowMs: NOW, alive: { 77: NOW - 5_000 }, processes: [process(11), process(12)],
+  ])('held by %s: nobody gets it and it stays as it is', async (_name, files, writtenAt) => {
+    await explore({ files: { '/run': null, ...files }, writtenAt, nowMs: NOW, alive: { 77: NOW - 5_000 }, processes: [process(11), process(12)],
       atEnd: ({ done, files: left }) => {
         expect([...done.values()]).toEqual(['aside', 'aside']);
         expect(left).toEqual({ '/run': null, ...files });

@@ -2,7 +2,7 @@ import { l2DistanceToSimilarity } from './db.js';
 import { callHaiku, parseJsonResponse } from './llm.js';
 import { LlmRefusalError } from './llm-error-class.js';
 import { generateEmbedding } from './embeddings.js';
-import { searchSimilarFacts } from './fact-db.js';
+import { rowToFact, searchSimilarFacts } from './fact-db.js';
 import { orderFacts } from './fact-chronology.js';
 import { ontologyNameRejectReason } from './fact-validity.js';
 import { listDomains, getDomainByName, getCategoryByName, createDomain, createCategory, classifyFact, createRelation, RelationRefusedError, searchSimilarCategories, upsertCategoryEmbedding, ontologyNameKey, looseOntologyNameKey, findCategoriesByNameKey, activeFactCounts, ensureCategoryNameKeys, } from './ontology-db.js';
@@ -1184,32 +1184,5 @@ function ensureFallbackCategory(db) {
         category = createCategory(db, domain.id, 'Misc', 'Miscellaneous facts');
     }
     return { domainId: domain.id, categoryId: category.id };
-}
-function rowToFact(row) {
-    const embeddingRaw = row['embedding'];
-    let embedding = null;
-    if (embeddingRaw instanceof Buffer) {
-        embedding = new Float32Array(embeddingRaw.buffer, embeddingRaw.byteOffset, embeddingRaw.byteLength / 4);
-    }
-    else if (embeddingRaw instanceof Uint8Array) {
-        embedding = new Float32Array(embeddingRaw.buffer, embeddingRaw.byteOffset, embeddingRaw.byteLength / 4);
-    }
-    return {
-        id: row['id'],
-        fact: row['fact'],
-        category: row['category'],
-        scope_type: row['scope_type'],
-        scope_project: row['scope_project'] ?? null,
-        source_exchange_ids: row['source_exchange_ids']
-            ? JSON.parse(row['source_exchange_ids'])
-            : [],
-        embedding,
-        created_at: row['created_at'],
-        ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
-        ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
-        updated_at: row['updated_at'],
-        consolidated_count: row['consolidated_count'],
-        is_active: Boolean(row['is_active']),
-    };
 }
 export { generateEmbedding };

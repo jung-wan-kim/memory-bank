@@ -21,7 +21,8 @@ import {
 } from '../dist/fact-extractor.js';
 import { canonicalizeProject } from '../dist/project-canon.js';
 import { boundedCount } from '../dist/cli-args.js';
-import { messageOf, runWorker, workerLog } from '../dist/worker.js';
+import { messageOf } from '../dist/text.js';
+import { runWorker, workerLog } from '../dist/worker.js';
 
 const maxArg = process.argv.indexOf('--max');
 // Per-run cap (env-overridable). Bounded by DEFAULT — NOT Infinity — so a single

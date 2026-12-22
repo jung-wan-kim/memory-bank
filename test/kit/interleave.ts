@@ -1,24 +1,33 @@
 /**
- * Every order in which the file operations of several processes can interleave, with the code as it is.
+ * Every order in which the steps of several processes can interleave, with the code as it is.
  *
- * The code under test is synchronous and sees the world only through its file operations, `process.kill(pid, 0)`,
- * `ps` and the clock. So a process is where its operations got it: to let it take one more step, its code runs again
- * from the start, the answers it already had are given to it again, the next operation is carried out on the
- * shared files, and the run is cut off right after it. The search keeps the states it has seen (files, answers so
- * far, who is alive), so it ends, and what it says holds for every schedule of the given processes - with a
- * process dying between any two operations when `crashes` allows it.
+ * A step is a file operation, a statement or a whole transaction on the shared database, or a look at another
+ * process (`process.kill(pid, 0)`, `ps`). A process is where its steps got it: to let it take one more, its code runs
+ * again from the start, the answers it already had are given to it again, the next step is carried out on the
+ * shared state, and the run is cut off right after it. The search keeps the states it has seen, so it ends, and what
+ * it says holds for every schedule of the given processes - with a process dying between any two steps when
+ * `crashes` allows it.
  *
- * Use: vi.mock('node:fs', async () => (await import('./kit/interleave.js')).fsModule), and the same for
- * 'node:child_process' with `processModule` when the code asks `ps` when a process began.
+ * The code must do the same when it runs again with the same answers: ids come from `cryptoModule`, time stands still,
+ * and what it awaits (stand-ins for the models) does not depend on anything else.
+ *
+ * Use: vi.mock('node:fs', async () => (await import('./kit/interleave.js')).fsModule), the same for
+ * 'node:child_process' with `processModule` and 'node:crypto' (or 'crypto') with `cryptoModule`, as far as the code
+ * needs them; give the processes `sharedDb()` as their database and `explore` the database they start from.
  */
 import path from 'node:path';
+import crypto from 'node:crypto';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
+import { vi } from 'vitest';
 
 interface FileEntry { text: string | null; ino: number; mtimeMs: number }
-interface Answer { value?: unknown; error?: FsError }
+interface Answer { value?: unknown; error?: Error & { code: string } }
 /** What a process has been told so far. The same answers in the same order are the same object. */
 interface History { id: number; answers: Answer[]; next: Map<string, History> }
 interface State {
   files: Map<string, FileEntry>;
+  db: Buffer | null;
   told: History[];
   done: Array<{ value: unknown } | null>;
   dead: boolean[];
@@ -44,7 +53,7 @@ let used = 0;
 let cut = false;
 
 function learn(told: History, answer: Answer): History {
-  const key = answer.error ? answer.error.code : JSON.stringify(answer.value) ?? '';
+  const key = answer.error ? `${answer.error.code} ${answer.error.message}` : JSON.stringify(answer.value) ?? '';
   if (!told.next.has(key)) told.next.set(key, { id: ++histories, answers: [...told.answers, answer], next: new Map() });
   return told.next.get(key)!;
 }
@@ -60,7 +69,7 @@ function step<T>(run: () => T, own = false): T {
     try {
       answer = { value: run() };
     } catch (error) {
-      if (!(error instanceof FsError)) throw error;
+      if (!(error instanceof FsError || error instanceof Database.SqliteError)) throw error;
       answer = { error };
     }
     state.told[self] = learn(state.told[self], answer);
@@ -162,6 +171,67 @@ export const processModule = {
   }) }),
 };
 
+/** node:crypto with ids that are the same when the code runs again. */
+let ids = 0;
+export const cryptoModule = { ...crypto, default: { ...crypto, randomUUID }, randomUUID };
+function randomUUID(): string {
+  return `00000000-0000-4000-8000-${String(actors[self].pid).padStart(6, '0')}${String(++ids).padStart(6, '0')}`;
+}
+
+/** Runs `use` on a copy of the shared database, which then takes its place if anything in it changed. */
+let open: Database.Database | null = null;
+function onDb<T>(use: (db: Database.Database) => T): T {
+  if (open) return use(open); // inside a transaction
+  return step(() => {
+    open = databaseFrom(state.db!);
+    const changes = () => `${open!.prepare('SELECT total_changes()').pluck().get()} ${open!.pragma('schema_version', { simple: true })}`;
+    const before = changes();
+    try {
+      return use(open);
+    } finally {
+      if (changes() !== before) state.db = open.serialize();
+      open.close();
+      open = null;
+    }
+  });
+}
+/** Loading the vector extension takes longer than everything else in a step: it waits until something needs it. */
+function databaseFrom(bytes: Buffer): Database.Database {
+  const db = new Database(bytes);
+  for (const name of ['prepare', 'exec'] as const) {
+    const call = db[name].bind(db) as (sql: string) => never;
+    db[name] = (sql: string) => {
+      try {
+        return call(sql);
+      } catch (error) {
+        if (!/vec0|vec_/.test((error as Error).message)) throw error;
+        sqliteVec.load(db);
+        return call(sql);
+      }
+    };
+  }
+  return db;
+}
+/** The database of the processes `explore` runs. A statement outside a transaction is a step, and a transaction is one. */
+export function sharedDb(): Database.Database {
+  const statement = (sql: string, how: Array<'pluck' | 'raw'> = []): unknown => Object.fromEntries([
+    ...(['run', 'get', 'all'] as const).map((method) => [method, (...args: unknown[]) =>
+      onDb((db) => how.reduce((s, h) => s[h](), db.prepare(sql))[method](...args))]),
+    ['iterate', (...args: unknown[]) => onDb((db) => how.reduce((s, h) => s[h](), db.prepare(sql)).all(...args))[Symbol.iterator]()],
+    ...(['pluck', 'raw'] as const).map((h) => [h, () => statement(sql, [...how, h])]),
+  ]);
+  const transaction = (work: (...args: unknown[]) => unknown) => {
+    const whole = (...args: unknown[]) => onDb((db) => db.transaction(() => work(...args))());
+    return Object.assign(whole, { default: whole, deferred: whole, immediate: whole, exclusive: whole });
+  };
+  return {
+    prepare: statement, transaction, open: true, name: ':shared:', memory: true, readonly: false,
+    exec: (sql: string) => onDb((db) => { db.exec(sql); }),
+    pragma: (sql: string, options?: Database.PragmaOptions) => onDb((db) => db.pragma(sql, options)),
+    close: () => {}, get inTransaction() { return open?.inTransaction ?? false; },
+  } as unknown as Database.Database;
+}
+
 /** Something the check looks at (a lock is held, work begins). It is a step like a file operation. */
 export const note = (value: unknown): void => { step(() => { state.notes = [...state.notes, [actors[self].pid, value]]; }); };
 
@@ -171,6 +241,8 @@ export interface View {
   /** What each process that ended returned. */
   done: Map<number, unknown>;
   files: Record<string, string | null>;
+  /** Looks into the shared database as it is in this state. */
+  db: <T>(use: (db: Database.Database) => T) => T;
 }
 export interface Exploration {
   /** What each process runs, with its pid and the time it began (default: long ago). */
@@ -178,6 +250,8 @@ export interface Exploration {
   /** What is there before (null: a directory), last changed at `writtenAt`. */
   files?: Record<string, string | null>;
   writtenAt?: number;
+  /** The database the processes share, as `serialize()` returns it. */
+  db?: Buffer;
   /** Other processes that are alive, and when they began. */
   alive?: Record<number, number>;
   crashes?: number;
@@ -188,8 +262,18 @@ export interface Exploration {
   atEnd?: (view: View) => void;
 }
 
+/** Two databases with the same bytes are the same; the header counts how often a file was written, which says nothing. */
+const contents = new WeakMap<Buffer, string>();
+function contentOf(db: Buffer): string {
+  if (!contents.has(db)) {
+    const hash = crypto.createHash('sha1').update(db.subarray(0, 24)).update(db.subarray(28, 92)).update(db.subarray(100));
+    contents.set(db, hash.digest('hex'));
+  }
+  return contents.get(db)!;
+}
+
 /** Search all schedules. Returns how many states there are; throws what a check throws, with the schedule that led there. */
-export function explore({ processes, files = {}, writtenAt = 0, alive = {}, crashes = 0, nowMs = 1_000_000_000, check, atEnd }: Exploration): { states: number; ends: number } {
+export async function explore({ processes, files = {}, writtenAt = 0, db = null as never, alive = {}, crashes = 0, nowMs = 1_000_000_000, check, atEnd }: Exploration): Promise<{ states: number; ends: number }> {
   actors = processes;
   others = alive;
   now = nowMs;
@@ -202,6 +286,7 @@ export function explore({ processes, files = {}, writtenAt = 0, alive = {}, cras
       if (!names.has(ino)) names.set(ino, names.size);
       key += `\n${file} ${names.get(ino)} ${mtimeMs} ${text}`;
     }
+    if (s.db) key += `\n${contentOf(s.db)}`;
     return seen.size < seen.add(key).size;
   };
   const view = (s: State): View => ({
@@ -209,10 +294,14 @@ export function explore({ processes, files = {}, writtenAt = 0, alive = {}, cras
     dead: actors.filter((_, i) => s.dead[i]).map((a) => a.pid),
     done: new Map(actors.flatMap((a, i) => (s.done[i] ? [[a.pid, s.done[i]!.value] as const] : []))),
     files: Object.fromEntries([...s.files].map(([f, { text }]) => [f, text])),
+    db: (use) => {
+      const copy = databaseFrom(s.db!);
+      try { return use(copy); } finally { copy.close(); }
+    },
   });
 
-  const real = { pid: Object.getOwnPropertyDescriptor(process, 'pid')!, kill: process.kill, now: Date.now };
-  Date.now = () => now;
+  const real = { pid: Object.getOwnPropertyDescriptor(process, 'pid')!, kill: process.kill };
+  vi.useFakeTimers({ toFake: ['Date'], now });
   process.kill = ((pid: number) => {
     const at = actors.findIndex((a) => a.pid === pid);
     if (!step(() => (at < 0 ? pid in others : !state.dead[at]))) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
@@ -222,7 +311,7 @@ export function explore({ processes, files = {}, writtenAt = 0, alive = {}, cras
   try {
     const nothing: History = { id: 0, answers: [], next: new Map() };
     const stack: Array<{ s: State; way: string }> = [{ way: '', s: {
-      files: new Map(Object.entries(files).map(([f, text]) => [f, { text, ino: ++inodes, mtimeMs: writtenAt }])),
+      files: new Map(Object.entries(files).map(([f, text]) => [f, { text, ino: ++inodes, mtimeMs: writtenAt }])), db,
       told: actors.map(() => nothing), done: actors.map(() => null), dead: actors.map(() => false), crashes, notes: [],
     } }];
     while (stack.length > 0) {
@@ -239,11 +328,11 @@ export function explore({ processes, files = {}, writtenAt = 0, alive = {}, cras
       }
       for (const i of able) {
         state = { ...s, files: new Map(s.files), told: [...s.told], done: [...s.done] };
-        self = i; used = 0; cut = false; random = new Map();
+        self = i; used = 0; cut = false; random = new Map(); ids = 0;
         Object.defineProperty(process, 'pid', { value: actors[i].pid, configurable: true });
         let value: unknown;
         try {
-          value = actors[i].run();
+          value = await actors[i].run();
         } catch (error) {
           if (!cut) throw error; // the code itself failed
         }
@@ -257,7 +346,7 @@ export function explore({ processes, files = {}, writtenAt = 0, alive = {}, cras
   } finally {
     Object.defineProperty(process, 'pid', real.pid);
     process.kill = real.kill;
-    Date.now = real.now;
+    vi.useRealTimers();
   }
   return { states: seen.size, ends };
 }

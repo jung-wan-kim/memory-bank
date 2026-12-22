@@ -306,3 +306,30 @@ export function formatGraphExploration(
 
   return output;
 }
+
+/** What the `graph_stats` tool answers: totals of the whole graph. */
+export function formatGraphStats(db: Database.Database): string {
+  const total = (from: string) => db.prepare(`SELECT COUNT(*) FROM ${from}`).pluck().get();
+  const list = (heading: string, rows: Array<{ name: string; n: number }>, unit = '') => (rows.length === 0 ? ''
+    : `## ${heading}\n\n${rows.map(({ name, n }) => `- ${name}: ${n}${unit}\n`).join('')}\n`);
+  const rowsOf = (sql: string) => db.prepare(sql).all() as Array<{ name: string; n: number }>;
+  return `# Knowledge Graph Statistics
+
+| Metric | Count |
+|--------|-------|
+| Active Facts | ${total('facts WHERE is_active = 1')} |
+| Domains | ${total('ontology_domains')} |
+| Categories | ${total('ontology_categories')} |
+| Relations | ${total('ontology_relations')} |
+| Revisions | ${total('fact_revisions')} |
+
+`
+    + list('Fact Categories', rowsOf('SELECT category AS name, COUNT(*) AS n FROM facts WHERE is_active = 1 GROUP BY category ORDER BY n DESC'))
+    + list('Top Domains', rowsOf(`
+      SELECT d.name AS name, COUNT(f.id) AS n FROM ontology_domains d
+      JOIN ontology_categories c ON c.domain_id = d.id
+      JOIN facts f ON f.ontology_category_id = c.id AND f.is_active = 1
+      GROUP BY d.id ORDER BY n DESC LIMIT 10
+    `), ' facts')
+    + list('Relation Types', rowsOf('SELECT relation_type AS name, COUNT(*) AS n FROM ontology_relations GROUP BY relation_type ORDER BY n DESC'));
+}

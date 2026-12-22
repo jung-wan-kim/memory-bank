@@ -6,8 +6,8 @@
  * record kept spawning v1.3.3 into every new session after v1.4.3 shipped.
  *
  * Two enforcement points use this module:
- *  - sync-cli lock: the lock file carries {pid, version, startedAt} so a newer
- *    sync takes over from an older or wedged holder instead of skipping forever.
+ *  - sync-cli lock: it says which version holds it, so a newer sync ends an older
+ *    or wedged one instead of skipping forever (syncHolderMustEnd).
  *  - SessionStart sweep (scripts/version-drift-check.js): detached workers
  *    running from an older versioned plugin dir are terminated. MCP servers are
  *    never swept — killing one breaks a live session's tools; those only rotate
@@ -15,30 +15,13 @@
  *
  * The inject daemon socket is also versioned (injectSocketPathIn) — see there.
  */
-export interface LockMeta {
-    pid: number;
-    version: string | null;
-    startedAt: number | null;
-}
 /** Numeric dotted-version compare: -1 / 0 / 1. Missing parts count as 0. */
 export declare function compareVersions(a: string, b: string): number;
 /**
- * Parse lock pid-file content. Accepts the v1.4.4+ JSON form
- * {pid, version, startedAt} and the legacy bare-pid form (≤1.4.3).
- * Returns null when no usable pid can be extracted (caller treats the
- * lock as garbage: reclaim without killing anything).
+ * Why the sync that holds the lock has to make way, or null. `text`: what it wrote into the lock - versions up to
+ * 1.4.3 wrote their pid alone.
  */
-export declare function parseLockMeta(raw: string): LockMeta | null;
-export type TakeoverDecision = 'takeover-stale-version' | 'takeover-wedged' | 'defer';
-/**
- * Decide whether a live lock holder should be preempted.
- *  - Older version (a legacy no-version lock can only come from ≤1.4.3, i.e.
- *    older by construction) → take over: stale code must not keep indexing.
- *  - Runtime above wedgeMaxMs → take over regardless of version: a wedged sync
- *    starves indexing either way (observed: 23h; normal incremental sync is
- *    minutes). holderRunMs null (unknown start) → no wedge judgement.
- */
-export declare function decideTakeover(holder: LockMeta, myVersion: string, holderRunMs: number | null, wedgeMaxMs: number): TakeoverDecision;
+export declare function syncHolderMustEnd(text: string, ageMs: number, myVersion: string): string | null;
 /**
  * If `command` is a memory-bank detached worker from a version OLDER than
  * `myVersion` (judged by the PATH segment), return that stale version string;

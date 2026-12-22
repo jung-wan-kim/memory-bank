@@ -81,7 +81,8 @@
     "fast-check": "^5.0.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "z3-solver": "^5.5.0"
   },
   "repository": {
     "type": "git",

@@ -4,7 +4,7 @@ import path from 'path';
 import { Readable, Transform, pipeline } from 'stream';
 import * as zlib from 'node:zlib';
 import { ensurePrivateDir, OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE_MODE } from './file-perms.js';
-import { acquirePidLock, releasePidLock } from './pid-lock.js';
+import { takeLock } from './pid-lock.js';
 import { archiveLines, FILE_START, lineText } from './archive-lines.js';
 /**
  * Transparent access to archived conversation files.
@@ -45,18 +45,16 @@ export function summaryPathFor(archivePath) {
         throw new Error('Expected a JSONL conversation path');
     return canonical.slice(0, -'.jsonl'.length) + '-summary.txt';
 }
-// Reuse the worker's atomic PID claim and dead-owner takeover for each target.
-// Never hold this lock while parsing, embedding or calling a model.
+/** One publisher per target. Never held while parsing, embedding or calling a model. */
 function withPublicationLock(dest, operation) {
-    const lock = dest + '.publish.lock';
-    const claim = acquirePidLock(lock);
-    if (!claim.acquired)
-        throw new Error(claim.problem || 'Archive publication busy; retry required');
+    const lock = takeLock(dest + '.publish.lock');
+    if (!lock.acquired)
+        throw new Error(lock.problem || 'Archive publication busy; retry required');
     try {
         return operation();
     }
     finally {
-        releasePidLock(lock);
+        lock.release();
     }
 }
 /** Staging also protects copies that inherit a permissive source mode. */

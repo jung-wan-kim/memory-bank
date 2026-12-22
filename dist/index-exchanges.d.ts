@@ -1,35 +1,29 @@
 import type Database from 'better-sqlite3';
-import { ConversationExchange } from './types.js';
+import type { ConversationExchange } from './types.js';
 export interface IndexExchangesResult {
-    /** Embedded and written. */
     indexed: number;
-    /** Already indexed as they stand (same id, current embedding version, vector present) — not embedded again. */
+    /** Already indexed as they stand: same id, current embedding version, vector there. */
     unchanged: number;
-    /** Never indexed: the plugin's own worker prompts and machine noise (shouldIndexExchange). */
+    /** Never indexed: the plugin's own worker prompts and machine noise. */
     filtered: number;
-    /**
-     * Not written: a fuller snapshot of the same turn is already indexed. The
-     * caller read the file before it grew and another process indexed the longer
-     * turn since.
-     */
+    /** Not written: the turn is indexed from a later state of its file. */
     superseded: number;
 }
 /**
- * The one place a parsed exchange goes into the index. sync, the three indexer
- * entry points and repair all come through here, so the guards cannot drift
- * apart again (repair used to re-index worker prompts that sync refused):
- *   1. shouldIndexExchange — worker prompts and machine noise are never stored;
- *   2. isExchangeCurrent — an exchange already indexed as it stands is not
- *      embedded or written again;
- *   3. hasFullerSnapshot — a shorter copy of a turn that is indexed in full is
- *      not embedded (insertExchange refuses it again inside its transaction);
- *   4. insertExchange — which also removes older snapshots of the same turn and
- *      stores the turn's passages (passages.ts) in the same transaction;
- *   5. repointQueuedExchangeSources — what named a removed snapshot as its
- *      source is pointed at the row that replaced it, after the writes and
- *      outside their transactions.
- * The number of insertExchange call sites in src/ is pinned by test/noise.test.ts.
+ * The one way a parsed exchange gets into the index, so that sync, the indexer commands and repair refuse the same
+ * things. The text goes first and is found by its words from then on; the vectors, which take a hundred times as long,
+ * follow - with `vectorsLater` only when the caller asks for them (fillVectors).
  */
-export declare function indexExchanges(db: Database.Database, exchanges: ConversationExchange[], opts?: {
+export declare function indexExchanges(db: Database.Database, exchanges: ConversationExchange[], { codingAgent, vectorsLater }?: {
     codingAgent?: string;
+    vectorsLater?: boolean;
 }): Promise<IndexExchangesResult>;
+/**
+ * Give turns without a vector of the current model one: the given ones, or all, newest first. Returns how many got
+ * one. A turn that is replaced while its text is being embedded gets none: its vector would belong to no turn.
+ */
+export declare function fillVectors(db: Database.Database, { ids, limit, stop }?: {
+    ids?: readonly string[];
+    limit?: number;
+    stop?: () => boolean;
+}): Promise<number>;

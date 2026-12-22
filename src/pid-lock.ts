@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { isRunning, startedAfter } from './proc.js';
+import { messageOf } from './text.js';
 
 /**
  * One process at a time: a file (or a directory with a file `pid` in it) that names its owner.
@@ -30,19 +31,6 @@ interface LockOptions {
 
 /** Older builds create the file first and write the pid next: one without a pid that is younger than this is held. */
 const UNNAMED_GRACE_MS = 60_000; // configurable-ok: time for an older build to write its pid
-
-/** A process of this user. One that may not be signalled is another user's, so it cannot be the owner of a lock here. */
-function isRunning(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-/** Whether the process of this pid began after `time`: the pid was given out again. False when that cannot be told. */
-function startedAfter(pid: number, time: number): boolean {
-  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-    env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8', timeout: 1_500,
-  });
-  return Date.parse(`${ps.stdout} UTC`) > time + 2_000;
-}
 
 /** Throws when there is no lock. */
 function read(lock: string): LockHolder {
@@ -123,6 +111,6 @@ export function takeLock(lock: string, options: LockOptions = {}): LockResult {
     }
     return { acquired: false };
   } catch (error) {
-    return { acquired: false, problem: error instanceof Error ? error.message : String(error) };
+    return { acquired: false, problem: messageOf(error) };
   }
 }

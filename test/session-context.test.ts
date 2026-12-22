@@ -108,15 +108,8 @@ describe('the tools take their default project from the session (src/server-core
   const src = fs.readFileSync(path.join(REPO, 'src/server-core.ts'), 'utf8');
 
   it('the five defaults go through sessionProject, in the tools that have one', () => {
-    const start = src.indexOf('async function handleCallTool(');
-    expect(start).toBeGreaterThan(-1);
-    const body = src.slice(start);
-    const byTool = new Map<string, number>();
-    const tools = [...body.matchAll(/if \(name === '([a-z_]+)'\)/g)];
-    tools.forEach((m, i) => {
-      const section = body.slice(m.index!, i + 1 < tools.length ? tools[i + 1].index! : body.length);
-      byTool.set(m[1], (section.match(/sessionProject\(ctx, /g) ?? []).length);
-    });
+    const byTool = new Map(src.split(/^  tool\(\{$/m).slice(1).map((part) =>
+      [/name: '([a-z_]+)'/.exec(part)![1], (part.match(/sessionProject\(ctx, /g) ?? []).length]));
     const withDefault = [...byTool].filter(([, n]) => n > 0).map(([name]) => name).sort();
     expect(withDefault).toEqual(['ask_avatar', 'cross_project_insights', 'list_tags', 'search_facts', 'trace_fact']);
     expect([...byTool.values()].reduce((a, b) => a + b, 0)).toBe(5);

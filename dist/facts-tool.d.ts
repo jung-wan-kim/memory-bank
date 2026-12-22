@@ -34,3 +34,5 @@ export declare function formatGraphExploration(db: Database.Database, queryEmbed
     hops: number;
     project?: string;
 }): string;
+/** What the `graph_stats` tool answers: totals of the whole graph. */
+export declare function formatGraphStats(db: Database.Database): string;

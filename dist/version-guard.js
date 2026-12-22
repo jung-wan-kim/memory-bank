@@ -6,8 +6,8 @@
  * record kept spawning v1.3.3 into every new session after v1.4.3 shipped.
  *
  * Two enforcement points use this module:
- *  - sync-cli lock: the lock file carries {pid, version, startedAt} so a newer
- *    sync takes over from an older or wedged holder instead of skipping forever.
+ *  - sync-cli lock: it says which version holds it, so a newer sync ends an older
+ *    or wedged one instead of skipping forever (syncHolderMustEnd).
  *  - SessionStart sweep (scripts/version-drift-check.js): detached workers
  *    running from an older versioned plugin dir are terminated. MCP servers are
  *    never swept — killing one breaks a live session's tools; those only rotate
@@ -31,52 +31,17 @@ export function compareVersions(a, b) {
     }
     return 0;
 }
+/** A sync takes minutes. One that hung for 23 hours kept every newer one out. */
+const WEDGED_AFTER_MS = 6 * 60 * 60 * 1000; // configurable-ok: the established limit
 /**
- * Parse lock pid-file content. Accepts the v1.4.4+ JSON form
- * {pid, version, startedAt} and the legacy bare-pid form (≤1.4.3).
- * Returns null when no usable pid can be extracted (caller treats the
- * lock as garbage: reclaim without killing anything).
+ * Why the sync that holds the lock has to make way, or null. `text`: what it wrote into the lock - versions up to
+ * 1.4.3 wrote their pid alone.
  */
-export function parseLockMeta(raw) {
-    const t = raw.trim();
-    if (!t)
-        return null;
-    if (t.startsWith('{')) {
-        try {
-            const o = JSON.parse(t);
-            const pid = typeof o.pid === 'number' ? o.pid : parseInt(String(o.pid), 10);
-            if (!Number.isFinite(pid) || pid <= 1)
-                return null;
-            return {
-                pid,
-                version: typeof o.version === 'string' && o.version ? o.version : null,
-                startedAt: typeof o.startedAt === 'number' && Number.isFinite(o.startedAt) ? o.startedAt : null,
-            };
-        }
-        catch {
-            return null;
-        }
-    }
-    const pid = parseInt(t, 10);
-    if (!Number.isFinite(pid) || pid <= 1)
-        return null;
-    return { pid, version: null, startedAt: null };
-}
-/**
- * Decide whether a live lock holder should be preempted.
- *  - Older version (a legacy no-version lock can only come from ≤1.4.3, i.e.
- *    older by construction) → take over: stale code must not keep indexing.
- *  - Runtime above wedgeMaxMs → take over regardless of version: a wedged sync
- *    starves indexing either way (observed: 23h; normal incremental sync is
- *    minutes). holderRunMs null (unknown start) → no wedge judgement.
- */
-export function decideTakeover(holder, myVersion, holderRunMs, wedgeMaxMs) {
-    const holderVersion = holder.version ?? '0.0.0';
-    if (compareVersions(holderVersion, myVersion) < 0)
-        return 'takeover-stale-version';
-    if (holderRunMs !== null && holderRunMs > wedgeMaxMs)
-        return 'takeover-wedged';
-    return 'defer';
+export function syncHolderMustEnd(text, ageMs, myVersion) {
+    const theirs = /"version":"([^"]+)"/.exec(text)?.[1] ?? '0.0.0';
+    if (compareVersions(theirs, myVersion) < 0)
+        return `it runs ${theirs}`;
+    return ageMs > WEDGED_AFTER_MS ? 'it has run for hours' : null;
 }
 /**
  * Detached memory-bank workers running from a versioned plugin cache dir.

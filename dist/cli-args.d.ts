@@ -18,3 +18,5 @@ export declare function parseCliArgs(argv: string[], spec: {
  * `--restore FILE --dry-run` used to restore for real.
  */
 export declare function assertOnlyArgs(args: CliArgs, allowed: string[], mode: string): void;
+/** A count from an argument or the environment: only digits are one, and it never exceeds `cap`. */
+export declare function boundedCount(raw: string | undefined, fallback: number, cap: number): number;

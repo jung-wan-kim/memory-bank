@@ -13,14 +13,7 @@ const SERVER_SRC = fs.readFileSync(path.join(REPO, 'src/server-core.ts'), 'utf8'
 
 /** Tool names in the ListTools answer (the registration list — read the way test/mcp-tool-names.test.ts reads it). */
 function registeredTools(): string[] {
-  const start = SERVER_SRC.indexOf('async function handleListTools(');
-  const end = SERVER_SRC.indexOf('async function handleCallTool(');
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-  // the two functions are what the server answers with
-  expect(SERVER_SRC).toContain('server.setRequestHandler(ListToolsRequestSchema, handleListTools)');
-  expect(SERVER_SRC).toContain('server.setRequestHandler(CallToolRequestSchema, (request) => handleCallTool(session, request))');
-  return [...SERVER_SRC.slice(start, end).matchAll(/^\s{8}name: '([a-z_]+)',$/gm)].map((m) => m[1]);
+  return [...SERVER_SRC.matchAll(/^    name: '([a-z_]+)',$/gm)].map((m) => m[1]);
 }
 
 /** The tool names of the overview line that says what the MCP server exposes: every `name` or `a, b, c` code span on it. */

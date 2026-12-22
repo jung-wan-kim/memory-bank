@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/mcp-server.ts
-import path7 from "node:path";
-import { fileURLToPath as fileURLToPath3, pathToFileURL } from "node:url";
+import path9 from "node:path";
+import { fileURLToPath as fileURLToPath4, pathToFileURL } from "node:url";
 
 // src/session-context.ts
 import path from "node:path";
@@ -40,26 +40,141 @@ function ownLocale() {
 
 // src/relay.ts
 import net2 from "node:net";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path6 from "node:path";
 import { spawn, spawnSync as spawnSync2 } from "node:child_process";
 
-// src/shared-identity.ts
-import { spawnSync } from "node:child_process";
-import crypto from "node:crypto";
-import fs2 from "node:fs";
-import path3 from "node:path";
-
-// src/version-guard.ts
+// src/pid-lock.ts
 import fs from "node:fs";
+import path3 from "node:path";
+import { randomUUID } from "node:crypto";
+
+// src/proc.ts
 import path2 from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var ps = (field, pid) => spawnSync("ps", ["-ww", "-o", `${field}=`, "-p", String(pid)], {
+  env: { PATH: "/bin:/usr/bin", LC_ALL: "C", TZ: "UTC" },
+  encoding: "utf8",
+  timeout: 2e3
+}).stdout?.trim() ?? "";
+var startedAfter = (pid, time) => Date.parse(`${ps("lstart", pid)} UTC`) > time + 2e3;
+var INSTALL_DIR = path2.join(path2.dirname(fileURLToPath(import.meta.url)), "..");
+
+// src/text.ts
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
+
+// src/pid-lock.ts
+var UNNAMED_GRACE_MS = 6e4;
+function read(lock) {
+  const stat = fs.statSync(lock);
+  let text = "";
+  try {
+    text = fs.readFileSync(stat.isDirectory() ? path3.join(lock, "pid") : lock, "utf8");
+  } catch {
+  }
+  return { pid: Number(/\d+/.exec(text)?.[0] ?? 0), text, ageMs: Date.now() - stat.mtimeMs };
+}
+var isOwned = ({ pid, ageMs }) => pid === 0 ? ageMs < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs);
+var ownName = (lock) => `${lock}.${randomUUID()}.tmp`;
+var TAKEN = ["EEXIST", "ENOTEMPTY", "ENOTDIR"];
+function create(lock, { text = String(process.pid), directory }) {
+  if (fs.existsSync(lock)) return false;
+  const own = ownName(lock);
+  if (directory) fs.mkdirSync(own, { mode: 448 });
+  fs.writeFileSync(directory ? path3.join(own, "pid") : own, text, { mode: 384 });
+  try {
+    if (directory) fs.renameSync(own, lock);
+    else fs.linkSync(own, lock);
+    return true;
+  } catch (error) {
+    if (TAKEN.includes(error.code ?? "") || fs.existsSync(lock)) return false;
+    throw error;
+  } finally {
+    fs.rmSync(own, { recursive: true, force: true });
+  }
+}
+function remove(lock) {
+  const gone = ownName(lock);
+  fs.renameSync(lock, gone);
+  fs.rmSync(gone, { recursive: true, force: true });
+}
+function release(lock) {
+  try {
+    if (read(lock).pid === process.pid) remove(lock);
+  } catch {
+  }
+}
+function takeOver(lock, dead, options = {}) {
+  const claim = `${lock}.takeover-${dead}`;
+  if (!create(claim, {})) {
+    let claimant;
+    try {
+      claimant = read(claim);
+    } catch {
+      return false;
+    }
+    if (isOwned(claimant) || !takeOver(claim, claimant.pid)) return false;
+  }
+  try {
+    let now;
+    try {
+      now = read(lock);
+    } catch {
+      return false;
+    }
+    if (now.pid !== dead || isOwned(now)) return false;
+    remove(lock);
+    return create(lock, options);
+  } finally {
+    release(claim);
+  }
+}
+function takeLock(lock, options = {}) {
+  const mine = { acquired: true, release: () => release(lock) };
+  try {
+    fs.mkdirSync(path3.dirname(lock), { recursive: true, mode: 448 });
+    for (let look = 0; look < 2; look++) {
+      if (create(lock, options)) return mine;
+      let holder;
+      try {
+        holder = read(lock);
+      } catch {
+        continue;
+      }
+      if (isOwned(holder)) return { acquired: false, holder };
+      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };
+    }
+    return { acquired: false };
+  } catch (error) {
+    return { acquired: false, problem: messageOf(error) };
+  }
+}
+
+// src/shared-identity.ts
+import crypto from "node:crypto";
+import fs3 from "node:fs";
+import path5 from "node:path";
+
+// src/version-guard.ts
+import fs2 from "node:fs";
+import path4 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var WEDGED_AFTER_MS = 6 * 60 * 60 * 1e3;
 var ownVersionCache;
 function ownPackageVersion() {
   if (ownVersionCache !== void 0) return ownVersionCache;
   try {
-    const pkgPath = path2.join(path2.dirname(fileURLToPath(import.meta.url)), "..", "package.json");
-    const v = JSON.parse(fs.readFileSync(pkgPath, "utf8")).version;
+    const pkgPath = path4.join(path4.dirname(fileURLToPath2(import.meta.url)), "..", "package.json");
+    const v = JSON.parse(fs2.readFileSync(pkgPath, "utf8")).version;
     ownVersionCache = typeof v === "string" && v ? v : null;
   } catch {
     ownVersionCache = null;
@@ -147,12 +262,12 @@ function childEnvFor(env, cwd) {
   for (const name of Object.keys(env).sort()) {
     let value = env[name];
     if (value === void 0 || serverEnvKind(name) !== "child") continue;
-    if (PATH_NAMES.has(name) && value !== "" && !path3.isAbsolute(value)) {
+    if (PATH_NAMES.has(name) && value !== "" && !path5.isAbsolute(value)) {
       if (cwd === null) {
         dropped.push(name);
         continue;
       }
-      value = path3.resolve(cwd, value);
+      value = path5.resolve(cwd, value);
     }
     const bytes = jsonBytes(name) + jsonBytes(value);
     const fits = !value.includes("\0") && Buffer.byteLength(value) <= CHILD_ENV_MAX_VALUE_BYTES && Object.keys(out).length < CHILD_ENV_MAX_NAMES && total + bytes <= CHILD_ENV_MAX_TOTAL_BYTES;
@@ -170,9 +285,9 @@ function serverEnvFor(env, cwd) {
   for (const name of Object.keys(env).sort()) {
     const value = env[name];
     if (value === void 0 || serverEnvKind(name) !== "identity") continue;
-    if (PATH_NAMES.has(name) && value !== "" && !path3.isAbsolute(value)) {
+    if (PATH_NAMES.has(name) && value !== "" && !path5.isAbsolute(value)) {
       if (cwd === null) return null;
-      out[name] = path3.resolve(cwd, value);
+      out[name] = path5.resolve(cwd, value);
     } else {
       out[name] = value;
     }
@@ -189,8 +304,8 @@ function spawnEnvFor(env, serverEnv) {
 }
 function distFingerprint(distDir) {
   const hash = crypto.createHash("sha256");
-  for (const name of fs2.readdirSync(distDir).filter((n) => n.endsWith(".js")).sort()) {
-    hash.update(name).update("\0").update(fs2.readFileSync(path3.join(distDir, name))).update("\0");
+  for (const name of fs3.readdirSync(distDir).filter((n) => n.endsWith(".js")).sort()) {
+    hash.update(name).update("\0").update(fs3.readFileSync(path5.join(distDir, name))).update("\0");
   }
   return hash.digest("hex");
 }
@@ -202,7 +317,7 @@ var SOCKET_VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
 var sharedFileStem = (version, identity) => `mb-shared-${version}-${identity.slice(0, 8)}`;
 function sharedSocketPathIn(indexDir, version, identity, maxBytes = MAX_UNIX_SOCKET_PATH_BYTES) {
   if (!SOCKET_VERSION_RE.test(version) || !/^[0-9a-f]{8,}$/.test(identity)) return null;
-  const file = path3.join(indexDir, `${sharedFileStem(version, identity)}.sock`);
+  const file = path5.join(indexDir, `${sharedFileStem(version, identity)}.sock`);
   return Buffer.byteLength(file) <= maxBytes ? file : null;
 }
 var sharedPidPath = (socketPath) => socketPath.replace(/\.sock$/, ".pid");
@@ -215,37 +330,6 @@ function isAlive(pid) {
   } catch (err) {
     return err.code === "EPERM";
   }
-}
-var ORPHAN_LOCK_MIN_AGE_MS = 1e3;
-var RELAY_COMMAND_PATTERN = /(?:^|[/\s])(?:node|nodejs|tsx|bun|deno)(?:\s|$)|mcp-server|memory-bank|shared-server|relay/i;
-function psCommandOf(pid) {
-  const res = spawnSync("ps", ["-o", "command=", "-p", String(pid)], {
-    env: { PATH: "/bin:/usr/bin", LC_ALL: "C" },
-    encoding: "utf8",
-    timeout: 1500
-  });
-  if (res.error || res.status !== 0 || typeof res.stdout !== "string") return null;
-  const trimmed = res.stdout.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-function isRelayHolderProcess(pid, inspectCommand = psCommandOf) {
-  if (pid === process.pid) return true;
-  const cmd = inspectCommand(pid);
-  if (cmd === null || cmd.trim().length === 0) return true;
-  return RELAY_COMMAND_PATTERN.test(cmd.trim());
-}
-function startLockHolder(lockPath, inspectCommand) {
-  let ageMs;
-  let text;
-  try {
-    ageMs = Date.now() - fs2.statSync(lockPath).mtimeMs;
-    text = fs2.readFileSync(lockPath, "utf8");
-  } catch {
-    return null;
-  }
-  const holder = Number(text.trim());
-  const alive = Number.isInteger(holder) && holder > 1 && isAlive(holder) && isRelayHolderProcess(holder, inspectCommand);
-  return { alive, ageMs, orphan: !alive && ageMs > ORPHAN_LOCK_MIN_AGE_MS };
 }
 
 // src/shared-protocol.ts
@@ -457,43 +541,16 @@ function attemptConnection(mode, session, helloMs) {
     });
   });
 }
-function acquireStartLock(lockPath, maxAgeMs) {
-  for (let round = 0; round < 2; round++) {
-    try {
-      const fd = fs3.openSync(lockPath, "wx", 384);
-      fs3.writeSync(fd, String(process.pid));
-      fs3.closeSync(fd);
-      return () => {
-        try {
-          if (fs3.readFileSync(lockPath, "utf8").trim() === String(process.pid)) fs3.unlinkSync(lockPath);
-        } catch {
-        }
-      };
-    } catch (err) {
-      if (err.code !== "EEXIST") return null;
-    }
-    try {
-      const lock = startLockHolder(lockPath);
-      if (lock !== null) {
-        const stale = lock.alive ? lock.ageMs > maxAgeMs : lock.orphan;
-        if (!stale) return null;
-        fs3.unlinkSync(lockPath);
-      }
-    } catch {
-    }
-  }
-  return null;
-}
 var LOG_MAX_BYTES = 1024 * 1024;
 function spawnServer(mode) {
-  const logDir = path4.join(mode.indexDir, "logs");
-  fs3.mkdirSync(logDir, { recursive: true, mode: 448 });
-  const logFile = path4.join(logDir, "shared-server.log");
+  const logDir = path6.join(mode.indexDir, "logs");
+  fs4.mkdirSync(logDir, { recursive: true, mode: 448 });
+  const logFile = path6.join(logDir, "shared-server.log");
   try {
-    if (fs3.statSync(logFile).size > LOG_MAX_BYTES) fs3.renameSync(logFile, `${logFile}.old`);
+    if (fs4.statSync(logFile).size > LOG_MAX_BYTES) fs4.renameSync(logFile, `${logFile}.old`);
   } catch {
   }
-  const fd = fs3.openSync(logFile, "a", 384);
+  const fd = fs4.openSync(logFile, "a", 384);
   try {
     const child = spawn(process.execPath, [mode.serverEntry, sharedServerArg(mode.identity)], {
       // Never the session's directory: the server must not have a working directory that means anything.
@@ -505,13 +562,13 @@ function spawnServer(mode) {
     child.unref();
     return child;
   } finally {
-    fs3.closeSync(fd);
+    fs4.closeSync(fd);
   }
 }
 async function endUnresponsiveServer(mode, pid) {
   if (pid === null || !Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
-  const ps = spawnSync2("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 });
-  const command = ps.status === 0 ? String(ps.stdout) : "";
+  const ps2 = spawnSync2("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 });
+  const command = ps2.status === 0 ? String(ps2.stdout) : "";
   if (!command.includes("shared-server.js") || !command.includes(sharedServerArg(mode.identity))) return false;
   console.error(`[memory-bank relay] shared server ${pid} does not answer \u2014 ending it`);
   try {
@@ -531,7 +588,7 @@ async function endUnresponsiveServer(mode, pid) {
 }
 function pidFromFile(socketPath) {
   try {
-    const n = Number(fs3.readFileSync(sharedPidPath(socketPath), "utf8").trim());
+    const n = Number(fs4.readFileSync(sharedPidPath(socketPath), "utf8").trim());
     return Number.isInteger(n) ? n : null;
   } catch {
     return null;
@@ -540,12 +597,12 @@ function pidFromFile(socketPath) {
 var ANSWERING_LOOKS = 5;
 async function startServer(mode, t) {
   try {
-    fs3.mkdirSync(mode.indexDir, { recursive: true, mode: 448 });
+    fs4.mkdirSync(mode.indexDir, { recursive: true, mode: 448 });
   } catch (err) {
     return { kind: "failed", why: `the index dir cannot be created: ${err.message}` };
   }
-  const release = acquireStartLock(sharedLockPath(mode.socketPath), t.startWaitMs + 15e3);
-  if (release === null) {
+  const lock = takeLock(sharedLockPath(mode.socketPath));
+  if (!lock.acquired && !lock.problem && (lock.holder?.ageMs ?? 0) <= t.startWaitMs + 15e3) {
     await sleep(150);
     return { kind: "again" };
   }
@@ -585,7 +642,7 @@ async function startServer(mode, t) {
       await sleep(50);
     }
   } finally {
-    release();
+    if (lock.acquired) lock.release();
   }
 }
 function validReplayResult(line) {
@@ -595,7 +652,7 @@ function validReplayResult(line) {
 }
 function runRelay(mode, session) {
   const t = timings(process.env);
-  const logPath = path4.join(mode.indexDir, "logs", "shared-server.log");
+  const logPath = path6.join(mode.indexDir, "logs", "shared-server.log");
   const state = new SupervisorState();
   const clientSplit = new LineSplitter();
   const pending = [];
@@ -878,21 +935,21 @@ function runRelay(mode, session) {
 }
 
 // src/shared-mode.ts
-import fs4 from "node:fs";
-import path6 from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import fs5 from "node:fs";
+import path8 from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // src/paths.ts
 import os from "os";
-import path5 from "path";
+import path7 from "path";
 function superpowersDirOf(env) {
   if (env.MEMORY_BANK_CONFIG_DIR) return env.MEMORY_BANK_CONFIG_DIR;
   if (env.PERSONAL_SUPERPOWERS_DIR) return env.PERSONAL_SUPERPOWERS_DIR;
-  if (env.XDG_CONFIG_HOME) return path5.join(env.XDG_CONFIG_HOME, "superpowers");
-  return path5.join(env.HOME || os.homedir(), ".config", "superpowers");
+  if (env.XDG_CONFIG_HOME) return path7.join(env.XDG_CONFIG_HOME, "superpowers");
+  return path7.join(env.HOME || os.homedir(), ".config", "superpowers");
 }
 function indexDirOf(env) {
-  return path5.join(superpowersDirOf(env), "conversation-index");
+  return path7.join(superpowersDirOf(env), "conversation-index");
 }
 
 // src/shared-mode.ts
@@ -902,14 +959,14 @@ function sharedMode(o) {
   const local = (reason) => ({ kind: "session-local", reason });
   if (SWITCH_OFF_RE.test(o.env.MEMORY_BANK_SHARED_SERVER ?? "")) return local("switch-off");
   if ((o.platform ?? process.platform) === "win32") return local("windows");
-  const entry = fileURLToPath2(o.entryUrl);
-  const distDir = path6.dirname(entry);
-  const serverEntry = path6.join(distDir, "shared-server.js");
-  if (path6.extname(entry) !== ".js") return local("source-run");
+  const entry = fileURLToPath3(o.entryUrl);
+  const distDir = path8.dirname(entry);
+  const serverEntry = path8.join(distDir, "shared-server.js");
+  if (path8.extname(entry) !== ".js") return local("source-run");
   const serverEnv = serverEnvFor(o.env, o.cwd);
   const indexDir = serverEnv === null ? null : indexDirOf(serverEnv);
-  if (indexDir !== null && fs4.existsSync(path6.join(indexDir, SHARED_SWITCH_FILE))) return local("switch-off-file");
-  if (!fs4.existsSync(serverEntry)) return { kind: "broken", reason: "server-file-missing" };
+  if (indexDir !== null && fs5.existsSync(path8.join(indexDir, SHARED_SWITCH_FILE))) return local("switch-off-file");
+  if (!fs5.existsSync(serverEntry)) return { kind: "broken", reason: "server-file-missing" };
   const version = o.version === void 0 ? ownPackageVersion() : o.version;
   if (!version) return { kind: "broken", reason: "no-version" };
   if (serverEnv === null || indexDir === null) return local("relative-path");
@@ -948,8 +1005,8 @@ async function main() {
     return;
   }
   console.error(`[memory-bank] shared server off: ${WHY_SESSION_LOCAL[mode.reason]} \u2014 this session runs its own server`);
-  const entry = fileURLToPath3(import.meta.url);
-  const sessionLocal = path7.join(path7.dirname(entry), `stdio-server${path7.extname(entry)}`);
+  const entry = fileURLToPath4(import.meta.url);
+  const sessionLocal = path9.join(path9.dirname(entry), `stdio-server${path9.extname(entry)}`);
   const { runStdioServer } = await import(pathToFileURL(sessionLocal).href);
   await runStdioServer();
 }
@@ -957,4 +1014,4 @@ main().catch((error) => {
   console.error("Server error:", error);
   process.exit(1);
 });
-// memory-bank-bundle-stamp v1 inputs=cbf77593329d9ce420ea48b1e3bdf6d7a541496b1bfc12f0db42f3fb73af64bc body=da8460bc8ac4ad0e895ad58ce1bf165ff0a29bec8d48e8d6fb74f185488f43a3
+// memory-bank-bundle-stamp v1 inputs=a1de7d0c9e0956740addb32a73a8114cc3d42195b464189bfd51e1019fb6347b body=7d3773d9e8e5c9deec28a828bdbb0573656ac91f52fc2372940c644d273a3b04

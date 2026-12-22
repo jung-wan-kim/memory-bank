@@ -128,7 +128,7 @@ describe('sync: an exchange already in the index is not embedded or written agai
       const failed = await sync();
       expect(failed.errors).toHaveLength(1);
       expect(failed.indexed).toBe(0);
-      expect(rows().map(r => r.user_message)).toEqual(['first']);
+      expect(rows().map(r => r.user_message)).toEqual(['first', 'second']); // the text is there, its vector is not
     } finally {
       spy.mockRestore();
     }

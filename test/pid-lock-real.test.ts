@@ -34,9 +34,9 @@ function outcomes(calls: Call[], on: Record<string, (...args: unknown[]) => unkn
 }
 
 describe('the lock on a real disk', () => {
-  forAll('file operations have the same outcome in memory and on the disk', [fc.array(call, { maxLength: 12 })], (calls) => {
+  forAll('file operations have the same outcome in memory and on the disk', [fc.array(call, { maxLength: 12 })], async (calls) => {
     let inMemory: unknown;
-    explore({ files: { '/r': null }, processes: [{ pid: 1, run: () => outcomes(calls, fsModule as never, '/r') }],
+    await explore({ files: { '/r': null }, processes: [{ pid: 1, run: () => outcomes(calls, fsModule as never, '/r') }],
       atEnd: ({ done, files }) => { inMemory = [done.get(1), Object.keys(files).sort()]; } });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-fs-'));
     const real = outcomes(calls, fs as never, root);

@@ -1,6 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { getIndexDir } from './paths.js';
+
+/** Replace a file whole: whoever reads it sees the text before or this one, and two writers do not mix. */
+export function replaceFile(file: string, text: string): void {
+  const own = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(own, text, { mode: 0o600 });
+    fs.renameSync(own, file);
+  } catch (error) {
+    fs.rmSync(own, { force: true });
+    throw error;
+  }
+}
+
+/** What a JSON file says, or null when there is none. Throws when it is there and cannot be read. */
+export function readJson<T>(file: string): T | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  return JSON.parse(text) as T;
+}
 
 const MAX_BYTES = 1024 * 1024; // configurable-ok: the established size of these logs
 

@@ -37,3 +37,7 @@ export function assertOnlyArgs(args, allowed, mode) {
     if (extra.length)
         throw new Error(`${extra.join(', ')} cannot be used with ${mode}`);
 }
+/** A count from an argument or the environment: only digits are one, and it never exceeds `cap`. */
+export function boundedCount(raw, fallback, cap) {
+    return Math.min(/^\d+$/.test(raw ?? '') ? Number(raw) : fallback, cap);
+}

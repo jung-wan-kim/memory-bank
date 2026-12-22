@@ -1,0 +1,12 @@
+export const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+/** Every run of white space is one space. */
+export const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+/** The first `max` characters, without half of a surrogate pair at the end: strict JSON readers refuse one. */
+export function head(text, max) {
+    const cut = text.slice(0, max);
+    return cut.length < text.length && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+/** At most `max` characters; the last one is "…" when something is left out. */
+export const clip = (text, max) => (text.length <= max ? text : `${head(text, max - 1)}…`);
+/** Two sentences are the same sentence when this is the same. */
+export const sentenceKey = (sentence) => oneLine(sentence).toLowerCase();

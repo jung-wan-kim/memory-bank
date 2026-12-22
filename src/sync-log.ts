@@ -1,4 +1,4 @@
-import { appendJsonLog } from './json-log.js';
+import { appendJsonLog } from './files.js';
 
 /**
  * One line per sync run in `<index dir>/logs/sync.jsonl`.

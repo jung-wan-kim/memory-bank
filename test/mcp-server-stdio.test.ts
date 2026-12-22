@@ -131,7 +131,7 @@ describe.each(TOPOLOGIES)('MCP server over stdio — $name', ({ shared }) => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     const src = fs.readFileSync(path.join(REPO, 'src/server-core.ts'), 'utf8');
-    const declared = [...src.matchAll(/if \(name === '([a-z_]+)'\)/g)].map((m) => m[1]).sort();
+    const declared = [...src.matchAll(/^    name: '([a-z_]+)',$/gm)].map((m) => m[1]).sort();
     expect(names).toEqual(declared);
     expect(names).toContain('read');
     expect(names).not.toContain('show');

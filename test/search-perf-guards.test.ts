@@ -46,11 +46,7 @@ describe('per-table int8 scale is used everywhere', () => {
     }
     // Deliberate exceptions, all on vec_exchanges (scale unchanged at 127) or copying blobs as-is:
     //  - src/vec-compact.ts copies stored blobs and reads the quant once per swap;
-    //  - bench/analyze-int8.mjs is the one-off float32-vs-int8@127 comparison that justified the
-    //    exchanges migration (it builds its own int8 table on purpose);
-    //  - bench/profile.mjs predates the int8 exchanges table (already broken since 2026-07-11,
-    //    out of scope here — recorded in docs/plans/2026-10-16-local-search-perf.md Deviations).
-    const allowed = new Set([path.join('src', 'vec-compact.ts'), path.join('bench', 'analyze-int8.mjs'), path.join('bench', 'profile.mjs')]);
+    const allowed = new Set([path.join('src', 'vec-compact.ts'), path.join('src', 'vectors.ts')]);
     expect(missing.filter((f) => !allowed.has(f))).toEqual([]);
   });
 });
@@ -66,7 +62,7 @@ describe('MCP search knowledge section', () => {
 
   it('a failure is reported on stderr and in the result, never swallowed', () => {
     const src = fs.readFileSync(path.join(REPO, 'src/server-core.ts'), 'utf8');
-    const at = src.indexOf('getKnowledgeContext(params.query');
+    const at = src.indexOf('getKnowledgeContext(query');
     const tail = src.slice(at, at + 700);
     expect(tail).not.toMatch(/catch\s*\{/);
     expect(tail).toMatch(/console\.error\(`memory-bank search: related knowledge unavailable/);

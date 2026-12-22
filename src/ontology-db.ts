@@ -4,6 +4,7 @@ import { getVecQuant, embeddingToVecBlob, vecParamSql, normalizeVecDistance } fr
 import { ontologyNameRejectReason } from './fact-validity.js';
 import { scopeMatcher } from './project-family.js';
 import { canonicalizeProject } from './project-canon.js';
+import { rowToFact } from './fact-db.js';
 import type {
   OntologyDomain,
   OntologyCategory,
@@ -32,12 +33,6 @@ export function createDomain(
 
 export function listDomains(db: Database.Database): OntologyDomain[] {
   return (db.prepare(`SELECT * FROM ontology_domains ORDER BY name`).all() as OntologyDomain[]);
-}
-
-export function getDomain(db: Database.Database, id: string): OntologyDomain | null {
-  return (
-    (db.prepare(`SELECT * FROM ontology_domains WHERE id = ?`).get(id) as OntologyDomain | undefined) ?? null
-  );
 }
 
 export function getDomainByName(db: Database.Database, name: string): OntologyDomain | null {
@@ -351,20 +346,6 @@ export function getFactsByCategory(db: Database.Database, categoryId: string): F
     .map(rowToFact);
 }
 
-export function getFactsByDomain(db: Database.Database, domainId: string): Fact[] {
-  return (db
-    .prepare(
-      `SELECT f.* FROM facts f
-       JOIN ontology_categories c ON f.ontology_category_id = c.id
-       WHERE c.domain_id = ? AND f.is_active = 1
-       ORDER BY f.consolidated_count DESC`,
-    )
-    .all(domainId) as Record<string, unknown>[])
-    .map(rowToFact);
-}
-
-// === Relation CRUD ===
-
 /** createRelation declined to write a relation that cannot be true (see createRelation). */
 export class RelationRefusedError extends Error {
   constructor(
@@ -507,142 +488,41 @@ export function getRelatedFacts(
   scopeProject?: string | null,
   opts: RelatedFactsOptions = {},
 ): Array<{ fact: Fact; relation: OntologyRelation; relevance: number; hop: number }> {
-  // The same canonical project the KNN scope filter uses (searchSimilarFacts): a slug-form project
-  // resolves to its path, so both paths of one injection see the same scope.
   const inScope = scopeMatcher(scopeProject ? canonicalizeProject(db, scopeProject) : null, opts.scopeFamily === true);
   const visited = new Set<string>([factId]);
-  const results: Array<{ fact: Fact; relation: OntologyRelation; relevance: number; hop: number }> = [];
-
+  const results: ReturnType<typeof getRelatedFacts> = [];
+  // Belief-changing edges first: they are what a reader must not miss when a limit cuts the list.
+  const edges = ([['source', 'target'], ['target', 'source']] as const).map(([from, to]) => db.prepare(`
+    SELECT r.*, f.*, r.id AS rel_id, r.created_at AS rel_created_at
+    FROM ontology_relations r JOIN facts f ON f.id = r.${to}_fact_id
+    WHERE r.${from}_fact_id = ? AND f.is_active = 1
+    ORDER BY CASE r.relation_type WHEN 'CONTRADICTS' THEN 0 WHEN 'SUPERSEDES' THEN 1 WHEN 'SUPPORTS' THEN 2 ELSE 3 END, r.created_at
+  `));
   let frontier = [factId];
-
-  for (let hop = 0; hop < hops; hop++) {
-    const hopRelevance = Math.pow(decay, hop);
-    if (hopRelevance < minRelevance) break; // Prune entire hop if too weak
-
-    const nextFrontier: string[] = [];
-
-    for (const currentId of frontier) {
-      // Outgoing relations (source → target).
-      // Multiple relation TYPES may connect the same pair; the visited-set is
-      // keyed by fact id, so exactly ONE edge per neighbour is surfaced. The
-      // ORDER BY makes that choice DETERMINISTIC and belief-safety-first:
-      // CONTRADICTS/SUPERSEDES must never be silently hidden behind an
-      // affirmative SUPPORTS/INFLUENCES row that happened to come first.
-      const outgoing = db
-        .prepare(
-          `SELECT r.*, f.*,
-                  r.id as rel_id, r.created_at as rel_created_at
-           FROM ontology_relations r
-           JOIN facts f ON r.target_fact_id = f.id
-           WHERE r.source_fact_id = ? AND f.is_active = 1
-           ORDER BY CASE r.relation_type
-             WHEN 'CONTRADICTS' THEN 0 WHEN 'SUPERSEDES' THEN 1
-             WHEN 'SUPPORTS' THEN 2 ELSE 3 END, r.created_at`,
-        )
-        .all(currentId) as Array<Record<string, unknown>>;
-
-      // Group candidate edges per neighbour (rows arrive in belief-safety
-      // order): the surfaced edge is the FIRST one whose relevance clears
-      // minRelevance — a safety edge that fails the floor must not consume
-      // the neighbour's single slot and hide a qualifying affirmative edge.
-      const outByNeighbour = new Map<string, Array<Record<string, unknown>>>();
-      for (const row of outgoing) {
-        const targetId = row['target_fact_id'] as string;
-        if (visited.has(targetId)) continue;
-        const rows = outByNeighbour.get(targetId);
-        if (rows) rows.push(row);
-        else outByNeighbour.set(targetId, [row]);
-      }
-      for (const [targetId, rows] of outByNeighbour) {
-        const fact = rowToFact(rows[0]);
-
-        // Scope filter: skip facts from other projects (unless scopeProject is null)
-        if (fact.scope_type === 'project' && !inScope(fact.scope_project)) continue;
-        if (opts.visibleFact && !opts.visibleFact(fact.id)) continue;
-
-        // Select the surfaced edge FIRST: a neighbour with no qualifying
-        // edge is PRUNED — it must not enter the frontier, or traversal
-        // would leak paths through edges the relevance floor rejected
-        // ("Facts below minRelevance are pruned" is a path contract, not
-        // just a display filter).
-        let chosen: { relation: OntologyRelation; relevance: number } | null = null;
-        for (const row of rows) {
-          const relation = rowToRelation(row);
-          if (opts.visibleRelation && !opts.visibleRelation(relation)) continue;
-          // Relation type weight: SUPPORTS/INFLUENCES stronger than CONTRADICTS/SUPERSEDES
-          const typeWeight = (relation.relation_type === 'SUPPORTS' || relation.relation_type === 'INFLUENCES') ? 1.0 : 0.7;
-          const relevance = hopRelevance * typeWeight;
-          if (relevance >= minRelevance) {
-            chosen = { relation, relevance };
-            break;
-          }
+  for (let hop = 0; hop < hops && frontier.length > 0 && Math.pow(decay, hop) >= minRelevance; hop++) {
+    const next: string[] = [];
+    for (const current of frontier) for (const edge of edges) {
+      const passed = new Set<string>(); // refused as a fact: its other relations are not looked at
+      for (const row of edge.all(current) as Array<Record<string, unknown>>) {
+        const id = row['id'] as string;
+        if (visited.has(id) || passed.has(id)) continue;
+        const relation = rowToRelation(row);
+        const fact = rowToFact(row);
+        if ((fact.scope_type === 'project' && !inScope(fact.scope_project)) || (opts.visibleFact && !opts.visibleFact(id))) {
+          passed.add(id);
+          continue;
         }
-        if (!chosen) continue;
-
-        visited.add(targetId);
-        nextFrontier.push(targetId);
-        results.push({ fact, relation: chosen.relation, relevance: chosen.relevance, hop: hop + 1 });
-      }
-
-      // Incoming relations (target ← source)
-      const incoming = db
-        .prepare(
-          `SELECT r.*, f.*,
-                  r.id as rel_id, r.created_at as rel_created_at
-           FROM ontology_relations r
-           JOIN facts f ON r.source_fact_id = f.id
-           WHERE r.target_fact_id = ? AND f.is_active = 1
-           ORDER BY CASE r.relation_type
-             WHEN 'CONTRADICTS' THEN 0 WHEN 'SUPERSEDES' THEN 1
-             WHEN 'SUPPORTS' THEN 2 ELSE 3 END, r.created_at`,
-        )
-        .all(currentId) as Array<Record<string, unknown>>;
-
-      // Same per-neighbour grouping as the outgoing side (see comment above).
-      const inByNeighbour = new Map<string, Array<Record<string, unknown>>>();
-      for (const row of incoming) {
-        const sourceId = row['source_fact_id'] as string;
-        if (visited.has(sourceId)) continue;
-        const rows = inByNeighbour.get(sourceId);
-        if (rows) rows.push(row);
-        else inByNeighbour.set(sourceId, [row]);
-      }
-      for (const [sourceId, rows] of inByNeighbour) {
-        const fact = rowToFact(rows[0]);
-
-        // Scope filter: skip facts from other projects
-        if (fact.scope_type === 'project' && !inScope(fact.scope_project)) continue;
-        if (opts.visibleFact && !opts.visibleFact(fact.id)) continue;
-
-        // Same pruning contract as the outgoing side: no qualifying edge →
-        // no frontier entry, no path leak.
-        let chosen: { relation: OntologyRelation; relevance: number } | null = null;
-        for (const row of rows) {
-          const relation = rowToRelation(row);
-          if (opts.visibleRelation && !opts.visibleRelation(relation)) continue;
-          const typeWeight = (relation.relation_type === 'SUPPORTS' || relation.relation_type === 'INFLUENCES') ? 1.0 : 0.7;
-          const relevance = hopRelevance * typeWeight;
-          if (relevance >= minRelevance) {
-            chosen = { relation, relevance };
-            break;
-          }
-        }
-        if (!chosen) continue;
-
-        visited.add(sourceId);
-        nextFrontier.push(sourceId);
-        results.push({ fact, relation: chosen.relation, relevance: chosen.relevance, hop: hop + 1 });
+        const weight = relation.relation_type === 'SUPPORTS' || relation.relation_type === 'INFLUENCES' ? 1.0 : 0.7;
+        const relevance = Math.pow(decay, hop) * weight;
+        if (relevance < minRelevance || (opts.visibleRelation && !opts.visibleRelation(relation))) continue;
+        visited.add(id);
+        next.push(id);
+        results.push({ fact, relation, relevance, hop: hop + 1 });
       }
     }
-
-    frontier = nextFrontier;
-    if (frontier.length === 0) break;
+    frontier = next;
   }
-
-  // Sort by relevance descending
-  results.sort((a, b) => b.relevance - a.relevance);
-
-  return results;
+  return results.sort((a, b) => b.relevance - a.relevance);
 }
 
 export function getRelationsForFact(
@@ -775,34 +655,6 @@ export function getOntologyTree(db: Database.Database, opts: OntologyTreeOptions
 }
 
 // === Row Mappers ===
-
-function rowToFact(row: Record<string, unknown>): Fact {
-  const embeddingRaw = row['embedding'];
-  let embedding: Float32Array | null = null;
-  if (embeddingRaw instanceof Buffer) {
-    embedding = new Float32Array(embeddingRaw.buffer, embeddingRaw.byteOffset, embeddingRaw.byteLength / 4);
-  } else if (embeddingRaw instanceof Uint8Array) {
-    embedding = new Float32Array(embeddingRaw.buffer, embeddingRaw.byteOffset, embeddingRaw.byteLength / 4);
-  }
-
-  return {
-    id: row['id'] as string,
-    fact: row['fact'] as string,
-    category: row['category'] as Fact['category'],
-    scope_type: row['scope_type'] as Fact['scope_type'],
-    scope_project: (row['scope_project'] as string | null) ?? null,
-    source_exchange_ids: row['source_exchange_ids']
-      ? JSON.parse(row['source_exchange_ids'] as string)
-      : [],
-    embedding,
-    created_at: row['created_at'] as string,
-    ...(typeof row['content_at'] === 'string' ? { content_at: row['content_at'] } : {}),
-    ...(typeof row['statement_window'] === 'string' ? { statement_window: row['statement_window'] } : {}),
-    updated_at: row['updated_at'] as string,
-    consolidated_count: row['consolidated_count'] as number,
-    is_active: Boolean(row['is_active']),
-  };
-}
 
 function rowToRelation(row: Record<string, unknown>): OntologyRelation {
   return {

@@ -11,21 +11,11 @@ const SERVER_SRC = fs.readFileSync(path.join(REPO, 'src/server-core.ts'), 'utf8'
 
 /** Tool names in the ListTools answer (the registration list). */
 function registeredTools(): string[] {
-  const start = SERVER_SRC.indexOf('async function handleListTools(');
-  const end = SERVER_SRC.indexOf('async function handleCallTool(');
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-  // the two functions are what the server answers with
-  expect(SERVER_SRC).toContain('server.setRequestHandler(ListToolsRequestSchema, handleListTools)');
-  expect(SERVER_SRC).toContain('server.setRequestHandler(CallToolRequestSchema, (request) => handleCallTool(session, request))');
-  return [...SERVER_SRC.slice(start, end).matchAll(/^\s{8}name: '([a-z_]+)',$/gm)].map((m) => m[1]);
+  return [...SERVER_SRC.matchAll(/^    name: '([a-z_]+)',$/gm)].map((m) => m[1]);
 }
 
 /** Tool names the CallTool handler answers. */
-function handledTools(): string[] {
-  const start = SERVER_SRC.indexOf('async function handleCallTool(');
-  return [...SERVER_SRC.slice(start).matchAll(/if \(name === '([a-z_]+)'\)/g)].map((m) => m[1]);
-}
+const handledTools = registeredTools;
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;

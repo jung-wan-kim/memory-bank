@@ -37,7 +37,8 @@ import { preindexSession } from '../dist/session-preindex.js';
 import { markSessionExcluded, stageSessionExclusion } from '../dist/session-exclusion.js';
 import { getIndexDir } from '../dist/paths.js';
 import { takeLock } from '../dist/pid-lock.js';
-import { messageOf, workerLog } from '../dist/worker.js';
+import { messageOf } from '../dist/text.js';
+import { workerLog } from '../dist/worker.js';
 
 const log = workerLog('fact-extract');
 

@@ -1,0 +1,9 @@
+export declare const messageOf: (error: unknown) => string;
+/** Every run of white space is one space. */
+export declare const oneLine: (text: string) => string;
+/** The first `max` characters, without half of a surrogate pair at the end: strict JSON readers refuse one. */
+export declare function head(text: string, max: number): string;
+/** At most `max` characters; the last one is "…" when something is left out. */
+export declare const clip: (text: string, max: number) => string;
+/** Two sentences are the same sentence when this is the same. */
+export declare const sentenceKey: (sentence: string) => string;

@@ -182,8 +182,8 @@ describe('TC-SCOPE-005 — a server does not lend a session its own process defa
 
   it('it starts a process in three registered places: dependency repair, start-lock PID command check (fixed C env), and the LLM call (session env)', () => {
     // npm install for a broken install + fixed-env `ps` check for PID reuse on a stale start lock
-    expect(importers(closure, CHILD_PROCESS).sort()).toEqual(['src/deps-heal.ts', 'src/pid-lock.ts']);
-    const lockSrc = fs.readFileSync(src('pid-lock.ts'), 'utf8');
+    expect(importers(closure, CHILD_PROCESS).sort()).toEqual(['src/deps-heal.ts', 'src/proc.ts']);
+    const lockSrc = fs.readFileSync(src('proc.ts'), 'utf8');
     expect(lockSrc.match(/\bspawnSync\(/g), 'one fixed-env ps probe').toHaveLength(1);
     expect(lockSrc).toContain("env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }");
     expect(importers(closure, AGENT_SDK)).toEqual(['src/llm.ts']);

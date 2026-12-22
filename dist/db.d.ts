@@ -1,56 +1,7 @@
 import Database from 'better-sqlite3';
 import { ConversationExchange } from './types.js';
 import { type PreparedPassage } from './passages.js';
-export type VecDtype = 'float32' | 'int8';
-/** dtype + int8 scale of one vec0 table. float32 tables carry scale 1. */
-export interface VecQuant {
-    dtype: VecDtype;
-    scale: number;
-}
-/** Legacy scale: vec_exchanges, and any int8 table with no recorded scale. */
-export declare const VEC_INT8_SCALE = 127;
-/** Scale scripts/migrate-vec-facts-int8.mjs records for the fact-side tables it converts. */
-export declare const FACT_VEC_INT8_SCALE = 600;
-/** Per-table scale record. A missing row means the legacy 127. */
-export declare const VEC_INT8_SCALE_TABLE = "vec_int8_scale";
-/** The fact-side vec0 tables (per-table scale, compaction, int8 migration). */
-export declare const FACT_VEC_TABLES: readonly ["vec_facts", "vec_facts_kr", "vec_categories"];
-/** CREATE statement of a fact-side vec0 table — the one shape initDatabase, the
- * migration and compaction all produce. */
-export declare function factVecTableDdl(table: string, type: 'int8' | 'FLOAT', opts?: {
-    ifNotExists?: boolean;
-}): string;
-/** Authoritative dtype of any vec0 table — read from the ACTUAL schema in
- * sqlite_master (never a flag), so readers/writers can never disagree with a
- * migration swap. Unknown/absent table defaults to int8 (the fresh-DB DDL). */
-export declare function getVecTableDtype(db: Database.Database, table: string): VecDtype;
-/**
- * dtype + scale of a vec0 table. The dtype comes from the schema; the int8
- * scale from vec_int8_scale, which only the fact-vector int8 migration writes,
- * in the SAME transaction that swaps the table — so the two can only change
- * together. No row (or no record table at all) = 127: every int8 table before
- * per-table scales existed, and every table a fresh DB creates (what ≤1.7.6
- * creates too, so older processes sharing the DB read it right).
- * A recorded value outside (0, 10000] is corruption and throws: decoding with
- * a guessed scale would silently skew every similarity gate.
- */
-export declare function getVecQuant(db: Database.Database, table: string): VecQuant;
-/** Convert a float embedding to the blob matching the table's dtype + scale. */
-export declare function embeddingToVecBlob(embedding: number[], quant: VecQuant): Buffer;
-/** SQL placeholder for a vec0 MATCH/INSERT param under the table's dtype. */
-export declare function vecParamSql(quant: VecQuant): string;
-/** Normalize a vec KNN distance back to float32 scale (int8 distances are ×scale). */
-export declare function normalizeVecDistance(distance: number, quant: VecQuant): number;
-/**
- * Convert a (float32-scale) L2 distance between UNIT vectors to cosine
- * similarity. e5 embeddings are L2-normalized, so ‖a-b‖² = 2(1 - cos) and
- * cos = 1 - d²/2. Single source of truth: every relevance gate / threshold in
- * search, fact search, repeat detection, ontology and the avatar responder
- * used to inline this identical expression (9 copies) — a metric change in one
- * place would silently make those gates disagree. Pass a NORMALIZED distance
- * (run it through normalizeVecDistance first for int8 tables).
- */
-export declare function l2DistanceToSimilarity(distance: number): number;
+export { embeddingToVecBlob, FACT_VEC_INT8_SCALE, FACT_VEC_TABLES, factVecTableDdl, getVecQuant, getVecTableDtype, l2DistanceToSimilarity, normalizeVecDistance, VEC_INT8_SCALE, VEC_INT8_SCALE_TABLE, vecParamSql, type VecDtype, type VecQuant, } from './vectors.js';
 export declare function migrateSchema(db: Database.Database): void;
 /** FTS sync on DELETE. Exported for the rebuild, which empties `exchanges` without it (see rebuild.ts). */
 export declare const EXCHANGES_FTS_AD_DDL = "\n    CREATE TRIGGER IF NOT EXISTS exchanges_fts_ad AFTER DELETE ON exchanges BEGIN\n      INSERT INTO exchanges_fts(exchanges_fts, rowid, user_message, assistant_message)\n      VALUES('delete', old.rowid, old.user_message, old.assistant_message);\n    END\n  ";
@@ -126,7 +77,9 @@ export declare const TOOL_INPUT_MAX_CHARS = 1000;
  * nothing written, when a fuller snapshot of the same turn is already indexed
  * (see below) — true otherwise.
  */
-export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, embedding: number[], _toolNames?: string[], 
+export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, 
+/** null: the vector comes later (fillVectors); until then the turn is found by its words. */
+embedding: number[] | null, _toolNames?: string[], 
 /** The turn cut into passages. Left out, the turn waits for the passage backfill (it stays searchable as a whole). */
 passages?: readonly PreparedPassage[]): boolean;
 /**

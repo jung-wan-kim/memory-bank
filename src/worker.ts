@@ -4,8 +4,7 @@ import type Database from 'better-sqlite3';
 import { initDatabase } from './db.js';
 import { getIndexDir } from './paths.js';
 import { takeLock } from './pid-lock.js';
-
-export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+import { messageOf } from './text.js';
 
 /** Lines of a detached program: in `<index dir>/<name>.log`, and on stdout for someone who runs it by hand. */
 export function workerLog(name: string): (line: string) => void {

@@ -36,7 +36,8 @@
 import fs from 'node:fs';
 import { initDatabase } from '../dist/db.js';
 import { consolidateAllPending } from '../dist/consolidator.js';
-import { lockUntilExit, messageOf, workerLog } from '../dist/worker.js';
+import { messageOf } from '../dist/text.js';
+import { lockUntilExit, workerLog } from '../dist/worker.js';
 import { pluginVersion } from '../dist/inject-log.js';
 import { restoreKoreanOncePerVersion } from '../dist/fact-kr-restore.js';
 import {

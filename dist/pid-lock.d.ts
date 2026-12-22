@@ -1,13 +1,35 @@
 /**
- * Take a process lock. `acquired: false` without `problem` = another
- * worker holds it or is taking it — it drains the whole backlog, so stepping
- * aside loses nothing. With `problem`, the lock could not be set up at all
- * (missing or read-only directory, a file system without hard links, two
- * unfinished takeovers): the worker must not run, and must say why.
+ * One process at a time: a file (or a directory with a file `pid` in it) that names its owner.
+ *
+ * No step takes away what another process has just put there:
+ *  - a lock appears with its owner's pid already in it, so nobody meets one without an owner;
+ *  - a lock whose owner is gone is replaced only by the process that holds the claim on (that lock, that pid) and
+ *    has read the pid again under it;
+ *  - a claim is a lock of the same kind, so one whose owner died is taken over the same way.
+ *
+ * test/pid-lock.test.ts runs this code through every order in which processes can meet here, deaths included.
  */
-export declare function acquirePidLock(file: string): {
-    acquired: boolean;
+export interface LockHolder {
+    pid: number;
+    text: string;
+    ageMs: number;
+}
+export type LockResult = {
+    acquired: true;
+    release: () => void;
+}
+/** `problem`: the lock could not be set up at all, so the caller must not run and must say why. */
+ | {
+    acquired: false;
+    holder?: LockHolder;
     problem?: string;
 };
-/** Remove the lock if this process holds it. */
-export declare function releasePidLock(file: string): void;
+interface LockOptions {
+    /** What the lock says. The first number in it is the pid. */
+    text?: string;
+    /** The form builds up to 1.10.0 use for a sync and a live-apply: they and this one keep each other out. */
+    directory?: boolean;
+}
+/** Take the lock; the folder it goes in is made when it is not there. */
+export declare function takeLock(lock: string, options?: LockOptions): LockResult;
+export {};
