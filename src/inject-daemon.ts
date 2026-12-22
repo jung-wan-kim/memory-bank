@@ -5,6 +5,7 @@ import { computeInjectResult, type InjectResult } from './inject-core.js';
 import { appendLedger } from './inject-ledger.js';
 import { millisecondsOf, type HookInput } from './inject-protocol.js';
 import { logSkipped, readRequest } from './inject-request.js';
+import { startLiveIndexOfServer, type LiveIndex } from './live-index.js';
 import { getIndexDir } from './paths.js';
 import { ownVersion } from './proc.js';
 import { validSessionCwd } from './session-context.js';
@@ -25,13 +26,16 @@ export const injectSocketPath = (): string | null => injectSocketPathIn(getIndex
 
 type Answer = InjectResult & { sessionId?: string } | { error: string };
 
-async function answerTo(line: string, sayWarming: () => void): Promise<Answer> {
+async function answerTo(line: string, sayWarming: () => void, live: LiveIndex | undefined): Promise<Answer> {
   const req = JSON.parse(line) as HookInput;
+  const theirs = req.env.MEMORY_BANK_DB_PATH || req.env.TEST_DB_PATH || '';
+  const own = process.env.MEMORY_BANK_DB_PATH || process.env.TEST_DB_PATH || '';
   const run = {
     req_id: String(req.req_id ?? '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || undefined,
     client_impl: req.client_impl === 'native' || req.client_impl === 'node' ? req.client_impl : undefined,
   };
   const request = readRequest(req);
+  if (theirs === own) live?.follow(request.transcript);
   if (request.skip !== null) {
     logSkipped(request, run);
     return { context: '', ledgerKeys: [] };
@@ -39,8 +43,6 @@ async function answerTo(line: string, sayWarming: () => void): Promise<Answer> {
   // A folder or a database of this process may be another session's: the client computes the block in its own.
   const { prompt, project, sessionId, client, entrypoint } = request;
   if (!validSessionCwd(project)) return { error: 'bad-cwd' };
-  const theirs = req.env.MEMORY_BANK_DB_PATH || req.env.TEST_DB_PATH || '';
-  const own = process.env.MEMORY_BANK_DB_PATH || process.env.TEST_DB_PATH || '';
   if (theirs !== own || (own && !path.isAbsolute(own))) return { error: 'other-database' };
   if (!embeddingsReady()) sayWarming();
   const result = await computeInjectResult(prompt, project, 'daemon', sessionId || undefined, { client, entrypoint, ...run });
@@ -48,7 +50,7 @@ async function answerTo(line: string, sayWarming: () => void): Promise<Answer> {
 }
 
 /** One request per connection. Until it is there and after the answer nobody waits long; in between the client decides. */
-function serve(conn: net.Socket): void {
+function serve(conn: net.Socket, live: LiveIndex | undefined): void {
   const heard: string[] = [];
   let length = 0;
   const read = (chunk: string): void => {
@@ -61,7 +63,7 @@ function serve(conn: net.Socket): void {
     }
     conn.off('data', read);
     conn.setTimeout(0);
-    void answerTo(heard.join(''), () => conn.write('warming\n')).catch((): Answer => ({ error: 'failed' })).then((answer) => {
+    void answerTo(heard.join(''), () => conn.write('warming\n'), live).catch((): Answer => ({ error: 'failed' })).then((answer) => {
       if ('error' in answer) {
         conn.end(`error ${answer.error}\n`);
       } else {
@@ -88,12 +90,15 @@ export function startInjectDaemon(): Pick<NameKeeper, 'owning' | 'close'> {
       + 'A shorter MEMORY_BANK_CONFIG_DIR / XDG_CONFIG_HOME turns the fast path back on.');
     return { owning: () => false, close: async () => {} };
   }
-  const server = net.createServer(serve);
+  let live: LiveIndex | undefined;
+  const server = net.createServer((conn) => serve(conn, live));
   server.unref();
   server.on('error', () => { /* the name is looked at again */ });
   const keeper = keepName(server, socket, () => {
     // Only the server that answers loads the model, before the first prompt asks for it.
     initEmbeddings().catch(() => { /* the first request tries again */ });
+    live?.stop();
+    live = startLiveIndexOfServer();
     removeLeftovers(path.dirname(socket), socket).then((removed) => {
       if (removed > 0) console.error(`[memory-bank] removed ${removed} dead inject-daemon socket file(s)`);
     }, () => { /* another server does it */ });
@@ -101,5 +106,5 @@ export function startInjectDaemon(): Pick<NameKeeper, 'owning' | 'close'> {
   const look = (): void => { keeper.look().catch(() => { /* the folder is gone: looked at again */ }); };
   const timer = setInterval(look, LOOK_EVERY_MS).unref();
   look();
-  return { owning: keeper.owning, close: () => { clearInterval(timer); return keeper.close(); } };
+  return { owning: keeper.owning, close: () => { clearInterval(timer); live?.stop(); return keeper.close(); } };
 }

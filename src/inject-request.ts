@@ -8,6 +8,8 @@ export interface PromptRequest {
   prompt: string;
   project: string;
   sessionId: string;
+  /** The file the host writes the session to, '' when it says none. */
+  transcript: string;
   /** 'claude-code', 'codex' or 'manual', or what MEMORY_BANK_CLIENT says. */
   client: string;
   entrypoint?: string;
@@ -53,6 +55,7 @@ export function readRequest({ stdin, env: hookEnv, cwd }: HookInput): PromptRequ
     prompt,
     project: field('cwd') || hookEnv.CWD || cwd,
     sessionId: field('session_id') || hookEnv.SESSION_ID || '',
+    transcript: field('transcript_path'),
     client: (hookEnv.MEMORY_BANK_CLIENT || host).slice(0, 40),
     entrypoint: hookEnv.CLAUDE_CODE_ENTRYPOINT?.slice(0, 40) || undefined,
   };

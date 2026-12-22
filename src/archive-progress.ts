@@ -93,8 +93,8 @@ export function placeToBegin(db: Database.Database, file: string, before: string
 
 export interface Indexed {
   file: string;
-  /** What the source and the archived file were before it was read. */
-  source: string;
+  /** What the source and the archived file were before it was read; no source when something of it is still to do. */
+  source: string | null;
   archived: string;
   /** Where it was read from. */
   from: LinePosition;

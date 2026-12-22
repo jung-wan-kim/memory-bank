@@ -43,6 +43,7 @@ const RULES: Rule[] = [
   }],
   ['starts a process', /'(node:)?(child_process|worker_threads|cluster)'/, ["import { spawn } from 'node:child_process';"], ["import net from 'node:net';"], {
     'src/deps-heal.ts': 'npm, for an install that lacks a module',
+    'src/live-index.ts': 'a sync of the same index, with its own environment',
     'src/proc.ts': 'ps, with an environment of its own',
     'src/node-abi.ts': 'a server only reads an error with it',
   }],
@@ -83,8 +84,8 @@ describe('no module a server loads', () => {
     ]);
     const names = SERVER.flatMap((file) => read(linesOf(file).join('\n')));
     expect(names).toEqual(expect.arrayContaining(['MEMORY_BANK_DB_PATH', 'MEMORY_BANK_CONFIG_DIR', 'TEST_ARCHIVE_DIR']));
-    // Whoever starts a server has looked at the switch, so one that runs may read it as "not off".
-    expect(lost(names).filter((name) => name !== 'MEMORY_BANK_SHARED_SERVER')).toEqual([]);
+    // Whoever starts a server has looked at the switch, so one that runs may read it as "not off"; the backfill is a process of its own.
+    expect(lost(names).filter((name) => !/^(MEMORY_BANK_SHARED_SERVER|BACKFILL_\w+)$/.test(name))).toEqual([]);
   });
 });
 

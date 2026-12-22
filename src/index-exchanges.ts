@@ -54,15 +54,21 @@ export async function indexExchanges(
 }
 
 /**
- * Give turns that have no vector of the current model one: the given ones or all, newest first, up to `limit` and until
- * `stop` says so. Returns how many got one. What another process changes while the model works is left for the next run.
+ * Give turns that have no vector of the current model one: the given ones, those of a conversation or all, newest first,
+ * up to `limit` and until `stop` says so. Returns how many got one. What another process changes while the model works is left for the next run.
  */
 export async function fillVectors(
   db: Database.Database,
-  { ids, limit = Infinity, stop = () => false }: { ids?: readonly string[]; limit?: number; stop?: () => boolean } = {},
+  { ids, archivePath, limit = Infinity, stop = () => false }: {
+    ids?: readonly string[];
+    archivePath?: string;
+    limit?: number;
+    stop?: () => boolean;
+  } = {},
 ): Promise<number> {
   const pending = buildReembedPending(EMBEDDING_VERSION);
-  const waiting = ids ?? db.prepare(`SELECT id FROM exchanges e WHERE ${pending.clause} ORDER BY timestamp DESC`).pluck().all(...pending.params) as string[];
+  const waiting = ids ?? db.prepare(`SELECT id FROM exchanges e WHERE ${archivePath ? 'archive_path = ?' : 'TRUE'} AND ${pending.clause} ORDER BY timestamp DESC`)
+    .pluck().all(...(archivePath ? [archivePath] : []), ...pending.params) as string[];
   const read = db.prepare(`SELECT user_message, assistant_message FROM exchanges e WHERE id = ? AND ${pending.clause}`);
   // In the order they were called in: the text is the one the turn was first embedded with.
   const toolNames = db.prepare('SELECT tool_name FROM tool_calls WHERE exchange_id = ? ORDER BY rowid').pluck();

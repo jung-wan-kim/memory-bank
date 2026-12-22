@@ -2,21 +2,20 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { archiveConversation, type Archived } from './archive-copy.js';
-import { archivedIdentity, archiveFileExists, identityOf, statOf, summaryPathFor, writeSummary } from './archive-io.js';
+import { archivedIdentity, identityOf, statOf } from './archive-io.js';
 import { recordIndexed, recordsOf, removeMark, setMark, type Indexed, type Records } from './archive-progress.js';
 import { listConversations } from './conversations.js';
 import { shouldIndexExchange } from './noise.js';
-import { getAgentSources, getArchiveDir, getDbPath, getIndexDir, getProjectsDir, type AgentSource } from './paths.js';
-import { takeLock } from './pid-lock.js';
-import { isSessionExcluded, parseForIndex, SESSION_ID } from './session-exclusion.js';
+import { getAgentSources, getArchiveDir, getDbPath, getProjectsDir, type AgentSource } from './paths.js';
+import { parseForIndex } from './session-exclusion.js';
 import { messageOf } from './text.js';
 import type { ConversationExchange } from './types.js';
 
 /**
  * From the folders where agents keep their transcripts into the archive and the index. Copying comes first, for the
  * transcripts are deleted after some weeks; then the text of all that is new, which is found by its words from then on;
- * then the vectors; and the summaries last, for they take a call to a model each. What is new is decided by what the
- * index has a record of (archive-progress.ts). Without anything new only folders are read. What needs more than that is
+ * then the vectors; and the summaries last (summaries.ts). What is new is decided by what the index has a record of
+ * (archive-progress.ts). Without anything new only folders are read. What needs more than that is
  * loaded when it is needed.
  */
 
@@ -46,6 +45,8 @@ export interface SyncOptions {
   again?: boolean;
   /** Leave it to the caller to write down that a session is excluded. */
   readOnly?: boolean;
+  /** Write the text only. The next run without this comes back to the conversation for its vectors. */
+  vectorsLater?: boolean;
 }
 
 /** One conversation to be read into the index, and what its source and its file in the archive were before that. */
@@ -75,9 +76,9 @@ export async function syncConversations(sources: readonly AgentSource[], options
   return run;
 }
 
-const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** More than a day ago; or in a time to come, for a clock may be set back. */
-const isOld = (time: number): boolean => Math.abs(Date.now() - time) > 24 * HOUR_MS;
+const isOld = (time: number): boolean => Math.abs(Date.now() - time) > DAY_MS;
 
 /** Something that a killed program left in the archive. By the time at which the disk took it: a copy has the one of its source. */
 function removeOld(temporary: string): void {
@@ -98,7 +99,7 @@ function listed(root: string, run: SyncRun, only?: string): ReturnType<typeof li
 }
 
 /** What the index says, for which no more than SQLite has to be loaded. */
-function ask<T>(question: (db: Database.Database) => T): T {
+export function ask<T>(question: (db: Database.Database) => T): T {
   const db = new Database(getDbPath(), { readonly: true, fileMustExist: true });
   try { return question(db); } finally { db.close(); }
 }
@@ -116,7 +117,7 @@ async function copyNew(sources: readonly AgentSource[], archive: string, records
   const taken = new Set<string>();
   for (const { name, sourceDir } of sources) {
     const { files, excluded } = listed(sourceDir, run, only);
-    for (const project of excluded) console.error(`\nSkipping excluded project: ${project}`);
+    if (!only) for (const project of excluded) console.error(`\nSkipping excluded project: ${project}`);
     for (const { project, path: source } of files) {
       if (sessionId && (run.files.length > 0 || !path.basename(source).includes(sessionId))) continue;
       await attempt(run, source, async () => {
@@ -147,8 +148,8 @@ async function copyNew(sources: readonly AgentSource[], archive: string, records
 const whereabouts = ({ id, lineStart, lineEnd }: ConversationExchange): Indexed['turns'][number] => ({ id, lineStart, lineEnd });
 
 /** With this work done, the index has a record of every conversation that was in the archive at `lookedAt`, unless that is 0. */
-async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly }: SyncOptions, run: SyncRun): Promise<void> {
-  const { initDatabase, isExchangeCurrent } = await import('./db.js');
+async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly, vectorsLater }: SyncOptions, run: SyncRun): Promise<void> {
+  const { initDatabase } = await import('./db.js');
   const { fillVectors, indexExchanges } = await import('./index-exchanges.js');
   const db = initDatabase();
   try {
@@ -167,85 +168,13 @@ async function indexWork(work: readonly Work[], archive: string, lookedAt: numbe
     }
     for (const conversation of written) {
       await attempt(run, conversation.file, async () => {
-        await fillVectors(db, { ids: conversation.turns.map(({ id }) => id).filter((id) => !isExchangeCurrent(db, id)) });
-        if (!recordIndexed(db, conversation)) lookedAt = 0; // another process has changed it: the next run reads it again
+        if (!vectorsLater) await fillVectors(db, { archivePath: conversation.file });
+        const source = vectorsLater ? null : conversation.source;
+        if (!recordIndexed(db, { ...conversation, source })) lookedAt = 0; // another process has changed it: the next run reads it again
       });
     }
-    if (lookedAt > 0 && run.errors.length === 0) setMark(db, archive, lookedAt);
+    if (lookedAt > 0 && !vectorsLater && run.errors.length === 0) setMark(db, archive, lookedAt);
   } finally {
     db.close();
   }
-}
-
-const RETRY_AT_MOST_MS = 7 * 24 * HOUR_MS; // configurable-ok
-
-/**
- * Write the summaries that are missing, for sessions that have been quiet for a while (what is summarized while it goes
- * on is never brought up to date). At most `limit` conversations have calls made for them, `width` at a time; one with
- * nothing to summarize takes no place. One that failed waits an hour, then twice as long each time, behind the ones
- * that did not: so the same few cannot keep the others from theirs.
- */
-export async function summarizeConversations(
-  files: readonly string[], result: SyncResult, { limit = 10, width = 3, quietMs = HOUR_MS } = {}, // configurable-ok
-): Promise<void> {
-  const missing = files.filter((file) => SESSION_ID.test(path.basename(file, '.jsonl')) && !archiveFileExists(summaryPathFor(file)));
-  const due = dueForSummary(missing, quietMs);
-  if (due.length === 0) return;
-  const lock = takeLock(path.join(getIndexDir(), 'sync-summaries.lock'));
-  if (!lock.acquired) {
-    if (lock.problem) result.errors.push({ file: getIndexDir(), error: `cannot take the lock for summaries: ${lock.problem}` });
-    console.error('  (another run is writing summaries)');
-    return;
-  }
-  const { initDatabase } = await import('./db.js');
-  const { summarizeConversation } = await import('./summarizer.js');
-  const db = initDatabase();
-  try {
-    const turnsOf = db.prepare(`
-      SELECT user_message AS userMessage, assistant_message AS assistantMessage, is_sidechain AS isSidechain
-      FROM exchanges WHERE archive_path = ? ORDER BY line_start`);
-    const postpone = db.prepare('UPDATE archive_progress SET summary_failures = summary_failures + 1, summary_retry_at = ? WHERE archive_path = ?');
-    let started = 0;
-    let waiting = 0;
-    const summarize = async ({ file, failures }: { file: string; failures: number }): Promise<void> => {
-      const sessionId = path.basename(file, '.jsonl');
-      try {
-        const turns = (turnsOf.all(file) as ConversationExchange[]).filter(shouldIndexExchange);
-        if (turns.length === 0 || isSessionExcluded(db, sessionId)) return;
-        if (started >= limit) { waiting++; return; }
-        started++;
-        console.error(`  Summarizing ${path.basename(file)} (${turns.length} exchanges)...`);
-        const summary = await summarizeConversation(turns);
-        if (isSessionExcluded(db, sessionId)) return; // since the call
-        writeSummary(summaryPathFor(file), summary);
-        result.summarized++;
-      } catch (error) {
-        result.errors.push({ file, error: `Summary generation failed: ${messageOf(error)}` });
-        postpone.run(Date.now() + Math.min(HOUR_MS * 2 ** failures, RETRY_AT_MOST_MS), file);
-      }
-    };
-    const queue = due.values();
-    await Promise.all(Array.from({ length: width }, async () => {
-      for (const conversation of queue) await summarize(conversation);
-    }));
-    if (waiting > 0) console.error(`  (${waiting} more wait for a later run: ${limit} summaries are written in one)`);
-  } finally {
-    db.close();
-    lock.release();
-  }
-}
-
-/** The conversations that can be summarized now, the ones that failed least often first. */
-function dueForSummary(files: readonly string[], quietMs: number): Array<{ file: string; failures: number }> {
-  return files.length === 0 ? [] : ask((db) => {
-    const failuresOf = db.prepare(`
-      SELECT summary_failures FROM archive_progress AS p WHERE archive_path = ? AND summary_retry_at <= ?
-        AND (SELECT max(timestamp) FROM exchanges WHERE archive_path = p.archive_path) <= ?`).pluck();
-    const now = Date.now();
-    const quietSince = new Date(now - quietMs).toISOString();
-    return files.flatMap((file) => {
-      const failures = failuresOf.get(file, now, quietSince) as number | undefined;
-      return failures === undefined ? [] : [{ file, failures }];
-    }).sort((a, b) => a.failures - b.failures);
-  });
 }

@@ -1,4 +1,5 @@
-import { conversationSources, summarizeConversations, syncConversations, type SyncRun } from './sync.js';
+import { summarizeConversations } from './summaries.js';
+import { conversationSources, syncConversations, type SyncRun } from './sync.js';
 
 /** The commands that index on request (index-cli.ts): a sync, of all conversations or some, and as many summaries as it takes. */
 

@@ -1,0 +1,14 @@
+[
+  {"id": "two-calls-at-a-time", "bugs": [], "test": "test/when-quiet.test.ts", "source": "src/when-quiet.ts", "from": "if (isStopped || isTaking || waiting.size === 0) return;", "to": "if (isStopped || waiting.size === 0) return;"},
+  {"id": "not-given-again", "bugs": [], "test": "test/when-quiet.test.ts", "source": "src/when-quiet.ts", "from": "    if (!isDone) items.forEach(put);\n", "to": "\n"},
+  {"id": "waits-as-long-as-it-goes-on", "bugs": [], "test": "test/when-quiet.test.ts", "source": "src/when-quiet.ts", "from": "Math.min(quietMs, firstAt + longestMs - Date.now())", "to": "quietMs"},
+  {"id": "added-during-a-call-is-lost", "bugs": [], "test": "test/when-quiet.test.ts", "source": "src/when-quiet.ts", "from": "    isTaking = false;\n", "to": "    isTaking = false;\n    waiting.clear();\n"},
+  {"id": "goes-on-after-the-end", "bugs": [], "test": "test/when-quiet.test.ts", "source": "src/when-quiet.ts", "from": "stop: () => { isStopped = true; clearTimeout(timer); },", "to": "stop: () => { clearTimeout(timer); },"},
+  {"id": "sub-agents-not-followed", "bugs": [], "test": "test/live-index.test.ts", "source": "src/live-index.ts", "from": "  return [transcript, ...names", "to": "  return [transcript, ...[] as string[]].concat([] as string[]) ?? [...names"},
+  {"id": "much-is-forgotten", "bugs": [], "test": "test/live-index.test.ts", "source": "src/live-index.ts", "from": "          forSync.add(file);\n          continue;", "to": "          continue;"},
+  {"id": "changed-while-a-sync-ran", "bugs": [], "test": "test/live-index.test.ts", "source": "src/live-index.ts", "from": "      return false; // a sync runs", "to": "      return true; // a sync runs"},
+  {"id": "said-to-be-whole-without-vectors", "bugs": [], "test": "test/live-index.test.ts", "source": "src/sync.ts", "from": "const source = vectorsLater ? null : conversation.source;", "to": "const source = conversation.source;"},
+  {"id": "reads-a-conversation-from-its-start-every-time", "bugs": [], "test": "test/live-index.test.ts", "source": "src/sync.ts", "from": "        const source = vectorsLater ? null : conversation.source;\n", "to": "        if (vectorsLater) continue;\n        const source = conversation.source;\n"},
+  {"id": "prompts-name-no-conversation", "bugs": [], "test": "test/live-index.test.ts", "name": "the hook of a prompt", "source": "src/inject-daemon.ts", "from": "  if (theirs === own) live?.follow(request.transcript);\n", "to": "\n"},
+  {"id": "a-session-with-another-database-is-followed", "bugs": [], "test": "test/live-index.test.ts", "name": "the hook of a prompt", "source": "src/inject-daemon.ts", "from": "  if (theirs === own) live?.follow", "to": "  live?.follow"}
+]
