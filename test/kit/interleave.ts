@@ -16,10 +16,12 @@
  * needs them; give the processes `sharedDb()` as their database and `explore` the database they start from.
  */
 import path from 'node:path';
-import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { vi } from 'vitest';
+
+/** Not imported: a test that puts `cryptoModule` in its place would wait for this module, and this module for it. */
+const crypto = process.getBuiltinModule('node:crypto');
 
 interface FileEntry { text: string | null; ino: number; mtimeMs: number }
 interface Answer { value?: unknown; error?: Error & { code: string } }
@@ -69,15 +71,15 @@ function step<T>(run: () => T, own = false): T {
     try {
       answer = { value: run() };
     } catch (error) {
-      if (!(error instanceof FsError || error instanceof Database.SqliteError)) throw error;
-      answer = { error };
+      if (error instanceof Cut) throw error;
+      answer = { error: error as Answer['error'] }; // the code's own too: a transaction it rolls back is a step like any other
     }
     state.told[self] = learn(state.told[self], answer);
     if (!own) { cut = true; throw new Cut(); }
   }
   const { value, error } = state.told[self].answers[used++];
   if (error) throw error;
-  return value as T;
+  return structuredClone(value) as T; // the code may change what it was given, and is given it again
 }
 
 /** A name with a random id in it is another one when the code runs again: the n-th such name of a run is the same file each time. */
@@ -175,7 +177,7 @@ export const processModule = {
 let ids = 0;
 export const cryptoModule = { ...crypto, default: { ...crypto, randomUUID }, randomUUID };
 function randomUUID(): string {
-  return `00000000-0000-4000-8000-${String(actors[self].pid).padStart(6, '0')}${String(++ids).padStart(6, '0')}`;
+  return `00000000-0000-4000-8000-${String(actors[self]?.pid ?? 0).padStart(6, '0')}${String(++ids).padStart(6, '0')}`; // outside explore() too
 }
 
 /** Runs `use` on a copy of the shared database, which then takes its place if anything in it changed. */
@@ -225,7 +227,7 @@ export function sharedDb(): Database.Database {
     return Object.assign(whole, { default: whole, deferred: whole, immediate: whole, exclusive: whole });
   };
   return {
-    prepare: statement, transaction, open: true, name: ':shared:', memory: true, readonly: false,
+    prepare: statement, transaction, open: true, name: ':memory:', memory: true, readonly: false,
     exec: (sql: string) => onDb((db) => { db.exec(sql); }),
     pragma: (sql: string, options?: Database.PragmaOptions) => onDb((db) => db.pragma(sql, options)),
     close: () => {}, get inTransaction() { return open?.inTransaction ?? false; },

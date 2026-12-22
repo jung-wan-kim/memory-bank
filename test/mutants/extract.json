@@ -1,0 +1,1202 @@
+[
+ {
+  "id": "two-extract-at-once",
+  "bugs": [
+   "B2-038"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "  if (prior?.held) return 'claim_not_acquired';\n",
+  "to": ""
+ },
+ {
+  "id": "anyone-writes-the-row",
+  "bugs": [
+   "B2-037"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run that has lost the session",
+  "source": "src/extraction-claim.ts",
+  "from": "AND claim_owner = @owner`",
+  "to": "AND @owner IS NOT NULL`"
+ },
+ {
+  "id": "a-failure-overwrites-a-success",
+  "bugs": [
+   "B2-037"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "an outage at the first|a run that has lost the session",
+  "source": "src/extraction-claim.ts",
+  "from": " AND extracted = ${CLAIMED} AND claim_owner = @owner`",
+  "to": " AND @owner IS NOT NULL`"
+ },
+ {
+  "id": "facts-without-the-claim",
+  "bugs": [
+   "B2-042"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "one dies, a claim runs out",
+  "source": "src/extraction-claim.ts",
+  "from": "    if (!put(change)) throw new ClaimLostError('another run has taken the session');",
+  "to": "    put(change);"
+ },
+ {
+  "id": "no-facts-no-check",
+  "bugs": [
+   "B5-104"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "nothing worth storing",
+  "source": "src/extraction-claim.ts",
+  "from": "complete: (extracted, saved, droppedBatches) => putMine({",
+  "to": "complete: (extracted, saved, droppedBatches) => (saved > 0 ? putMine : put)({"
+ },
+ {
+  "id": "release-forgets-the-attempts",
+  "bugs": [
+   "B2-039"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "extracted: prior.extracted, saved: prior.saved, claim_owner",
+  "to": "extracted: prior.extracted, saved: 0, claim_owner"
+ },
+ {
+  "id": "release-restores-a-completion",
+  "bugs": [
+   "B5-103"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "} else if (prior.extracted >= SEED && hadNewTurns) {",
+  "to": "} else if (false) {"
+ },
+ {
+  "id": "one-failure-is-final",
+  "bugs": [
+   "B2-034"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "const isLast = attempts >= MAX_INTERNAL_RETRIES;",
+  "to": "const isLast = true;"
+ },
+ {
+  "id": "failures-never-end",
+  "bugs": [
+   "B2-034"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "const isLast = attempts >= MAX_INTERNAL_RETRIES;",
+  "to": "const isLast = false;"
+ },
+ {
+  "id": "a-row-that-is-there-stays",
+  "bugs": [
+   "B2-035"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "ON CONFLICT(session_id) DO UPDATE SET processed_at = excluded.processed_at, extracted = excluded.extracted, saved = excluded.saved,\n      claim_owner = excluded.claim_owner`",
+  "to": "ON CONFLICT(session_id) DO NOTHING`"
+ },
+ {
+  "id": "an-old-log-lacks-columns",
+  "bugs": [
+   "B2-036"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a log from before the claims",
+  "source": "src/extraction-claim.ts",
+  "from": "dropped_batches: 'INTEGER NOT NULL DEFAULT 0', claim_owner: 'TEXT',",
+  "to": "claim_owner: 'TEXT',"
+ },
+ {
+  "id": "turns-read-are-forgotten",
+  "bugs": [
+   "B3-078",
+   "B5-100"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/extraction-claim.ts",
+  "from": "    if (isIn(done, turn) || readBefore.has(turn)) turn.state = 'done';\n",
+  "to": ""
+ },
+ {
+  "id": "only-the-number-counts",
+  "bugs": [
+   "B5-099"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/extraction-claim.ts",
+  "from": "  if (finished && !turns.some(isNew)) {\n",
+  "to": "  if (finished && turns.flatMap((turn) => turn.versions).length === prior.seen_exchanges) {\n"
+ },
+ {
+  "id": "nothing-indexed-is-done",
+  "bugs": [
+   "B3-072"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/extraction-claim.ts",
+  "from": "  if (turns.length === 0) return 'not_indexed';\n",
+  "to": ""
+ },
+ {
+  "id": "dead-claims-hold",
+  "bugs": [
+   "B2-051"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/pending-extraction.ts",
+  "from": "datetime(${time}) > datetime('now', '-${minutes} minutes') AND ",
+  "to": ""
+ },
+ {
+  "id": "times-compared-as-text",
+  "bugs": [
+   "B2-052"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/pending-extraction.ts",
+  "from": "`COALESCE(datetime(${time}) > datetime('now',",
+  "to": "`COALESCE(${time} > datetime('now',"
+ },
+ {
+  "id": "a-doubt-is-no-claim",
+  "bugs": [
+   "B2-041"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/fact-extractor.ts",
+  "from": "    return skip('claim_error');",
+  "to": "    const all = db.prepare('SELECT * FROM exchanges WHERE session_id = ?').all(sessionId) as Turn[];\n    claim = { turns: all.map((turn) => ({ ...turn, state: 'new' })), renew() {}, complete() {}, fail: () => 0, release() {} };"
+ },
+ {
+  "id": "own-sessions-wait",
+  "bugs": [
+   "B1-066"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits",
+  "source": "src/pending-extraction.ts",
+  "from": "own.cwd LIKE '%/memory-bank-llm'",
+  "to": "0"
+ },
+ {
+  "id": "null-among-the-ids",
+  "bugs": [
+   "B1-067"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits",
+  "source": "src/pending-extraction.ts",
+  "from": "AND NOT EXISTS (SELECT 1 FROM exchanges own WHERE own.session_id = e.session_id AND own.cwd LIKE '%/memory-bank-llm')",
+  "to": "AND e.session_id NOT IN (SELECT own.session_id FROM exchanges own WHERE own.cwd LIKE '%/memory-bank-llm')"
+ },
+ {
+  "id": "settings-as-they-come",
+  "bugs": [
+   "B1-069",
+   "B3-081"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a setting nobody can read",
+  "source": "src/pending-extraction.ts",
+  "from": "return Number.isInteger(n) && n >= min && n <= max ? n : fallback;",
+  "to": "return n ?? fallback;"
+ },
+ {
+  "id": "sessions-in-use-wait",
+  "bugs": [
+   "B3-076"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits",
+  "source": "src/pending-extraction.ts",
+  "from": "${quietMinutes ? `AND MAX(${isRecent('e.timestamp', quietMinutes)}) = 0` : ''}",
+  "to": ""
+ },
+ {
+  "id": "excluded-by-prefix",
+  "bugs": [
+   "B2-049"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits|a setting nobody can read",
+  "source": "src/pending-extraction.ts",
+  "from": "`${project}/`.startsWith(`${folder}/`)",
+  "to": "`${project}`.startsWith(folder)"
+ },
+ {
+  "id": "excluded-by-prefix-in-sql",
+  "bugs": [
+   "B2-049"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits",
+  "source": "src/pending-extraction.ts",
+  "from": "instr(e.cwd || '/', ? || '/')",
+  "to": "instr(e.cwd, ?)"
+ },
+ {
+  "id": "worker-skips-what-start-counts",
+  "bugs": [
+   "B2-003"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/extract-workers.ts",
+  "from": ".all(...params) as PendingSession[];",
+  "to": ".all(...params).filter((session) => (session as PendingSession).n > 2) as PendingSession[];"
+ },
+ {
+  "id": "worker-drops-a-setting",
+  "bugs": [
+   "B3-077"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/extract-workers.ts",
+  "from": "pendingExtractionCoreQuery(getExtractionConfig());",
+  "to": "pendingExtractionCoreQuery({ ...getExtractionConfig(), quietMinutes: undefined });"
+ },
+ {
+  "id": "unknown-is-the-batch-s-fault",
+  "bugs": [
+   "B2-026"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/fact-extractor.ts",
+  "from": "if (classifyLlmError(error) !== 'deterministic') throw",
+  "to": "if (classifyLlmError(error) === 'transient') throw"
+ },
+ {
+  "id": "lost-batches-not-counted",
+  "bugs": [
+   "B2-031"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "      losses.refusedBatches++;\n",
+  "to": ""
+ },
+ {
+  "id": "no-renewal-while-storing",
+  "bugs": [
+   "B2-040"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "    claim?.renew();\n",
+  "to": ""
+ },
+ {
+  "id": "no-renewal-between-calls",
+  "bugs": [
+   "B2-040"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "    claim.renew();\n",
+  "to": ""
+ },
+ {
+  "id": "an-outage-does-not-stop-it",
+  "bugs": [
+   "B3-060"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/fact-extractor.ts",
+  "from": "if (classifyLlmError(error) !== 'deterministic') throw new LlmCallError(error);",
+  "to": "if (classifyLlmError(error) !== 'deterministic') {\n        for (const rest of batches.slice(batches.indexOf(batch) + 1)) await callHaiku(EXTRACTION_SYSTEM_PROMPT, buildExtractionPrompt(rest)).catch(() => '');\n        throw new LlmCallError(error);\n      }"
+ },
+ {
+  "id": "first-batches-take-the-places",
+  "bugs": [
+   "B3-074"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "selectFactsAcrossBatches(found, sessionFactCap(batches.length));",
+  "to": "found.flat().slice(0, sessionFactCap(batches.length));"
+ },
+ {
+  "id": "secrets-are-stored",
+  "bugs": [
+   "B3-075"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "const secretIn = (fact: ExtractedFact): string | null => secretRejectReason(fact.fact) ?? secretRejectReason(fact.fact_kr);",
+  "to": "const secretIn = (_fact: ExtractedFact): string | null => null;"
+ },
+ {
+  "id": "korean-secrets-are-stored",
+  "bugs": [
+   "B3-075"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "secretRejectReason(fact.fact) ?? secretRejectReason(fact.fact_kr);",
+  "to": "secretRejectReason(fact.fact);"
+ },
+ {
+  "id": "the-folder-it-ended-in",
+  "bugs": [
+   "B4-035"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "to the folder most",
+  "source": "src/fact-extractor.ts",
+  "from": "return !repository || isExcludedProjectPath(repository) ? project : repository;",
+  "to": "return project;"
+ },
+ {
+  "id": "no-project-is-a-project",
+  "bugs": [
+   "B2-047"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "to the folder most",
+  "source": "src/fact-extractor.ts",
+  "from": "project || canonicalizeProject(db, turns[0].project)",
+  "to": "project || 'unknown'"
+ },
+ {
+  "id": "excluded-without-a-record",
+  "bugs": [
+   "B2-050"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "to the folder most",
+  "source": "src/fact-extractor.ts",
+  "from": "    const batches = chooseBatches(turns, isExcluded);\n",
+  "to": "    if (own.length === 0) return skip('excluded_project');\n    const batches = chooseBatches(turns, isExcluded);\n"
+ },
+ {
+  "id": "no-reason-for-a-skip",
+  "bugs": [
+   "B2-048"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/fact-extractor.ts",
+  "from": "if (typeof claim === 'string') return skip(claim);",
+  "to": "if (typeof claim === 'string') return { extracted: 0, saved: 0 };"
+ },
+ {
+  "id": "no-ceiling-of-calls",
+  "bugs": [
+   "B5-007"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the number of calls",
+  "source": "src/fact-extractor.ts",
+  "from": "const calls = Math.min(asked, MAX_CALLS);",
+  "to": "const calls = asked;"
+ },
+ {
+  "id": "a-number-by-its-beginning",
+  "bugs": [
+   "B5-008"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the number of calls",
+  "source": "src/fact-extractor.ts",
+  "from": "boundedCount(process.env.MEMORY_BANK_MAX_EXTRACT_CALLS?.trim(), DEFAULT_CALLS, Infinity) || DEFAULT_CALLS",
+  "to": "parseInt(process.env.MEMORY_BANK_MAX_EXTRACT_CALLS ?? '', 10) || DEFAULT_CALLS"
+ },
+ {
+  "id": "a-wrong-shape-is-no-facts",
+  "bugs": [
+   "B5-101"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "  if (items.length > 0 && !items.some(isReadable)) throw new Error('the reply is not a list of facts');\n",
+  "to": ""
+ },
+ {
+  "id": "every-turn-is-a-source",
+  "bugs": [
+   "B5-102"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "factsIn(reply, batch.map((turn) => turn.id), losses)",
+  "to": "factsIn(reply, batches.flat().map((turn) => turn.id), losses)"
+ },
+ {
+  "id": "a-handoff-is-a-failure",
+  "bugs": [
+   "B2-043"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/fact-extractor.ts",
+  "from": "  if (error instanceof ClaimLostError) return 'handoff';\n",
+  "to": ""
+ },
+ {
+  "id": "no-alarm-in-the-summary",
+  "bugs": [
+   "B2-044"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/extract-workers.ts",
+  "from": "note: '런타임/DB 점검 필요 — 예산 소모(반복 시 영구 제외)', counts: 'budget', needsAttention: true }",
+  "to": "note: '런타임/DB 점검 필요 — 예산 소모(반복 시 영구 제외)', counts: 'budget' }"
+ },
+ {
+  "id": "one-session-stops-all",
+  "bugs": [
+   "B2-046"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/extract-workers.ts",
+  "from": "        report(sid, kind, FAILED[kind], ` ${messageOf(error)}`);",
+  "to": "        if (kind === 'internal') throw error;\n        report(sid, kind, FAILED[kind], ` ${messageOf(error)}`);"
+ },
+ {
+  "id": "two-workers-for-a-session",
+  "bugs": [
+   "B3-079"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "one worker at a time",
+  "source": "src/extract-workers.ts",
+  "from": "  if (!lock.acquired && !lock.problem) {",
+  "to": "  if (false) {"
+ },
+ {
+  "id": "a-promise-of-another-program",
+  "bugs": [
+   "B3-080"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "for every outcome of the indexing",
+  "source": "src/extract-workers.ts",
+  "from": "kind === 'provider_transient' ? `공급자 일시 실패 — 예산 미소모. ${whenAgain(backfillWillTake(db, id))}` : FAILED[kind].note",
+  "to": "FAILED[kind].note"
+ },
+ {
+  "id": "part-of-a-session-is-all",
+  "bugs": [
+   "B4-036"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "for every outcome of the indexing",
+  "source": "src/extract-workers.ts",
+  "from": "  if (partly && backfillWillTake(db, id) === true) {",
+  "to": "  if (false) {"
+ },
+ {
+  "id": "a-warning-of-nothing",
+  "bugs": [
+   "B5-053"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "for every outcome of the indexing",
+  "source": "src/extract-workers.ts",
+  "from": "if (result.skipped !== 'not_indexed') warn();",
+  "to": "warn();"
+ },
+ {
+  "id": "an-opt-out-is-not-kept",
+  "bugs": [
+   "B5-098"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "for every outcome of the indexing",
+  "source": "src/extract-workers.ts",
+  "from": "attempt(() => markSessionExcluded(db, id), (e) =>",
+  "to": "attempt(() => {}, (e) =>"
+ },
+ {
+  "id": "the-hook-waits",
+  "bugs": [
+   "B0-028"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "the hook does not wait",
+  "built": true,
+  "source": "scripts/fact-extract-hook.js",
+  "from": "worker.unref();\n",
+  "to": "await new Promise((resolve) => { worker.on('exit', resolve); });\n"
+ },
+ {
+  "id": "an-error-ends-the-worker",
+  "bugs": [
+   "B2-045"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "none of them fails",
+  "built": true,
+  "source": "scripts/fact-extract-worker.js",
+  "from": ".catch((error) => log(`worker: FATAL ${messageOf(error)}`))",
+  "to": ""
+ },
+ {
+  "id": "auth-is-the-request-s-fault",
+  "bugs": [
+   "B1-057"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "the status decides",
+  "source": "src/llm-error-class.ts",
+  "from": "if ([400, 413, 422].includes(status)) return 'deterministic';",
+  "to": "if ([400, 401, 403, 404, 413, 422].includes(status)) return 'deterministic';"
+ },
+ {
+  "id": "invalid-means-the-key",
+  "bugs": [
+   "B1-058"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "speaks of an outage",
+  "source": "src/llm-error-class.ts",
+  "from": "  if (OUTAGE.test(text)) return 'transient';\n",
+  "to": "  if (OUTAGE.test(text) || /invalid.*(key|token|api)/.test(text)) return 'transient';\n"
+ },
+ {
+  "id": "any-number-is-a-status",
+  "bugs": [
+   "B1-059"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "a number that nothing calls",
+  "source": "src/llm-error-class.ts",
+  "from": "LABELLED_STATUS.exec(text)?.[1];",
+  "to": "/\\b(\\d{3})\\b/.exec(text)?.[1];"
+ },
+ {
+  "id": "no-status-in-a-text",
+  "bugs": [
+   "B1-060"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "the status decides",
+  "source": "src/llm-error-class.ts",
+  "from": "LABELLED_STATUS.exec(text)?.[1];",
+  "to": "undefined as string | undefined;"
+ },
+ {
+  "id": "only-its-own-status",
+  "bugs": [
+   "B1-062"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "the status decides",
+  "source": "src/llm-error-class.ts",
+  "from": "[own?.status, own?.statusCode, own?.response?.status, own?.response?.statusCode]",
+  "to": "[own?.status, own?.statusCode]"
+ },
+ {
+  "id": "transcripts-pile-up",
+  "bugs": [
+   "B1-065"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "of all transcripts",
+  "source": "src/llm.ts",
+  "from": "  pruneLlmTranscripts();\n  return dir;",
+  "to": "  return dir;"
+ },
+ {
+  "id": "no-age-at-which-one-goes",
+  "bugs": [
+   "B1-065"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "of all transcripts",
+  "source": "src/llm.ts",
+  "from": "Math.max(1, boundedCount(process.env.MEMORY_BANK_LLM_TRANSCRIPT_TTL_HOURS, 24, Infinity))",
+  "to": "boundedCount(process.env.MEMORY_BANK_LLM_TRANSCRIPT_TTL_HOURS, 24, Infinity)"
+ },
+ {
+  "id": "transcripts-of-others-go",
+  "bugs": [
+   "B1-065"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "of all transcripts",
+  "source": "src/llm.ts",
+  "from": " || !RAN_IN_WORKDIR.test(fs.readFileSync(file, 'utf8'))",
+  "to": ""
+ },
+ {
+  "id": "a-missing-binary-is-unknown",
+  "bugs": [
+   "B2-015"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "speaks of an outage",
+  "source": "src/llm-error-class.ts",
+  "from": "  + String.raw`|native cli binary for \\S+ not found`);",
+  "to": "  );"
+ },
+ {
+  "id": "nothing-is-an-answer",
+  "bugs": [
+   "B2-025"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "      if (answer.trim()) return answer;",
+  "to": "      return answer;"
+ },
+ {
+  "id": "an-error-loses-its-status",
+  "bugs": [
+   "B2-027"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "    if (!apiKey || stop.signal.aborted) throw error;",
+  "to": "    if (!apiKey || stop.signal.aborted) throw new Error(`LLM call failed: ${messageOf(error)}`);"
+ },
+ {
+  "id": "a-status-without-the-word",
+  "bugs": [
+   "B2-030"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "a number that nothing calls",
+  "source": "src/llm-error-class.ts",
+  "from": "(?:api|http|request|response|server)\\s+(?:error|failure|code)\\s*[:=-]?",
+  "to": "(?:api|http|request|response|server)\\s*(?:error|failure|code)?\\s*[:=-]?"
+ },
+ {
+  "id": "an-amount-is-a-status",
+  "bugs": [
+   "B2-030"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "a number that nothing calls",
+  "source": "src/llm-error-class.ts",
+  "from": "(?!\\.\\d|\\s*(?:m?s|(?:milli)?sec(?:ond)?s?|min(?:ute)?s?|tokens?|bytes?|[km]i?b)\\b)",
+  "to": ""
+ },
+ {
+  "id": "rejections-are-read-first",
+  "bugs": [
+   "B2-030",
+   "B1-058"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "speaks of an outage",
+  "source": "src/llm-error-class.ts",
+  "from": "  if (OUTAGE.test(text)) return 'transient';\n  return REQUEST_REJECTED.test(text) ? 'deterministic' : 'unknown';",
+  "to": "  if (REQUEST_REJECTED.test(text)) return 'deterministic';\n  return OUTAGE.test(text) ? 'transient' : 'unknown';"
+ },
+ {
+  "id": "no-limit-of-a-wait",
+  "bugs": [
+   "B2-032"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is waited for between",
+  "source": "src/llm.ts",
+  "from": "  Math.min(boundedCount(process.env.MEMORY_BANK_LLM_RETRY_BASE_MS?.trim(), 500, MAX_BACKOFF_BASE_MS) * 3 ** n, MAX_BACKOFF_MS);",
+  "to": "  Number(process.env.MEMORY_BANK_LLM_RETRY_BASE_MS?.trim() || 500) * 3 ** n;"
+ },
+ {
+  "id": "servers-of-the-user-come-along",
+  "bugs": [
+   "B2-033"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is asked for with the settings",
+  "source": "src/llm.ts",
+  "from": "  strictMcpConfig: true,\n",
+  "to": ""
+ },
+ {
+  "id": "an-error-is-an-answer",
+  "bugs": [
+   "B3-052"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "  if (result?.is_error) throw new Error(result.result || 'Agent SDK turn ended with an error');\n",
+  "to": ""
+ },
+ {
+  "id": "a-refusal-is-an-answer",
+  "bugs": [
+   "B3-052"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "  if (refusal || result?.stop_reason === 'refusal') throw refusal ?? new LlmRefusalError();\n",
+  "to": ""
+ },
+ {
+  "id": "a-refusal-is-asked-again",
+  "bugs": [
+   "B3-053"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "        result = message;\n        break;",
+  "to": "        result = message;\n        if (refusal || result.stop_reason === 'refusal') throw refusal ?? new LlmRefusalError();\n        break;"
+ },
+ {
+  "id": "no-room-is-the-request-s-fault",
+  "bugs": [
+   "B3-054"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is the text of a turn",
+  "source": "src/llm.ts",
+  "from": "    if (response.stop_reason === 'max_tokens') {",
+  "to": "    if (response.stop_reason === 'max_tokens' && !answer) throw Object.assign(new Error('400 no answer'), { status: 400 });\n    if (response.stop_reason === 'max_tokens') {"
+ },
+ {
+  "id": "a-wrapped-list-is-none",
+  "bugs": [
+   "B3-055"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is found between any words",
+  "source": "src/llm.ts",
+  "from": "    if (lists.length === 1 && (lists[0].length > 0 || fields.length === 1)) return lists[0] as T;\n",
+  "to": ""
+ },
+ {
+  "id": "a-quoted-fence-is-one",
+  "bugs": [
+   "I-text-17"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "JSON of a reply",
+  "source": "src/llm.ts",
+  "from": "reply.search(/^[ \\t]*```json/m)",
+  "to": "reply.indexOf('```json')"
+ },
+ {
+  "id": "no-end-of-a-call",
+  "bugs": [
+   "I-text-90",
+   "I-process-65",
+   "I-knowledge-04"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "that never comes",
+  "source": "src/llm.ts",
+  "from": "await Promise.race([askOnce(question, stop), late])",
+  "to": "await askOnce(question, stop)"
+ },
+ {
+  "id": "no-token-after-a-letter",
+  "bugs": [
+   "B4-054"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "is refused for its kind",
+  "source": "src/secret-scan.ts",
+  "from": "/(?<![0-9])\\d{8,10}:",
+  "to": "/(?<![0-9A-Za-z])\\d{8,10}:"
+ },
+ {
+  "id": "no-stripe-keys",
+  "bugs": [
+   "B4-054"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "is refused for its kind",
+  "source": "src/secret-scan.ts",
+  "from": "  ['secret-stripe-key', /(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_([A-Za-z0-9]{16,})/g, generated],\n",
+  "to": ""
+ },
+ {
+  "id": "no-values-in-prose",
+  "bugs": [
+   "B4-054"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "when a keyword announces",
+  "source": "src/secret-scan.ts",
+  "from": "isAnnouncedSecret(value) && (particle !== ''",
+  "to": "false && (particle !== ''"
+ },
+ {
+  "id": "a-digest-is-a-secret",
+  "bugs": [
+   "B5-026"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "when a keyword announces",
+  "source": "src/secret-scan.ts",
+  "from": " && (particle !== '' || link !== undefined || !UUID_OR_DIGEST.test(value))",
+  "to": ""
+ },
+ {
+  "id": "names-of-variables-do-not-tell",
+  "bugs": [
+   "B5-050"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "for the value of a variable",
+  "source": "src/secret-scan.ts",
+  "from": "NAMES_A_SECRET.test(name) && isAnnouncedSecret(value)",
+  "to": "false"
+ },
+ {
+  "id": "a-line-is-read-from-every-sign",
+  "bugs": [
+   "B5-051"
+  ],
+  "test": "test/text-rules.test.ts",
+  "name": "no judgment takes longer",
+  "source": "src/secret-scan.ts",
+  "from": "{16,200}))`, 'g')",
+  "to": "{16,}))`, 'g')"
+ },
+ {
+  "id": "a-claim-begins-by-reading",
+  "bugs": [
+   "I-store-076",
+   "I-knowledge-06"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "whatever is read before",
+  "source": "src/extraction-claim.ts",
+  "from": "db.transaction(take).immediate(db, sessionId, variant)",
+  "to": "db.transaction(take)(db, sessionId, variant)"
+ },
+ {
+  "id": "a-clock-that-was-ahead-holds",
+  "bugs": [
+   "I-process-17"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/pending-extraction.ts",
+  "from": " AND datetime(${time}) <= datetime('now', '+1 minute')",
+  "to": ""
+ },
+ {
+  "id": "older-builds-take-the-opted-out",
+  "bugs": [
+   "I-process-29",
+   "I-knowledge-19"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "an opted-out row survives",
+  "source": "src/extraction-claim.ts",
+  "from": "BEGIN SELECT RAISE(IGNORE); END`",
+  "to": "BEGIN SELECT 1; END`"
+ },
+ {
+  "id": "the-count-of-an-older-build-is-ignored",
+  "bugs": [
+   "I-process-30",
+   "I-knowledge-20"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "counted !== null ? seen.done.length + seen.deferred.length < counted :",
+  "to": "counted !== null ? seen.done.length + seen.deferred.length === 0 && counted > 0 :"
+ },
+ {
+  "id": "what-came-after-a-completion-is-forgotten",
+  "bugs": [
+   "I-knowledge-16"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/pending-extraction.ts",
+  "from": "(\n        SELECT s.indexed <> seen_exchanges OR (SELECT id FROM exchanges WHERE rowid = s.last) <> seen_last\n        FROM extraction_log x WHERE x.session_id = s.session_id)",
+  "to": "0"
+ },
+ {
+  "id": "a-space-at-the-end-is-another-sentence",
+  "bugs": [
+   "I-knowledge-23"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "two sentences that differ",
+  "source": "src/fact-extractor.ts",
+  "from": "fact.replace(/[\\s.!。]+$/, '')",
+  "to": "fact.replace(/[.!。]+$/, '')"
+ },
+ {
+  "id": "one-odd-item-spoils-the-reply",
+  "bugs": [
+   "I-knowledge-25"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "!items.some(isReadable)",
+  "to": "!items.every(isReadable)"
+ },
+ {
+  "id": "the-first-time-counts",
+  "bugs": [
+   "I-knowledge-28"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "new Map(found.flat().map(",
+  "to": "new Map(found.flat().reverse().map("
+ },
+ {
+  "id": "the-newest-take-every-place",
+  "bugs": [
+   "I-knowledge-26"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "sessions that fail every time",
+  "source": "src/extract-workers.ts",
+  "from": ".sort((a, b) => a.place - b.place);",
+  "to": ";"
+ },
+ {
+  "id": "one-folder-of-one-machine",
+  "bugs": [
+   "BX-023",
+   "I-process-32"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "in a checkout of this plugin",
+  "source": "src/pending-extraction.ts",
+  "from": "return !!project && path.isAbsolute(project) && isInOwnCheckout(project);",
+  "to": "return `${project}/`.startsWith('/home/somebody/memory-bank/');"
+ },
+ {
+  "id": "said-twice-is-stored-twice",
+  "bugs": [
+   "BX-029"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "withoutRepeats(await askAbout(batches, claim, losses))",
+  "to": "await askAbout(batches, claim, losses)"
+ },
+ {
+  "id": "no-confidence-is-enough",
+  "bugs": [
+   "BX-030"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "the good facts of all batches",
+  "source": "src/fact-extractor.ts",
+  "from": "Number.isFinite(item.confidence) && ",
+  "to": ""
+ },
+ {
+  "id": "commands-and-thanks-are-sent",
+  "bugs": [
+   "BX-031"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/fact-extractor.ts",
+  "from": "isExcluded(turn) || !isSubstantiveExchange(turn.user_message, turn.assistant_message)",
+  "to": "isExcluded(turn)"
+ },
+ {
+  "id": "only-the-beginning-is-shown",
+  "bugs": [
+   "BX-068"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a long message from both ends",
+  "source": "src/fact-extractor.ts",
+  "from": "(message.length <= HEAD_CHARS + TAIL_CHARS ? message\n  : `${head(message, HEAD_CHARS)}\\n[…]\\n${message.slice(-TAIL_CHARS).replace(/^[\\uDC00-\\uDFFF]/, '')}`);",
+  "to": "message.slice(0, HEAD_CHARS * 2);"
+ },
+ {
+  "id": "one-session-costs-them-all",
+  "bugs": [
+   "BX-060"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "without a look at the turns of another",
+  "source": "src/pending-extraction.ts",
+  "from": "export function pendingExtractionCoreQuery(cfg: ExtractionConfig, { sessionId }: { sessionId?: string } = {}): { sql: string; params: string[] } {\n",
+  "to": "export function pendingExtractionCoreQuery(cfg: ExtractionConfig, { sessionId: only }: { sessionId?: string } = {}): { sql: string; params: string[] } {\n  if (only !== undefined) {\n    const all = pendingExtractionCoreQuery(cfg);\n    return { sql: `SELECT * FROM (${all.sql}) WHERE sid = ?`, params: [...all.params, only] };\n  }\n  const sessionId = undefined as string | undefined;\n"
+ },
+ {
+  "id": "a-handoff-is-an-alarm",
+  "bugs": [
+   "BX-045"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "for every outcome of the indexing",
+  "source": "src/extract-workers.ts",
+  "from": "    const kind = classifyExtractionFailure(error);\n    const note",
+  "to": "    const kind = classifyExtractionFailure(error) === 'provider_transient' ? 'provider_transient' : 'internal';\n    const note"
+ },
+ {
+  "id": "an-alias-is-asked",
+  "bugs": [
+   "BX-046"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "every one of them, wherever it is",
+  "source": "src/llm.ts",
+  "from": "DEFAULT_LLM_MODEL = 'claude-haiku-5-5'",
+  "to": "DEFAULT_LLM_MODEL = 'haiku'"
+ },
+ {
+  "id": "thoughts-take-the-room-of-the-answer",
+  "bugs": [
+   "BX-047"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is asked for with the settings",
+  "source": "src/llm.ts",
+  "from": "      ...(model === DEFAULT_LLM_MODEL ? { thinking: { type: 'disabled' as const } } : {}),\n",
+  "to": ""
+ },
+ {
+  "id": "a-refusal-is-an-outage",
+  "bugs": [
+   "BX-048"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "anything that can be thrown",
+  "source": "src/llm-error-class.ts",
+  "from": "if (cause instanceof LlmRefusalError) return 'deterministic';",
+  "to": "if (cause instanceof LlmRefusalError) return 'transient';"
+ },
+ {
+  "id": "the-first-list-is-the-answer",
+  "bugs": [
+   "BX-049"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is found between any words",
+  "source": "src/llm.ts",
+  "from": "  const whole = objectOf(reply);\n  if (whole) return whole;\n  const block = reply.search(/^[ \\t]*```json/m);\n  let from = Math.max(0, block);\n  for (const { index } of reply.matchAll(VALUE_START)) {\n",
+  "to": "  const block = reply.search(/^[ \\t]*```json/m);\n  let from = Math.max(0, block);\n  const starts = [...reply.matchAll(VALUE_START)];\n  for (const { index } of ['[', '{'].flatMap((bracket) => starts.filter((start) => reply[start.index] === bracket))) {\n"
+ },
+ {
+  "id": "a-block-ends-at-the-first-fence",
+  "bugs": [
+   "BX-067"
+  ],
+  "test": "test/llm.test.ts",
+  "name": "is found between any words",
+  "source": "src/llm.ts",
+  "from": "  const whole = objectOf(reply);\n",
+  "to": "  reply = /```json\\s*([\\s\\S]*?)```/.exec(reply)?.[1] ?? reply;\n  const whole = objectOf(reply);\n"
+ },
+ {
+  "id": "what-is-indexed-late-is-left",
+  "bugs": [
+   "I-cross-01",
+   "I-cross-02"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "whose turns come and go",
+  "source": "src/pending-extraction.ts",
+  "from": " OR l.extracted >= ${PERMANENT} AND (\n        SELECT s.indexed <> seen_exchanges OR (SELECT id FROM exchanges WHERE rowid = s.last) <> seen_last\n        FROM extraction_log x WHERE x.session_id = s.session_id)",
+  "to": ""
+ },
+ {
+  "id": "a-rebuild-forgets-what-it-emptied",
+  "bugs": [
+   "I-cross-02"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "whose turns come and go",
+  "source": "src/extraction-claim.ts",
+  "from": "new Set([...doneTexts, ...read.map((turn) => turn.text)])",
+  "to": "new Set(read.map((turn) => turn.text))"
+ },
+ {
+  "id": "one-fact-finishes-a-session",
+  "bugs": [
+   "I-cross-06"
+  ],
+  "test": "test/extract-workers.test.ts",
+  "name": "every session the settings allow",
+  "source": "src/extraction-claim.ts",
+  "from": "  if (db.prepare('SELECT 1 FROM extraction_log LIMIT 1').get()) return 0;\n",
+  "to": ""
+ },
+ {
+  "id": "a-turn-from-the-future-holds-its-session",
+  "bugs": [
+   "I-cross-07"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a session waits",
+  "source": "src/pending-extraction.ts",
+  "from": " AND datetime(${time}) <= datetime('now', '+1 minute')",
+  "to": ""
+ },
+ {
+  "id": "a-moved-archive-is-a-new-one",
+  "bugs": [
+   "I-knowledge-10"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "whose turns come and go",
+  "source": "src/extraction-claim.ts",
+  "from": "const digest = digestOf(row.user_message, row.assistant_message);",
+  "to": "const digest = digestOf(row.id, row.user_message, row.assistant_message);"
+ },
+ {
+  "id": "a-release-leaves-the-time-of-the-claim",
+  "bugs": [
+   "I-knowledge-02"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "a run on every row",
+  "source": "src/extraction-claim.ts",
+  "from": "put({ processed_at: prior.processed_at, extracted: prior.extracted,",
+  "to": "put({ extracted: prior.extracted,"
+ },
+ {
+  "id": "a-longer-turn-in-the-place-of-a-row",
+  "bugs": [
+   "I-knowledge-16"
+  ],
+  "test": "test/extraction.test.ts",
+  "name": "over its runs",
+  "source": "src/pending-extraction.ts",
+  "from": " OR (SELECT id FROM exchanges WHERE rowid = s.last) <> seen_last",
+  "to": ""
+ }
+]

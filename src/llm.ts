@@ -1,410 +1,261 @@
-import { query, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import fs from 'node:fs';
-import path from 'node:path';
 import os from 'node:os';
-import { LLM_WORKDIR_BASENAME, getProjectsDir } from './paths.js';
-import { classifyLlmError, EmptyLlmResponseError, LlmRefusalError } from './llm-error-class.js';
+import path from 'node:path';
+import { boundedCount } from './cli-args.js';
 import { noteSdkFailure } from './deps-heal.js';
+import { classifyLlmError, EmptyLlmResponseError, LlmRefusalError } from './llm-error-class.js';
+import { getProjectsDir, LLM_WORKDIR_BASENAME } from './paths.js';
+import { head, messageOf } from './text.js';
 
-// Isolated working directory for headless Agent SDK sessions. The CLI that
-// query() spawns persists a transcript under ~/.claude/projects/<cwd-slug>/;
-// running it from the caller's cwd drops worker transcripts into that
-// project's dir, where a user `claude --resume` can pick one up as their own
-// session (observed 2026-07-05). A dedicated cwd keeps them in their own slug.
-const LLM_WORKDIR = path.join(os.tmpdir(), LLM_WORKDIR_BASENAME);
-
-/**
- * Default model for every headless call (fact extraction, consolidation,
- * classification, summaries, translation). A full model id, not the 'haiku'
- * alias: the alias resolves per bundled CLI version — Agent SDK 0.1.77 maps it
- * to claude-haiku-4-5-20251001, 0.3.293 to claude-haiku-5-5 (measured
- * 2026-10-08) — so the model changed with whatever SDK an install carried.
- */
+/** A full model id: what the alias 'haiku' means depends on the SDK an install carries. */
 export const DEFAULT_LLM_MODEL = 'claude-haiku-5-5';
 
 /**
- * Isolation every headless query() shares (callHaiku, summarizer, translate).
- *  - settingSources: [] — no user settings/plugins, so the spawned session's own
- *    SessionStart/End hooks can't re-spawn workers (cascade prevention).
- *  - tools: [] — these are text-in/text-out calls; the bundled CLI otherwise
- *    sends every built-in tool definition with each request.
- *  - strictMcpConfig — settingSources: [] does NOT stop the CLI from loading the
- *    user's MCP servers, so each call also carried (and started) them.
- * Measured on SDK 0.3.288 / CLI 2.1.288 (2026-10-03), one "pong" call:
- * default ≈ 32,500 prompt tokens, tools: [] ≈ 3,300, both ≈ 390.
+ * What every headless query() of this package is given. Without settings the session it starts runs no hooks, which
+ * would start our workers again; without tools and MCP servers a request is 390 tokens long instead of 32,500.
  */
 export const ISOLATED_QUERY_OPTIONS = {
   settingSources: [] as never[],
   tools: [] as string[],
   strictMcpConfig: true,
 };
+
+/** The folder those sessions run in: their transcripts stay out of the projects of the user, who could resume one by mistake. */
 export function llmWorkdir(): string {
-  try {
-    fs.mkdirSync(LLM_WORKDIR, { recursive: true });
-  } catch {
-    /* fall through — SDK will spawn in process cwd */
-  }
+  const dir = path.join(os.tmpdir(), LLM_WORKDIR_BASENAME);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* the SDK then starts in the folder of this process */ }
   pruneLlmTranscripts();
-  return LLM_WORKDIR;
+  return dir;
 }
 
-// ---------------------------------------------------------------------------
-// Transcript pruning — the one-shot sessions above each persist a transcript
-// (session .jsonl + agent-*.jsonl) that nothing ever deletes; observed
-// accumulation: 11,573 files / 99MB (2026-07-08). Prune files older than a
-// TTL, throttled to at most once per hour per process tree via a marker file.
-// Scope is strictly our reserved namespace: directories under
-// ~/.claude/projects whose name ends with '-memory-bank-llm' (covers the
-// current fixed workdir slug and legacy mkdtemp variants on any machine).
-// ---------------------------------------------------------------------------
-const PRUNE_MARKER = path.join(LLM_WORKDIR, '.last-transcript-prune');
-const PRUNE_THROTTLE_MS = 60 * 60 * 1000; // at most hourly
+const HOUR_MS = 3_600_000;
 
-function transcriptTtlMs(): number {
-  const raw = process.env.MEMORY_BANK_LLM_TRANSCRIPT_TTL_HOURS;
-  const hours = raw != null && /^\d+$/.test(raw) ? parseInt(raw, 10) : 24;
-  // Floor of 1h so an in-flight session's freshly-written transcript can
-  // never be deleted from under the CLI that is still appending to it.
-  return Math.max(1, hours) * 60 * 60 * 1000;
-}
-
+/**
+ * Once an hour, delete the transcripts of calls that are older than a day, or than MEMORY_BANK_LLM_TRANSCRIPT_TTL_HOURS
+ * says: at least an hour, for a call may still be writing one.
+ */
 export function pruneLlmTranscripts(now: number = Date.now()): void {
+  const maxAge = Math.max(1, boundedCount(process.env.MEMORY_BANK_LLM_TRANSCRIPT_TTL_HOURS, 24, Infinity)) * HOUR_MS;
+  const isOld = (file: string): boolean => {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() === true && now - stat.mtimeMs > maxAge;
+  };
   try {
-    // Throttle: mtime of the marker is the last prune time.
-    try {
-      const markerAge = now - fs.statSync(PRUNE_MARKER).mtimeMs;
-      if (markerAge >= 0 && markerAge < PRUNE_THROTTLE_MS) return;
-    } catch {
-      /* no marker yet — proceed */
-    }
-    try {
-      fs.writeFileSync(PRUNE_MARKER, new Date(now).toISOString());
-    } catch {
-      /* marker write failed — still prune, worst case we prune more often */
-    }
-
-    const projectsDir = getProjectsDir();
-    const ttl = transcriptTtlMs();
-    let entries: string[];
-    try {
-      entries = fs.readdirSync(projectsDir);
-    } catch {
-      return; // no projects dir — nothing to prune
-    }
-
-    for (const entry of entries) {
-      if (entry !== LLM_WORKDIR_BASENAME && !entry.endsWith(`-${LLM_WORKDIR_BASENAME}`)) continue;
-      const dir = path.join(projectsDir, entry);
-      let stat: fs.Stats;
-      try {
-        stat = fs.lstatSync(dir);
-      } catch {
-        continue;
-      }
-      if (!stat.isDirectory()) continue; // never follow symlinks
-
-      let files: string[];
-      try {
-        files = fs.readdirSync(dir);
-      } catch {
-        continue;
-      }
-      for (const file of files) {
-        // Only transcript artifacts; leave anything else untouched.
-        if (!file.endsWith('.jsonl') && !file.endsWith('-summary.txt')) continue;
-        const filePath = path.join(dir, file);
+    const marker = path.join(os.tmpdir(), LLM_WORKDIR_BASENAME, '.last-transcript-prune');
+    const last = fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    if (now >= last && now - last < HOUR_MS) return;
+    try { fs.writeFileSync(marker, new Date(now).toISOString()); } catch { /* then it is done more often */ }
+    for (const folder of fs.readdirSync(getProjectsDir(), { withFileTypes: true })) {
+      if (!folder.isDirectory() || !`-${folder.name}`.endsWith(`-${LLM_WORKDIR_BASENAME}`)) continue;
+      const dir = path.join(getProjectsDir(), folder.name);
+      for (const name of fs.readdirSync(dir)) {
+        const file = path.join(dir, name);
         try {
-          const fstat = fs.lstatSync(filePath);
-          if (fstat.isFile() && now - fstat.mtimeMs > ttl) fs.unlinkSync(filePath);
-        } catch {
-          /* skip file on any error */
-        }
+          // The folder may be that of a project called …-memory-bank-llm: the transcript says where its session ran.
+          if (!name.endsWith('.jsonl') || !isOld(file) || !RAN_IN_WORKDIR.test(fs.readFileSync(file, 'utf8'))) continue;
+          fs.unlinkSync(file);
+          const summary = file.replace(/\.jsonl$/, '-summary.txt');
+          if (isOld(summary)) fs.unlinkSync(summary);
+        } catch { /* the next hour's turn */ }
       }
-      // Drop the directory once empty (rmdir refuses non-empty dirs — safe).
-      try {
-        fs.rmdirSync(dir);
-      } catch {
-        /* not empty or in use — fine */
-      }
+      try { fs.rmdirSync(dir); } catch { /* not empty */ }
     }
-  } catch {
-    /* pruning is best-effort housekeeping — never break the LLM call */
-  }
+  } catch { /* no call fails for want of this */ }
 }
-
-/** 재시도 횟수(= 총 시도 - 1). 0 이면 재시도 없음. 상한 5 — 무한 폭주 방지. */
-function retryBudget(): number {
-  const raw = process.env.MEMORY_BANK_LLM_RETRIES;
-  if (raw != null && /^\d+$/.test(raw.trim())) return Math.min(5, parseInt(raw.trim(), 10));
-  return 2; // 기본 총 3회 시도
-}
+const RAN_IN_WORKDIR = new RegExp(`"cwd":"[^"]*[\\\\/]${LLM_WORKDIR_BASENAME}"`);
 
 /**
- * 지수 백오프(500ms → 1500ms …). 테스트는 MEMORY_BANK_LLM_RETRY_BASE_MS=0 으로 즉시.
- * base 와 결과 모두 상한을 둔다 — 오타 하나(예: 500000)로 워커가 사실상 정지하는
- * 것을 막기 위해서다 (Codex 리뷰 MEDIUM 2026-07-17).
+ * Bounds of one question to the model. With every retry and every wait it takes less time than a claim on a session
+ * lasts without being renewed (CLAIM_LEASE_MINUTES; test/llm.test.ts adds them up).
  */
-const MAX_BACKOFF_BASE_MS = 5_000;
-const MAX_BACKOFF_MS = 30_000;
-function backoffMs(attempt: number): number {
-  const raw = process.env.MEMORY_BANK_LLM_RETRY_BASE_MS;
-  const parsed = raw != null && /^\d+$/.test(raw.trim()) ? parseInt(raw.trim(), 10) : 500;
-  const base = Math.min(parsed, MAX_BACKOFF_BASE_MS);
-  return Math.min(base * Math.pow(3, attempt), MAX_BACKOFF_MS);
-}
+export const CALL_LIMIT_MS = 240_000; // configurable-ok
+export const MAX_RETRIES = 5; // configurable-ok
+export const MAX_BACKOFF_MS = 30_000; // configurable-ok
+const MAX_BACKOFF_BASE_MS = 5_000; // configurable-ok
 
-const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+/** The wait after the n-th failure, counted from 0: 500 ms, three times as long each time. */
+export const backoffMs = (n: number): number =>
+  Math.min(boundedCount(process.env.MEMORY_BANK_LLM_RETRY_BASE_MS?.trim(), 500, MAX_BACKOFF_BASE_MS) * 3 ** n, MAX_BACKOFF_MS);
 
 /**
- * The environment the LLM child runs in, and the one the API-key fallback reads its key from.
- *
- * Called for a session a shared server serves, `childEnv` is that session's own settings (account, endpoint,
- * model and client options): the child gets them on top of the server's environment, which has none of its
- * own (shared-identity.ts). Without it this process is the caller's own — a session-local server, a worker,
- * the CLI — and the child inherits it, as it always did.
- */
-function llmEnvironment(childEnv: Readonly<Record<string, string>> | null | undefined): Record<string, string | undefined> {
-  const own: Record<string, string | undefined> = process.env;
-  return childEnv ? { ...own, ...childEnv } : own;
-}
-
-/**
- * Options of the API-key fallback client, read from the environment of the call (`llmEnvironment`).
- *
- * Left to itself the Anthropic SDK fills the endpoint, the bearer token and the extra headers from the
- * environment of the process it runs in. In a shared server that is not the calling session's: the session's
- * key would go to the default endpoint instead of the one that session set. So each is handed over — for a
- * caller that runs in its own process these are the values the SDK would have read anyway. (The SDK's log
- * level stays the process's own: that output goes to this process's log, not to a session.)
+ * Options of the client for an API key, from the environment of the call. The SDK would read what is missing here from
+ * the environment of this process, which in a shared server is not the calling session's.
  */
 export function fallbackClientOptions(
-  apiKey: string,
-  llmEnv: Readonly<Record<string, string | undefined>>,
-  ownBaseUrl: string | undefined,
+  apiKey: string, llmEnv: Readonly<Record<string, string | undefined>>, ownBaseUrl: string | undefined,
 ): { apiKey: string; authToken: string | null; baseURL?: string; defaultHeaders: Record<string, string> } {
   const baseURL = ownBaseUrl || llmEnv.ANTHROPIC_BASE_URL;
-  const defaultHeaders: Record<string, string> = {};
-  for (const line of (llmEnv.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\n')) {
-    const colon = line.indexOf(':');
-    if (colon >= 0) defaultHeaders[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
-  }
-  return { apiKey, authToken: llmEnv.ANTHROPIC_AUTH_TOKEN ?? null, ...(baseURL ? { baseURL } : {}), defaultHeaders };
+  const headers = (llmEnv.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\n').filter((line) => line.includes(':'))
+    .map((line) => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]);
+  return { apiKey, authToken: llmEnv.ANTHROPIC_AUTH_TOKEN ?? null, ...(baseURL ? { baseURL } : {}), defaultHeaders: Object.fromEntries(headers) };
 }
 
-/** 단발 호출 — Agent SDK 우선, 실패 시(그리고 키가 있을 때만) Anthropic SDK 폴백. */
-async function callOnce(
-  systemPrompt: string,
-  userMessage: string,
-  maxTokens: number,
-  childEnv: Readonly<Record<string, string>> | null | undefined,
-): Promise<string> {
-  const model = process.env.MEMORY_BANK_FACT_MODEL || DEFAULT_LLM_MODEL;
-  const llmEnv = llmEnvironment(childEnv);
+/** Loaded with the first question: most of the processes that might ask never do, and it takes longer than all they do instead. */
+let sdk: Promise<typeof import('@anthropic-ai/claude-agent-sdk')> | undefined;
 
-  // The result is judged after the try: a refusal or an error turn thrown inside
-  // it would land in the API-key fallback below and re-send a request that
-  // already failed on the same model.
-  let result: SDKResultMessage | null = null;
-  let refused = false;
-  let refusalCategory: string | null = null;
+interface Question {
+  system: string;
+  text: string;
+  maxTokens: number;
+  /** The settings of the session a shared server asks for. A process of its own has them in its environment. */
+  childEnv?: Readonly<Record<string, string>> | null;
+}
 
-  // Try Claude Agent SDK first (works inside Claude Code without API key)
+/** Ask through the Agent SDK (the subscription of the user's Claude Code) or, when that fails and there is a key, the API. */
+async function askOnce({ system, text, maxTokens, childEnv }: Question, stop: AbortController): Promise<string> {
+  const model = process.env.MEMORY_BANK_FACT_MODEL?.trim() || DEFAULT_LLM_MODEL;
+  const own: Record<string, string | undefined> = process.env;
+  const llmEnv = childEnv ? { ...own, ...childEnv } : own;
+  let result: SDKResultMessage | undefined;
+  let refusal: LlmRefusalError | undefined;
   try {
+    const { query } = await (sdk ??= import('@anthropic-ai/claude-agent-sdk'));
     for await (const message of query({
-      prompt: `${systemPrompt}\n\n${userMessage}`,
+      prompt: `${system}\n\n${text}`,
       options: {
-        model,
-        max_tokens: maxTokens,
-        systemPrompt,
-        // One-shot classification calls: no tools/turn loops needed, and the
-        // spawned session must NOT load user settings/plugins — otherwise its
-        // own SessionStart/End hooks re-spawn sync/backfill workers and every
-        // LLM call cascades into more sessions (observed as a proxy flood).
-        maxTurns: 1,
-        ...ISOLATED_QUERY_OPTIONS,
-        cwd: llmWorkdir(),
-        // Only when a session declared its own: otherwise the SDK's default (inherit this process) stands.
+        model, max_tokens: maxTokens, systemPrompt: system, maxTurns: 1, ...ISOLATED_QUERY_OPTIONS, cwd: llmWorkdir(), abortController: stop,
         ...(childEnv ? { env: llmEnv } : {}),
-      } as any,
+      } as object,
     })) {
       if (message.type === 'system' && message.subtype === 'model_refusal_no_fallback') {
-        // The SDK's structured refusal signal; the result's stop_reason may not carry it.
-        refused = true;
-        refusalCategory = message.api_refusal_category ?? null;
-      } else if (message.type === 'system' && message.subtype === 'model_refusal_fallback') {
-        // The answer that follows came from another model, not the one asked for.
+        refusal = new LlmRefusalError(message.api_refusal_category ?? null);
+      }
+      if (message.type === 'system' && message.subtype === 'model_refusal_fallback') {
         console.error(`callHaiku: ${message.original_model} refused; answered by ${message.fallback_model}`);
-      } else if (message.type === 'result') {
+      }
+      if (message.type === 'result') {
         result = message;
         break;
       }
     }
-  } catch (agentSdkError) {
-    noteSdkFailure(agentSdkError, 'memory-bank llm');
-    // Fallback to direct Anthropic SDK if agent SDK fails (standalone mode)
+  } catch (error) {
+    noteSdkFailure(error, 'memory-bank llm');
     const apiKey = llmEnv.ANTHROPIC_API_KEY || process.env.MEMORY_BANK_API_TOKEN;
-    if (!apiKey) {
-      // 키 없음 = 폴백 불가. 원인 에러를 그대로 전파해야 분류기가 transient/deterministic
-      // 을 읽을 수 있다 (문자열로 감싸면 status 등 구조가 소실된다).
-      throw agentSdkError;
-    }
-
+    if (!apiKey || stop.signal.aborted) throw error;
     const { default: Anthropic } = await import('@anthropic-ai/sdk');
-    const client = new Anthropic(fallbackClientOptions(apiKey, llmEnv, process.env.MEMORY_BANK_API_BASE_URL));
-
-    const response = await client.messages.create({
-      model,
-      max_tokens: maxTokens,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: userMessage }],
-      // Haiku 5.5 thinks by default and thinking counts toward max_tokens, but
-      // callers size maxTokens for the answer alone (256 for a relation verdict),
-      // so thinking could use up the cap before any text. Run without it, as
-      // Haiku 4.5 did here. Default model only: Opus 5.5 / Sonnet 5.5 reject 'disabled'.
+    const response = await new Anthropic(fallbackClientOptions(apiKey, llmEnv, process.env.MEMORY_BANK_API_BASE_URL)).messages.create({
+      model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: text }],
+      // Thinking counts towards max_tokens, which is sized for the answer. Larger models do not let it be turned off.
       ...(model === DEFAULT_LLM_MODEL ? { thinking: { type: 'disabled' as const } } : {}),
-    });
-
-    if (response.stop_reason === 'refusal') {
-      throw new LlmRefusalError(response.stop_details?.category ?? null);
-    }
-    const textBlock = response.content.find((b: any) => b.type === 'text');
-    const text = (textBlock as any)?.text || '';
-    // The cap ran out: a thinking model under an answer-sized cap. That is a
-    // setting to fix, not this request's fault, so an empty answer stays an
-    // empty (transient) response — deferred, not dropped for good. Logged either
-    // way, since a cut-off answer usually fails to parse.
+    }, { signal: stop.signal });
+    if (response.stop_reason === 'refusal') throw new LlmRefusalError(response.stop_details?.category ?? null);
+    const answer = response.content.find((block) => block.type === 'text')?.text ?? '';
     if (response.stop_reason === 'max_tokens') {
-      console.error(`callHaiku: ${model} hit max_tokens (${maxTokens}) — ${text ? 'answer cut off' : 'no answer text'}`);
+      console.error(`callHaiku: ${model} hit max_tokens (${maxTokens}) — ${answer ? 'answer cut off' : 'no answer text'}`);
     }
-    return text;
+    return answer;
   }
+  // Judged out here: thrown in there, a refusal or an error turn would be asked again with the key.
+  if (refusal || result?.stop_reason === 'refusal') throw refusal ?? new LlmRefusalError();
+  if (result && 'errors' in result) throw new Error(`Agent SDK turn ended with ${result.subtype}: ${result.errors.join('; ')}`);
+  if (result?.is_error) throw new Error(result.result || 'Agent SDK turn ended with an error');
+  return result?.result ?? '';
+}
 
-  // 스트림이 result 메시지 없이 끝남 — 호출 실패이지 "빈 답변"이 아니다.
-  if (!result) return '';
-  return agentResultText(result, refused, refusalCategory);
+/** One attempt, given up after CALL_LIMIT_MS even if the SDK does not listen. */
+async function askInTime(question: Question): Promise<string> {
+  const stop = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`LLM call timed out after ${CALL_LIMIT_MS / 1000} s`));
+      stop.abort();
+    }, CALL_LIMIT_MS);
+  });
+  try { return await Promise.race([askOnce(question, stop), late]); } finally { clearTimeout(timer); }
 }
 
 /**
- * Text of a finished Agent SDK turn. A turn that ended on an API error still
- * arrives as subtype 'success' with is_error and the error text in `result`;
- * returning that text made callers parse an error message as the answer (no
- * JSON → batch silently empty). Throw instead, so classifyLlmError can read it
- * ("API Error: 500 …" → transient, "… 400 …" → deterministic).
- */
-function agentResultText(result: SDKResultMessage, refused: boolean, refusalCategory: string | null): string {
-  if (refused || result.stop_reason === 'refusal') throw new LlmRefusalError(refusalCategory);
-  if ('errors' in result) {
-    throw new Error(`Agent SDK turn ended with ${result.subtype}: ${result.errors.join('; ')}`);
-  }
-  if (result.is_error) throw new Error(result.result || 'Agent SDK turn ended with an error');
-  return result.result || '';
-}
-
-/**
- * Call Haiku via Claude Agent SDK (no API key needed inside Claude Code —
- * billed to the local subscription, NOT a metered API key).
- * Falls back to direct Anthropic SDK only if ANTHROPIC_API_KEY is set
- * (standalone use outside Claude Code).
- *
- * 복구 계약 (2026-07-17 — 사용자 피드백 "에러나거나 0바이트인데 재시도·복구가 없다"):
- *  - **빈 응답('')도 실패**다. 모든 호출자가 JSON 을 요구하므로 빈 본문은 유효한 답이
- *    될 수 없는데, 예전엔 '' 를 반환해 호출자가 "정상적으로 아무것도 없음"으로 소비했다
- *    (consolidator 는 verdict 'none' 으로 확정+예산 소모, fact-extractor 는 배치를 조용히
- *    버리고 세션을 extraction_log 에 완료 기록 → 그 대화의 fact 영구 손실).
- *  - transient(빈 응답·429/5xx/네트워크/타임아웃)와 unknown 은 **유한 재시도**(기본 2회,
- *    지수 백오프)로 일회성 flake 를 흡수한다. 같은 파일 계열의 임베딩 경로는 이미
- *    probe+재시도로 flake 를 흡수하고 있었고(ontology-classifier), LLM 경로만 없었다.
- *  - deterministic(400/413/max_tokens 등 이 요청 자체가 잘못됨)은 **재시도하지 않는다** —
- *    같은 입력은 같은 결과이고 재시도는 예산 낭비다.
- *  - 재시도를 소진하면 '' 가 아니라 **throw** 한다. 그래야 호출자의 3분류(transient 는
- *    보류·재시도, deterministic 은 attempt 소모)가 비로소 작동한다 (fail-loud).
- * 호출자 계약: 성공 반환값은 **비어있지 않음이 보장**된다.
+ * Ask the model. What comes back has text in it; everything else is thrown, after two more attempts
+ * (MEMORY_BANK_LLM_RETRIES) unless the request itself was refused.
  */
 export async function callHaiku(
-  systemPrompt: string,
-  userMessage: string,
-  maxTokens: number = 2048,
-  /** `childEnv`: the calling session's settings for the LLM child, when a shared server makes this call for it. */
-  opts: { childEnv?: Readonly<Record<string, string>> | null } = {},
+  systemPrompt: string, userMessage: string, maxTokens: number = 2048, opts: { childEnv?: Readonly<Record<string, string>> | null } = {},
 ): Promise<string> {
-  const retries = retryBudget();
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  const attempts = 1 + boundedCount(process.env.MEMORY_BANK_LLM_RETRIES?.trim(), 2, MAX_RETRIES);
+  for (let n = 1; ; n++) {
     try {
-      const text = await callOnce(systemPrompt, userMessage, maxTokens, opts.childEnv);
-      if (text && text.trim() !== '') return text;
-      lastError = new EmptyLlmResponseError(
-        `LLM returned an empty response (attempt ${attempt + 1}/${retries + 1})`,
-      );
+      const answer = await askInTime({ system: systemPrompt, text: userMessage, maxTokens, childEnv: opts.childEnv });
+      if (answer.trim()) return answer;
+      throw new EmptyLlmResponseError(`LLM returned an empty response (attempt ${n}/${attempts})`);
     } catch (error) {
-      lastError = error;
-      // 이 요청 자체가 잘못된 경우는 재시도해도 동일 — 즉시 표면화.
-      if (classifyLlmError(error) === 'deterministic') throw error;
+      if (n >= attempts || classifyLlmError(error) === 'deterministic') throw error;
+      console.error(`callHaiku: attempt ${n}/${attempts} failed (${messageOf(error)}) — retrying`);
     }
-    if (attempt < retries) {
-      console.error(
-        `callHaiku: attempt ${attempt + 1}/${retries + 1} failed (${lastError instanceof Error ? lastError.message : lastError}) — retrying`,
-      );
-      await sleep(backoffMs(attempt));
-    }
+    const pause = backoffMs(n - 1);
+    await new Promise((resolve) => { setTimeout(resolve, pause); });
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 /**
- * Parse the JSON in an LLM reply. `expect: 'array'` is for callers that need a
- * list (fact extraction, batch classification): a reply that wraps the list in
- * an object ({"facts": [...]}) yields that list when it is the object's only
- * array — the old array-first regex unwrapped this by accident.
+ * The JSON of a reply, null when there is none. With 'array', a list that came wrapped in an object is taken out of it,
+ * unless it is empty and the object says something else besides: such an object is itself the answer.
  */
 export function parseJsonResponse<T>(text: string, expect?: 'array'): T | null {
-  const value = parseJsonValue(text);
-  if (expect !== 'array' || value === null || Array.isArray(value) || typeof value !== 'object') {
-    return value as T | null;
+  const value = jsonIn(text);
+  if (value === undefined) {
+    console.error('parseJsonResponse: no JSON found in LLM response:', head(text, 200));
+    return null;
   }
-  const arrays = Object.values(value as Record<string, unknown>).filter(Array.isArray);
-  if (arrays.length === 1) return arrays[0] as T;
-  console.error(`parseJsonResponse: expected a JSON array, got an object with ${arrays.length} array fields:`, text.substring(0, 200));
+  if (expect === 'array' && !Array.isArray(value)) {
+    const fields = Object.values(value);
+    const lists = fields.filter(Array.isArray);
+    if (lists.length === 1 && (lists[0].length > 0 || fields.length === 1)) return lists[0] as T;
+    console.error(`parseJsonResponse: expected a JSON array, got an object with ${lists.length} array fields:`, head(text, 200));
+  }
   return value as T;
 }
 
-function parseJsonValue(text: string): unknown {
-  // The whole reply first: Haiku 5.5 answers with bare JSON, no fence. The
-  // fallbacks below search inside text, and a bare object whose string values
-  // hold brackets ("[ ] checklist item") used to come back as the inner "[ ]"
-  // → [] (measured on a real fact pair; Haiku 4.5 fenced its JSON, hiding this).
-  const whole = text.trim();
-  if (whole.startsWith('{') || whole.startsWith('[')) {
-    try {
-      return JSON.parse(whole);
-    } catch {
-      /* not one JSON value — fall through to extraction */
-    }
-  }
-  // A fenced block wins. In prose, try object / array in the order they start —
-  // not always the array — and move on to the other if the first doesn't parse.
-  // A fence inside one of the JSON's own strings ("answer in a ```json block") is not its end: the block then
-  // runs to the last fence. Read up to the first one, such a reply was invalid and its whole batch of facts lost.
-  const fenced = text.match(/```json\s*([\s\S]*?)\s*```/);
-  const candidates = fenced
-    ? [fenced, text.match(/```json\s*([\s\S]*)```/) ?? fenced]
-    : [text.match(/(\[[\s\S]*\])/), text.match(/(\{[\s\S]*\})/)]
-      .filter((m): m is RegExpMatchArray => m !== null)
-      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
-  if (candidates.length === 0) {
-    console.error('parseJsonResponse: no JSON found in LLM response:', text.substring(0, 200));
-    return null;
-  }
+/** A bracket with what JSON has after one. What people put in brackets seldom looks like it. */
+const VALUE_START = /\[(?=\s*(?:[[{"\d\]-]|true|false|null))|\{(?=\s*["}])/g;
 
-  let firstError: Error | null = null;
-  for (const match of candidates) {
-    try {
-      return JSON.parse(match[1]);
-    } catch (e) {
-      firstError ??= e as Error;
-    }
+/**
+ * The whole reply, or the first value in its ```json block or in its text that reads as an answer. A fence in the middle
+ * of a line may be one that a string of the answer quotes.
+ */
+function jsonIn(reply: string): object | undefined {
+  const whole = objectOf(reply);
+  if (whole) return whole;
+  const block = reply.search(/^[ \t]*```json/m);
+  let from = Math.max(0, block);
+  for (const { index } of reply.matchAll(VALUE_START)) {
+    if (index < from) continue;
+    from = endOfValue(reply, index);
+    if (from < 0) return undefined; // the reply was cut off in the middle of it
+    const value = objectOf(reply.slice(index, from));
+    if (value && (block >= 0 || !Array.isArray(value) || isListOfAnswers(value, reply, index, from))) return value;
   }
-  console.error('parseJsonResponse: invalid JSON:', firstError?.message, candidates[0][1].substring(0, 200));
-  return null;
+  return undefined;
+}
+
+function objectOf(json: string): object | undefined {
+  try {
+    const value = JSON.parse(json) as unknown;
+    return typeof value === 'object' && value !== null ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** In running text "[1]" and "[ ]" are marks. A list is an answer when it holds objects, has lines of its own, or is an empty one that ends the reply. */
+function isListOfAnswers(list: unknown[], reply: string, start: number, end: number): boolean {
+  const before = reply.slice(0, start).split('\n').at(-1)!;
+  const after = reply.slice(end);
+  return list.some((item) => typeof item === 'object' && item) || (!before.trim() && !after.split('\n')[0].trim())
+    || (reply.slice(start, end) === '[]' && /^[\s.`]*$/.test(after));
+}
+
+/** Behind the bracket that closes the one at `start`, or -1. Brackets in strings are text. */
+function endOfValue(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\' && inString) i++;
+    else if (c === '"') inString = !inString;
+    else if (inString) continue;
+    else if (c === '[' || c === '{') depth++;
+    else if ((c === ']' || c === '}') && --depth === 0) return i + 1;
+  }
+  return -1;
 }
