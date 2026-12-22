@@ -35,9 +35,9 @@ export default defineConfig({
     // Every test file starts isolated from the developer's real config dir,
     // Claude account and LLM endpoint (see test/setup.ts).
     setupFiles: ['test/setup.ts'],
-    testTimeout: 30000, // 30 seconds for embedding/indexing tests
-    // Hooks get the same budget as tests: some copy a whole install or start a server while the other test files keep every
-    // processor busy, and on a computer with much to do that took longer than the ten seconds vitest gives them.
-    hookTimeout: 30000,
+    // What takes ten seconds takes forty when other programs keep every processor busy. Hooks get the same: some copy a
+    // whole install or start a server.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
   },
 });
