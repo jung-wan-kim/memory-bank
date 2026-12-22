@@ -1,10 +1,6 @@
 import type Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { archivedIdentity, resolveArchiveFile } from './archive-io.js';
 import { FILE_START, type LinePosition } from './archive-lines.js';
-import { replaceFile } from './files.js';
 import { columnsOf } from './sql.js';
 import type { ConversationExchange } from './types.js';
 
@@ -52,34 +48,13 @@ export interface Records {
   /** The states of sources that are indexed in full, with where they are archived. */
   sources: Map<string, string>;
   /** The archived files of which all is indexed, with what they were then. */
-  files: Map<string, string | null>;
-  /** When the archive was looked through, if every conversation in it has a true record since then; or 0. */
-  lookedAt: number;
+  files: Map<string, string>;
 }
 
-const markIn = (archive: string): string => path.join(archive, '.indexed');
-
-export function recordsOf(db: Database.Database, archive: string): Records {
-  const rows = db.prepare('SELECT archive_path, source, archived, version FROM archive_progress').raw().all() as Array<[string, string, string, number]>;
-  const indexed = rows.filter(([, source, , version]) => source !== null && version === RECORD_VERSION);
-  let mark = '';
-  try { mark = fs.readFileSync(markIn(archive), 'utf8'); } catch { /* a run was interrupted, or there was none */ }
-  const sources = new Map(indexed.map(([file, source]) => [source, file]));
-  const isWhole = sources.get(mark) === archive && indexed.length === rows.length;
-  return { sources, files: new Map(indexed.map(([file, , archived]) => [file, archived])), lookedAt: isWhole ? parseInt(mark) : 0 };
-}
-
-/**
- * Whether the records are whole is said by one mark in the archive and in the index. It is taken out of the archive
- * before anything there is changed and made anew after a run that left nothing undone. So it is not the same after a
- * run that was interrupted, and when the index was lost, emptied or comes from a backup.
- */
-export const removeMark = (archive: string): void => fs.rmSync(markIn(archive), { force: true });
-export function setMark(db: Database.Database, archive: string, lookedAt: number): void {
-  const mark = `${lookedAt} ${randomUUID()}`;
-  db.prepare('DELETE FROM archive_progress WHERE source IS NULL OR version <> ?').run(RECORD_VERSION); // their files are gone
-  db.prepare('INSERT OR REPLACE INTO archive_progress (archive_path, source, version) VALUES (?, ?, ?)').run(archive, mark, RECORD_VERSION);
-  replaceFile(markIn(archive), mark);
+export function recordsOf(db: Database.Database): Records {
+  const rows = db.prepare('SELECT source, archive_path, archived FROM archive_progress WHERE source IS NOT NULL AND version = ?')
+    .raw().all(RECORD_VERSION) as Array<[source: string, file: string, archived: string]>;
+  return { sources: new Map(rows.map(([source, file]) => [source, file])), files: new Map(rows.map(([, file, archived]) => [file, archived])) };
 }
 
 /**

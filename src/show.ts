@@ -315,17 +315,33 @@ const HTML: Format = {
 };
 
 const STYLE = `
-    body { max-width: 900px; margin: 0 auto; padding: 24px; font: 14px/1.6 -apple-system, 'Segoe UI', Roboto, sans-serif; color: #1d1d1f; background: #f5f5f7; }
-    .header, .message { margin-bottom: 2px; padding: 20px 24px; background: #fff; }
-    .header th { padding-right: 24px; text-align: left; font-weight: 500; color: #86868b; }
+    body { box-sizing: border-box; max-width: 900px; margin: 0 auto; padding: 24px; color: #1d1d1f; background: #f5f5f7; }
+    body { font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; }
+    .header { margin-bottom: 32px; padding: 24px; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
+    .header h1 { margin: 0 0 20px; font-size: 28px; font-weight: 600; }
+    .header table { width: 100%; border-collapse: collapse; }
+    .header th, .header td { padding: 10px 0; border-bottom: 1px solid #f5f5f7; text-align: left; font-size: 13px; }
+    .header th { width: 180px; font-weight: 500; color: #86868b; }
+    .message { margin-bottom: 2px; padding: 20px 24px; background: #fff; }
     .user { border-left: 3px solid #007aff; }
     .assistant { border-left: 3px solid #34c759; }
-    .sidechain { margin: 8px 0; padding: 2px; border-left: 3px solid #ffcc00; background: #fffbf0; }
-    .top { display: flex; justify-content: space-between; margin-bottom: 12px; }
+    .sidechain { margin: 8px 0; padding: 2px; border-left: 3px solid #ffcc00; border-radius: 8px; background: #fffbf0; }
+    .top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+    .user .top b, a { color: #007aff; }
+    .assistant .top b { color: #34c759; }
+    a:not(:hover) { text-decoration: none; }
+    p, ul, ol { margin: 0 0 12px; }
+    pre, code, .header td, .tool, .usage { font-family: 'SF Mono', Consolas, monospace; font-size: 12px; }
     .top a, .usage { font-size: 11px; color: #86868b; }
+    pre { padding: 16px; border-radius: 8px; color: #f5f5f7; background: #1d1d1f; }
     .plain, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-    pre, code { font-family: 'SF Mono', Consolas, monospace; font-size: 12px; }
-    .tool { margin: 16px 0; padding: 12px 16px; border: 1px solid #e5e5e7; border-radius: 8px; background: #f5f5f7; font-size: 12px; }`;
+    :not(pre) > code, .tool b { color: #5e5ce6; background: #f5f5f7; }
+    blockquote { margin: 12px 0; padding-left: 16px; border-left: 3px solid #e5e5e7; color: #6e6e73; }
+    .tool { margin: 16px 0; padding: 16px; border: 1px solid #e5e5e7; border-radius: 8px; background: #f5f5f7; }
+    .tool > b { color: #8e8e93; }
+    .tool > b, .tool > code { font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+    .tool div { margin-top: 8px; }
+    .tool pre { margin: 6px 0 0; padding: 8px 12px; border: 1px solid #e5e5e7; color: #1d1d1f; background: #fff; }`;
 
 export function formatConversationAsHTML(jsonl: string, locale?: string): string {
   const messages = messagesOf(linesOf(jsonl));

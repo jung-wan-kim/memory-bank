@@ -63,7 +63,7 @@ export async function withRepairDb(name, args, { write, migrate = false, none, p
   ensureNativeAbi(name);
   const file = args?.values['--db'] || getDbPath();
   if (!fs.existsSync(file)) return none ? console.log(none) : fail(`${prefix}no database at ${file}`);
-  const db = write && migrate ? initDatabase() : new Database(file, { readonly: !write, fileMustExist: true });
+  const db = write && migrate ? initDatabase(file) : new Database(file, { readonly: !write, fileMustExist: true });
   try {
     sqliteVec.load(db);
     db.pragma('busy_timeout = 15000');

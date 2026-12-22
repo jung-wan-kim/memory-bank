@@ -600,7 +600,9 @@ describe('the commands', () => {
     addTurn(db, { id: 'of a worker', project: 'memory-bank-llm' });
     for (const lineStart of [1, 9]) addTurn(db, { sessionId: 'waiting', archivePath: '/w', lineStart, cwd: '/w' });
     insertRaw(db, 'extraction_log', { session_id: 'waiting', processed_at: '2026-01-01T00:00:00Z', extracted: 0, saved: 0 });
-    db.exec('DROP INDEX idx_coding_agent');
+    // 1.10.0 adds these with the first consolidation and the first category.
+    db.exec('DROP INDEX idx_facts_tags; DROP TRIGGER facts_reworded_au; ALTER TABLE ontology_categories DROP COLUMN name_key');
+    for (const column of ['content_at', 'statement_window', 'review_history']) db.exec(`ALTER TABLE facts DROP COLUMN ${column}`);
     return db.serialize();
   };
   const DRY = 'nothing is written';

@@ -483,9 +483,9 @@ describe('what a session tells a server, and what it does not', () => {
   type Env = Record<string, string>;
   const anyValue = fc.oneof(fc.constantFrom('', '/abs', 'rel/ative', '../up', '한글\n', 'v1', 'v2'), fc.string());
   const anyEnv: fc.Arbitrary<Env> = fc.dictionary(fc.oneof(...Object.values(NAMES).map((names) => fc.constantFrom(...names))), anyValue, { maxKeys: 12 });
-  /** The variables of a kind, a path as one from the folder of the session. */
+  /** The variables of a kind, a relative path as one from the folder of the session. */
   const only = (kind: keyof typeof NAMES, env: Env): Env => Object.fromEntries(NAMES[kind].filter((name) => name in env)
-    .map((name) => [name, isPath(name) && env[name] ? path.resolve('/w', env[name]) : env[name]]));
+    .map((name) => [name, isPath(name) && /^[^/]/.test(env[name]) ? path.resolve('/w', env[name]) : env[name]]));
   /** A path and another setting of each kind, each absent, empty, relative and absolute. */
   const small = everyOf(Object.fromEntries(['HOME', 'TZ', 'PATH', 'CLAUDE_CONFIG_DIR', 'LANG', 'GITHUB_TOKEN'].map((name) => [name, [undefined, '', 'rel/ative', '/abs']])))
     .map((env): [Env, Env] => [JSON.parse(JSON.stringify(env)), {}]);

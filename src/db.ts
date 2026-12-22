@@ -32,8 +32,7 @@ export function openReadOnlyDatabase(): Database.Database | null {
 }
 
 /** The database, made or brought up to this version when it has to be. Opening one that is up to date only reads it. */
-export function initDatabase(): Database.Database {
-  const file = getDbPath();
+export function initDatabase(file = getDbPath()): Database.Database {
   assertNotLiveDbUnderTest(file);
   preparePrivateDbFile(file);
   const db = new Database(file, { timeout: BUSY_TIMEOUT_MS });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { archiveConversation, type Archived } from './archive-copy.js';
 import { archivedIdentity, identityOf, statOf } from './archive-io.js';
-import { recordIndexed, recordsOf, removeMark, setMark, type Indexed, type Records } from './archive-progress.js';
+import { recordIndexed, recordsOf, type Indexed, type Records } from './archive-progress.js';
 import { listConversations } from './conversations.js';
 import { shouldIndexExchange } from './noise.js';
 import { getAgentSources, getArchiveDir, getDbPath, getProjectsDir, type AgentSource } from './paths.js';
@@ -15,8 +15,9 @@ import type { ConversationExchange } from './types.js';
  * From the folders where agents keep their transcripts into the archive and the index. Copying comes first, for the
  * transcripts are deleted after some weeks; then the text of all that is new, which is found by its words from then on;
  * then the vectors; and the summaries last (summaries.ts). What is new is decided by what the index has a record of
- * (archive-progress.ts). Without anything new only folders are read. What needs more than that is
- * loaded when it is needed.
+ * (archive-progress.ts), in the folders of the agents and in the archive: whatever a run that was killed, or another
+ * one at the same time, has left undone, the next one finds it. Without anything new only folders are read. What
+ * needs more than that is loaded when it is needed.
  */
 
 export interface SyncResult {
@@ -30,8 +31,9 @@ export interface SyncResult {
 export interface SyncRun extends SyncResult {
   /** Where the conversations that the agents have now are archived. */
   files: string[];
-  /** Those that were read, and how many turns they have there; excluded ones are not among them. */
+  /** Those that were read, how many of them have turns, and how many turns that is; excluded ones are not among them. */
   read: string[];
+  withTurns: number;
   turns: number;
   excluded: string[];
 }
@@ -41,7 +43,7 @@ export interface SyncOptions {
   sessionId?: string;
   /** Only this transcript: for who knows which one has changed. The other folders are not looked into. */
   only?: string;
-  /** Read all of them from the first line, whatever the index has a record of. */
+  /** Read all of them from the first line, whatever the index has a record of, and say how far that is. */
   again?: boolean;
   /** Leave it to the caller to write down that a session is excluded. */
   readOnly?: boolean;
@@ -58,14 +60,12 @@ export const conversationSources = (): AgentSource[] =>
   (process.env.TEST_PROJECTS_DIR ? [{ name: 'claude-code', sourceDir: getProjectsDir() }] : getAgentSources());
 
 export async function syncConversations(sources: readonly AgentSource[], options: SyncOptions = {}): Promise<SyncRun> {
-  const run: SyncRun = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [], files: [], read: [], turns: 0, excluded: [] };
+  const run: SyncRun = { copied: 0, skipped: 0, indexed: 0, summarized: 0, errors: [], files: [], read: [], withTurns: 0, turns: 0, excluded: [] };
   const archive = getArchiveDir();
   // Reading what is recorded of all of them takes longer than a turn does, and who wants the text only knows that something was said.
-  const records = options.again || options.vectorsLater ? NO_RECORDS : readRecords(archive);
+  const records = options.again || options.vectorsLater ? NO_RECORDS : readRecords();
   const work = await copyNew(sources, archive, records, options, run);
-  const isLookedThrough = isOld(records.lookedAt) && !options.sessionId && !options.only;
-  if (isLookedThrough) {
-    // Conversations of which only the archive is left. What it has and the index knows nothing of comes in here.
+  if (!options.sessionId && !options.only) {
     const { files, temporary } = listed(archive, run);
     for (const at of temporary) await attempt(run, at, () => removeOld(at));
     const seen = new Set(run.files);
@@ -75,7 +75,7 @@ export async function syncConversations(sources: readonly AgentSource[], options
       if (records.files.get(file) !== archived) work.push({ project, file, source: 'archive', archived, before: archived });
     }
   }
-  if (work.length > 0 || isLookedThrough) await indexWork(work, archive, isLookedThrough ? Date.now() : records.lookedAt, options, run);
+  if (work.length > 0 || records === NO_RECORDS) await indexWork(work, options, run);
   return run;
 }
 
@@ -107,10 +107,10 @@ export function ask<T>(question: (db: Database.Database) => T): T {
   try { return question(db); } finally { db.close(); }
 }
 
-const NO_RECORDS: Records = { sources: new Map(), files: new Map(), lookedAt: 0 };
+const NO_RECORDS: Records = { sources: new Map(), files: new Map() };
 /** None when they cannot be read - no index yet, or one of an older version: then every conversation is looked at. */
-function readRecords(archive: string): Records {
-  try { return ask((db) => recordsOf(db, archive)); } catch { return NO_RECORDS; }
+function readRecords(): Records {
+  try { return ask(recordsOf); } catch { return NO_RECORDS; }
 }
 
 /** Archive what the index has no record of. */
@@ -133,7 +133,6 @@ async function copyNew(sources: readonly AgentSource[], archive: string, records
         if (file && records.files.get(file) === archivedIdentity(file)) {
           run.skipped++;
         } else {
-          removeMark(archive);
           const { copied, ...archived } = await archiveConversation(source, path.join(archive, path.relative(sourceDir, source)), taken);
           run[copied ? 'copied' : 'skipped']++;
           file = archived.file;
@@ -150,14 +149,14 @@ async function copyNew(sources: readonly AgentSource[], archive: string, records
 /** What is kept of a turn once it is written. Its text is not: a first run would hold all that was ever said. */
 const whereabouts = ({ id, lineStart, lineEnd }: ConversationExchange): Indexed['turns'][number] => ({ id, lineStart, lineEnd });
 
-/** With this work done, the index has a record of every conversation that was in the archive at `lookedAt`, unless that is 0. */
-async function indexWork(work: readonly Work[], archive: string, lookedAt: number, { again, readOnly, vectorsLater, db: given }: SyncOptions, run: SyncRun): Promise<void> {
+async function indexWork(work: readonly Work[], { again, readOnly, vectorsLater, db: given }: SyncOptions, run: SyncRun): Promise<void> {
   const { initDatabase } = await import('./db.js');
   const { fillVectors, indexExchanges } = await import('./index-exchanges.js');
   const db = given ?? initDatabase();
   try {
     const written: Indexed[] = [];
-    for (const { project, file, source, archived, before, codingAgent } of work) {
+    for (const [i, { project, file, source, archived, before, codingAgent }] of work.entries()) {
+      if (again && project !== work[i - 1]?.project) console.log(`\nProcessing project: ${project} (${work.filter((w) => w.project === project).length} conversations)`);
       await attempt(run, file, async () => {
         const { exchanges, excluded, from, lastTurn } = await parseForIndex(db, file, project, { readOnly, before: again ? undefined : before });
         const turns = excluded ? [] : exchanges.filter(shouldIndexExchange);
@@ -165,18 +164,17 @@ async function indexWork(work: readonly Work[], archive: string, lookedAt: numbe
         if (indexed > 0) run.indexed++;
         run[excluded ? 'excluded' : 'read'].push(file);
         run.turns += turns.length;
-        if (excluded && readOnly) lookedAt = 0;
-        else written.push({ file, source, archived, from, turns: turns.map(whereabouts), lastTurn: excluded ? undefined : lastTurn });
+        if (turns.length > 0) run.withTurns++;
+        else if (again) console.log(`  Skipped ${path.basename(file)} (${excluded ? 'exclusion marker' : 'no exchanges'})`);
+        if (!excluded || !readOnly) written.push({ file, source, archived, from, turns: turns.map(whereabouts), lastTurn: excluded ? undefined : lastTurn });
       });
     }
     for (const conversation of written) {
       await attempt(run, conversation.file, async () => {
         if (!vectorsLater) await fillVectors(db, { archivePath: conversation.file });
-        const source = vectorsLater ? null : conversation.source;
-        if (!recordIndexed(db, { ...conversation, source })) lookedAt = 0; // another process has changed it: the next run reads it again
+        recordIndexed(db, vectorsLater ? { ...conversation, source: null } : conversation); // nothing when another process has changed it
       });
     }
-    if (lookedAt > 0 && !vectorsLater && run.errors.length === 0) setMark(db, archive, lookedAt);
   } finally {
     if (!given) db.close();
   }

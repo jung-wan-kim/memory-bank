@@ -110,7 +110,7 @@ const query = <T>(sql: string, ...args: unknown[]): T[] => {
 /** Everything in the archive as text, by path. */
 function archived(): Map<string, string> {
   const files = fs.existsSync(m.archive) ? fs.readdirSync(m.archive, { recursive: true, withFileTypes: true }) : [];
-  return new Map(files.filter((f) => f.isFile() && f.name !== '.indexed').map((f) => {
+  return new Map(files.filter((f) => f.isFile()).map((f) => {
     const file = path.join(f.parentPath, f.name);
     const bytes = fs.readFileSync(file);
     return [file, (file.endsWith('.zst') ? zlib.zstdDecompressSync(bytes) : bytes).toString()];
@@ -213,7 +213,7 @@ const MEANWHILE: Record<string, (t: Transcript, copy: string) => void> = {
   'while it grows': (t, copy) => {
     during.embedding = undefined;
     change(t, 'grows');
-    archiveConversation(t.file, copy).catch(() => {}); // by another run
+    archiveConversation(t.file, copy).catch(() => {}); // by another run, which is killed then
   },
 };
 const place = fc.nat(PLACES.length);

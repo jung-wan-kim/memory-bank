@@ -336,11 +336,11 @@ function fill(db: Db, facts: Array<Record<string, unknown>>, relations: Array<[n
   });
 }
 const keyOf = (r: Record<string, unknown>): string => JSON.stringify([sentenceKey(r.fact as string), r.scope_project]);
-/** The active facts by sentence and scope with all that is kept about them, their categories by name, and what relates them. */
-function told(db: Db) {
+/** The active facts by sentence and scope with all that is kept about them, their categories by name, and what relates them, but for those that stay here. */
+function told(db: Db, stays: (fact: Record<string, unknown>) => boolean = () => false) {
   const facts = rows(db, `SELECT f.*, d.name || '/' || c.name AS place FROM facts f LEFT JOIN ontology_categories c ON c.id = f.ontology_category_id
     LEFT JOIN ontology_domains d ON d.id = c.domain_id WHERE f.is_active = 1 ORDER BY f.id`);
-  const key = new Map(facts.map((f) => [f.id, keyOf(f)]));
+  const key = new Map(facts.filter((f) => !stays(f)).map((f) => [f.id, keyOf(f)]));
   const relations = rows(db, 'SELECT * FROM ontology_relations').filter((r) => key.has(r.source_fact_id) && key.has(r.target_fact_id))
     .map((r) => JSON.stringify([key.get(r.source_fact_id), r.relation_type, key.get(r.target_fact_id)]));
   return { facts, relations: new Set(relations.filter((r) => { const [a, , b] = JSON.parse(r) as string[]; return a !== b; })) };
@@ -355,7 +355,7 @@ describe('from one device to another and back', () => {
     const atA = factLayer(a.db);
     const sent = on(a, exportForSync);
     const mustStay = (f: Record<string, unknown>): boolean => [f.fact, f.fact_kr, f.tags].some((t) => String(t).includes(TOKEN)) || f.fact === ORDER || f.fact === BOILERPLATE;
-    const { facts: active, relations: related } = told(a.db);
+    const { facts: active, relations: related } = told(a.db, mustStay);
     const going = active.filter((f) => !mustStay(f));
     // Texts that nobody can mean as a fact (a bare ellipsis) stay too: they are counted, whatever the reason.
     expect(sent.facts + sent.withheld).toBe(active.length);

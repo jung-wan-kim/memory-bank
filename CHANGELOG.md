@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 검색
 
-- 문답을 200자 안팎의 구간으로 나눠 낱말로 찾고, 문답마다 있는 벡터와 함께 점수 하나로 순위를 매긴다. 한국어 낱말은 조사가 붙어도, 붙여 써도 찾는다. 결과에는 답이 든 구간과 그 줄 번호가 나온다. 실제 색인에서 만든 질의 282건의 수치는 [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md) 에 있다.
+- 문답을 200자 안팎의 구간으로 나눠 낱말로 찾고, 문답마다 있는 벡터와 함께 점수 하나로 순위를 매긴다. 한국어 낱말은 조사가 붙어도, 붙여 써도 찾는다. 결과에는 답이 든 구간과 그 줄 번호가 나온다. 파일 크기와 줄 수가 붙던 자리에는 문답 전체의 줄 범위가 붙는다. 실제 색인에서 만든 질의 282건의 수치는 [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md) 에 있다.
 - 한 세션에서 한 말이 몇 초 안에 다른 세션에서 찾힌다. 서버가 프롬프트를 받은 세션의 대화 파일을 따라 읽어 글부터 색인하고, 벡터는 조용해진 뒤 채운다(`MEMORY_BANK_LIVE_INDEX=0` 이면 끈다).
 - 여러 개념을 함께 찾을 때 낱말 일치와 의미 일치를 한 순위로 섞는다.
 - 색인 파일이 없으면 빈 답 대신 오류로 답하고, 빈 파일을 만들지 않는다.
@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 사실 도구와 `ask_avatar` 도 자동 추천처럼 저장소 가족의 사실을 본다. 하위 폴더와 저장소 안 worktree 에서 같은 저장소의 사실이 보인다.
 - 다른 프로젝트의 사실이 질문에 더 가까워도 자기 프로젝트의 사실을 놓치지 않는다. `ask_avatar`·관계 판정·관련 지식이 모든 프로젝트를 섞은 가까운 50개에서만 골랐다.
 - 대체된 사실에는 `[SUPERSEDED]` 를, `trace_fact` 에는 말한 날짜를 적는다. `ask_avatar` 가 근거로 드는 것은 답이 인용한 사실뿐이다. `explore_graph` 는 보여 주지 않은 것이 몇 개인지 말한다.
+- 글자까지 같은 두 문장은 모델에 묻지 않고 합친다.
 - 분류를 새로 해도 `updated_at` 이 바뀌지 않는다. 전에는 옛 사실이 최근 것으로 올라왔다.
 - 다른 기기에서 고친 문장에 옛 문장으로 판정한 관계를 붙이지 않는다. 가져오기 결과에 `endpoint-reworded` 로 센다.
 - `memory-bank tag` 는 모르는 인자와 값 없는 옵션을 거절한다. 전에는 `--set` 만 적으면 모든 태그가 지워지고, `--remove a --dry-run` 이 실제로 지웠다.
@@ -45,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 그 밖에 고친 것
 
-고친 버그 601건과 각각을 막는 시험은 [docs/verification/bugs.md](docs/verification/bugs.md) 에 있다. 이번에 새로 찾은 것 가운데 눈에 띄는 것:
+고친 버그 603건과 각각을 막는 시험은 [docs/verification/bugs.md](docs/verification/bugs.md) 에 있다. 이번에 새로 찾은 것 가운데 눈에 띄는 것:
 
 - 요약·추출·통합·동기화가 어느 순간에 끊겨도 다음 실행이 빠진 것을 채운다. 몇 단계 깊은 하위 에이전트 대화도 보관한다.
 - 옛 버전 작업자를 정리하면서 새 코드로 바뀐 폴더의 작업자까지 끝내던 것, 자동 설치가 겹쳐 `npm install` 두 개가 돌던 것, 윈도우에서 자동 설치가 실패하던 것을 고쳤다.
@@ -54,7 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 바뀐 동작
 
-- 명령의 끝 코드는 그 일의 것이다. 실패한 명령이 0 으로 끝나지 않는다. 정비 명령은 모르는 인자를 거절한다.
+- 명령의 끝 코드는 그 일의 것이다. 읽지 못한 대화가 하나라도 있으면 `sync` 와 `index` 가 1 로 끝나고 그 파일을 적는다. 전에는 말없이 0 이었다.
+- 명령은 모르는 옵션과 쓸 수 없는 값(`show --format text`, `analyze --top x`, `index --concurrency 0`)을 거절한다. 색인이 없을 때 정비 명령은 빈 색인을 만드는 대신 없다고 말하고 끝난다.
+- 동기화는 할 때마다 보관본 전체를 색인의 기록과 맞춰 본다(대화 1,191개에서 CPU 22ms). 끊긴 실행이나 겹쳐 돈 실행이 남긴 대화는 다음 동기화가 채운다. `index --cleanup` 은 색인 뒤에 자란 대화도 마저 색인한다.
+- 추출 기록이 없는 세션은 사실이 그 대화를 근거로 들고 있어도 추출이 끝난 것으로 치지 않는다.
+- `memory-bank stats` 의 요약 수는 요약을 만드는 대화만 센다. 하위 에이전트의 대화는 요약하지 않는다.
 - `logs/maintenance.jsonl` 의 줄에 `failures` 가 생기고, `sync-import.jsonl` 은 가져오기 한 번에 한 줄이다.
 - `MEMORY_BANK_SESSION_START_SPAWN=0` 이 떼어 놓고 띄우는 모든 프로그램에 듣는다.
 - `agent-sources.json` 의 `sourceDir` 은 절대 경로여야 한다. 아닌 항목은 빼고 알린다.

@@ -3,7 +3,7 @@
 git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새로 찾은 버그다. 버그마다 무엇이 잘못됐는지, 어느 시험이 막는지, 그 버그를 되살리는 변경(`test/mutants/`)의 이름을 적는다.
 되살리는 변경을 넣으면 그 시험이 실패한다. `node scripts/mutants.mjs` 가 모두 확인하고, `node scripts/mutants.mjs store --only <이름>` 이 하나를 확인한다.
 
-버그 640건 가운데 코드 경로가 지금도 있는 것은 601건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 187, 무작위 입력 381, 사례 4건이다. 되살리는 변경은 모두 1127개다(숨은 조건의 것까지).
+버그 642건 가운데 코드 경로가 지금도 있는 것은 603건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 188, 무작위 입력 382, 사례 4건이다. 되살리는 변경은 모두 1128개다(숨은 조건의 것까지).
 
 - 모든 끼어들기: 프로세스 몇 개의 걸음이 섞이는 모든 순서를 실제 코드로 돌린다. 범위는 시험에 적힌 프로세스 수와 걸음까지다.
 - 전수: 시험에 적힌 범위의 모든 경우를 돌린다.
@@ -613,6 +613,8 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-080 | 210815a | 벡터가 없는 턴이 하나라도 있으면 되풀이 질문을 하나도 찾지 못했다 | 무작위 입력 | `consolidate-runner.test.ts` the turns with the most similar questions are found among those of the project, however near others are | graph#a-turn-without-a-vector-hides-all |
 | BX-081 | 210815a | 다른 기기에서 고친 문장에 옛 문장으로 판정한 관계가 다시 붙었다 | 무작위 입력 | `sync-exchange.test.ts` a sentence changed on one is changed on the other, the later change wins, what was switched off stays off, and a relation is about the sentences it was judged by | exchange#relation-of-another-wording |
 | BX-082 |  | 분리 실행을 끈 환경에서 `sync --background` 가 띄우지 않고 띄웠다고 적었다 | 전수 | `sync.test.ts` in the background it leaves out what is due only later: less than the interval since a sync that came to its end | archive#says-it-started-what-it-did-not |
+| BX-083 |  | 1.10.0 이 만든 DB 에서 같은 사실 합치기가 `no such column: content_at` 으로 끝났다 | 전수 | `maintenance-cli.test.ts` dedupe-exact-facts --apply --counts sum ends with 0 | repair#columns-that-come-later |
+| BX-084 |  | 보관만 하고 죽은 실행이 남긴 대화를, 그때 돌던 다른 실행이 끝나면서 '모두 색인됨'으로 표시해 하루 동안 색인하지 않았다 | 무작위 입력 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing | archive#left-by-a-run-that-was-killed |
 
 ## 이제 없는 코드의 버그 39건
 

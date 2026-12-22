@@ -16,7 +16,7 @@ export async function indexConversations(concurrency = 1, noSummaries = false): 
   console.log('Scanning for conversation files...');
   const run = await syncConversations(conversationSources(), { again: true });
   await finish(run, run.files, concurrency, noSummaries);
-  console.log(`\n✅ Indexing complete! Conversations: ${run.read.length}, Exchanges: ${run.turns}`);
+  console.log(`\n✅ Indexing complete! Conversations: ${run.withTurns}, Exchanges: ${run.turns}`);
   return run;
 }
 

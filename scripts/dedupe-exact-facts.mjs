@@ -25,7 +25,7 @@ if (mode === '--apply' && counts !== 'sum' && counts !== 'keep') {
   fail('--apply needs --counts sum|keep (whether the surviving fact takes the removed facts\' confirmations — see the header)');
 }
 
-await withRepairDb('dedupe-exact-facts', args, { write: mode !== undefined }, (db) => {
+await withRepairDb('dedupe-exact-facts', args, { write: mode !== undefined, migrate: mode === '--apply' }, (db) => {
   if (mode === '--restore') {
     const table = values['--restore'];
     const { reactivated, survivorsRestored, skippedChanged } = restoreExactDedupe(db, table);
