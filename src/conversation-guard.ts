@@ -12,6 +12,7 @@ export const EXCLUSION_MARKERS: readonly string[] = [
   'Only use NO_INSIGHTS_FOUND',
   SUMMARIZER_CONTEXT_MARKER,
 ];
+export const hasExclusionMarker = (text: string): boolean => EXCLUSION_MARKERS.some((marker) => text.includes(marker));
 
 export interface GuardedConversation {
   exchanges: ConversationExchange[];
@@ -30,7 +31,7 @@ export async function parseGuarded(filePath: string, project: string, archivePat
   let excluded = false;
   let lastTurn: LinePosition | undefined;
   const exchanges = await parseConversation(filePath, project, archivePath, {
-    userText: (text) => { excluded ||= EXCLUSION_MARKERS.some((marker) => text.includes(marker)); },
+    userText: (text) => { excluded ||= hasExclusionMarker(text); },
     turnStart: (position) => { lastTurn = position; },
   }, from);
   return { exchanges, excluded, lastTurn };

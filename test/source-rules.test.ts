@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { serverEnvKind } from '../src/shared-identity.js';
-import { REPO } from './kit/world.js';
+import { machine, REPO, runNode } from './kit/world.js';
 
 /**
  * What code may not do because of where it runs. A shared server is one process for many sessions and belongs to none of
@@ -89,6 +89,28 @@ describe('no module a server loads', () => {
     // Whoever starts a server has looked at the switch, so one that runs may read it as "not off"; the backfill is a process of its own.
     expect(lost(names).filter((name) => !/^(MEMORY_BANK_SHARED_SERVER|BACKFILL_\w+)$/.test(name))).toEqual([]);
   });
+});
+
+/** What other programs of a user look up in an installed copy: hooks of other agents, a bridge to Slack, an importer of notes. */
+const USED_BY_NAME = {
+  modules: {
+    db: ['initDatabase', 'insertExchange', 'getVecQuant', 'vecParamSql', 'embeddingToVecBlob'], 'fact-db': ['insertFact', 'deactivateFact', 'insertRevision'],
+    embeddings: ['initEmbeddings', 'generateEmbedding', 'generateExchangeEmbedding'], 'fact-extractor': ['runFactExtraction'],
+    'conversation-guard': ['hasExclusionMarker'], 'session-exclusion': ['isSessionExcluded'], 'sync-export': ['exportForSync'], 'sync-import': ['importFromSync'],
+  },
+  programs: [
+    'cli/memory-bank.js', 'cli/mcp-server-wrapper.js', ...['inject-context.js', 'fact-extract-hook.js', 'fact-consolidate-hook.js', 'fact-consolidate-worker.js',
+      'session-start-maintenance.js', 'reembed-worker.js', 'sync-import-hook.js', 'sync-export-hook.js', 'dedupe-exchange-snapshots.mjs'].map((name) => `scripts/${name}`),
+  ],
+};
+it('what programs outside this repository use by name keeps its name', async () => {
+  for (const [module, names] of Object.entries(USED_BY_NAME.modules)) {
+    const there = await import(path.join(REPO, 'dist', `${module}.js`)) as Record<string, unknown>;
+    expect(names.filter((name) => typeof there[name] !== 'function'), module).toEqual([]);
+  }
+  expect(USED_BY_NAME.programs.filter((file) => !fs.existsSync(path.join(REPO, file)))).toEqual([]);
+  machine();
+  expect(runNode('scripts/sync-export-hook.js')).toMatchObject({ status: 0, err: '', out: expect.stringMatching(/^sync-export: 0 facts/) });
 });
 
 describe('in the whole source', () => {
