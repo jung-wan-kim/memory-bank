@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, vi } from 'vitest';
+import { beforeEach, describe, expect, vi } from 'vitest';
 import * as fc from 'fast-check';
 import { autoHealScopeProjects, canonicalizeProject, exchangeProjectKeys, projectsSeenFrom } from '../src/project-canon.js';
 import { clearRepoRootCache, resolveRepoRoots, scopeMatcher, WORKTREE_CONTAINERS } from '../src/project-family.js';
@@ -132,7 +132,6 @@ const spelled = (name: string, spell: (name: string) => string): string =>
   (fs.statSync(name, { throwIfNoEntry: false })?.isDirectory() ? spell(name) : name);
 
 beforeEach(clearRepoRootCache);
-afterEach(() => { vi.restoreAllMocks(); });
 
 describe('the folders of one repository', () => {
   const usersHome = fc.option(fc.nat(9), { freq: 3 });

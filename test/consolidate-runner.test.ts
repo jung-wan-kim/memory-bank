@@ -1,17 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fc from 'fast-check';
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 vi.mock('../src/llm.js', async (real) => ({ ...(await real<object>()), callHaiku: (await import('./kit/llm.js')).callHaiku }));
 import {
-  backoff, consolidateHealthPath, consolidateLockPath, healthAfter, loadConsolidateHealth, reasonToSkipConsolidation, RETRIED_AT_ONCE, waitAfter,
+  backoff, consolidateHealthPath, consolidateLockPath, healthAfter, loadConsolidateHealth, moveConsolidationTo, reasonToSkipConsolidation, RETRIED_AT_ONCE, waitAfter,
   type ConsolidateHealth,
 } from '../src/consolidate-health.js';
 import { runConsolidation } from '../src/consolidate-worker.js';
 import { initDatabase } from '../src/db.js';
 import { EMBEDDING_VERSION } from '../src/embedding-version.js';
+import { deactivateFact } from '../src/fact-db.js';
 import { setFactTags } from '../src/fact-tags.js';
 import { factTextKey } from '../src/fact-text.js';
 import { predictIntent } from '../src/intent-predictor.js';
@@ -27,7 +28,6 @@ import { emptyDb, jsonLines, machine, REPO, runNode } from './kit/world.js';
 const HOUR = 3_600_000;
 const version = ownVersion();
 beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => {}); });
-afterEach(() => { vi.useRealTimers(); });
 
 describe('the runs of the worker', () => {
   it('wait after others that ended stuck: not at all after five, then twice as long each time, and never longer than six hours: every number of them', () => {
@@ -149,17 +149,20 @@ describe('the runs of the worker', () => {
     expect(runNode('scripts/fact-consolidate-worker.js', [], { answer }).asked, 'compared again').toHaveLength(2);
   });
 
-  it('are not worth a process when nothing waits, and finding that out reads only what was stored since', () => {
+  forAll('are worth a process when a fact that is there was stored after the last one compared, and finding that out reads only what was stored since', [
+    fc.array(fc.boolean(), { maxLength: 5 }), fc.nat(5),
+  ], (areThere, compared) => {
     machine();
     const db = emptyDb();
     db.exec('CREATE INDEX IF NOT EXISTS idx_facts_active ON facts(is_active)'); // versions up to 1.7 bring it back
+    const ids = areThere.map((isThere, i) => { const id = addFact(db, { fact: `fact ${i}` }); if (!isThere) deactivateFact(db, id); return id; });
+    if (ids[compared]) moveConsolidationTo(db, ids[compared]);
     const prepare = vi.spyOn(db, 'prepare');
-    expect(reasonToSkipConsolidation(db, new Date(), version)).toBe('no pending facts');
+    const isWaiting = areThere.slice(ids[compared] ? compared + 1 : 0).includes(true);
+    expect(reasonToSkipConsolidation(db, new Date(), version)).toBe(isWaiting ? null : 'no pending facts');
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${prepare.mock.lastCall![0]}`).all(1);
     expect(plan[0]).toMatchObject({ detail: 'SEARCH facts USING INTEGER PRIMARY KEY (rowid>?)' });
-    addFact(db, { fact: 'fact 1' });
-    expect(reasonToSkipConsolidation(db, new Date(), version)).toBe(null);
-  });
+  }, { runs: 100 });
 });
 
 describe('the hook at the start of a session', () => {
@@ -229,24 +232,25 @@ describe('the hook at the start of a session', () => {
 
 describe('what a session can be told about the turns before it', () => {
   const anyPath = fc.array(fc.stringMatching(/^[\w가-힣 .+@-]{1,8}$/), { minLength: 1, maxLength: 4 }).map((parts) => `/${parts.join('/')}`);
-  const turn = fc.record({ mine: fc.boolean(), angle: fc.integer({ min: 0, max: 14 }), old: fc.boolean() });
-  const nearer = { mine: false, angle: 0, old: false };
+  const turn = fc.record({ mine: fc.boolean(), angle: fc.integer({ min: 0, max: 14 }), vector: fc.constantFrom('new', 'new', 'old', 'none') });
+  const nearer = { mine: false, angle: 0, vector: 'new' };
   forAll('the turns with the most similar questions are found among those of the project, however near others are', [
     anyPath, fc.array(turn, { maxLength: 90 }), fc.integer({ min: 1, max: 3 }), fc.constantFrom(0.8, 0.95), fc.boolean(),
   ], async (project, turns, limit, threshold, anywhere) => {
     const db = emptyDb();
     const slug = project.replace(/[^a-zA-Z0-9]/g, '-'); // what Claude Code names the folder of its transcripts
-    const all = turns.map(({ mine, angle, old }, i) => {
+    const all = turns.map(({ mine, angle, vector }, i) => {
       const id = addTurn(db, { project: mine ? slug : '-other', vector: vecAt(angle / 20, 1 + i) });
-      if (old) db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(EMBEDDING_VERSION - 1, id);
-      return { id, mine: mine || anywhere, similarity: Math.cos(angle / 20), old };
+      if (vector === 'old') db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(EMBEDDING_VERSION - 1, id);
+      if (vector === 'none') db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run(id);
+      return { id, mine: mine || anywhere, similarity: Math.cos(angle / 20), vector };
     });
-    const best = all.filter((t) => t.mine && !t.old && t.similarity >= threshold + 0.004).map((t) => t.similarity).sort((a, b) => b - a);
+    const best = all.filter((t) => t.mine && t.vector === 'new' && t.similarity >= threshold + 0.004).map((t) => t.similarity).sort((a, b) => b - a);
     const found = await detectRepeat('', anywhere ? null : project, limit, threshold, { embedding: vecAt(0), db });
     expect(found.length).toBeGreaterThanOrEqual(Math.min(limit, best.length));
     found.forEach((match, i) => {
       const t = all.find(({ id }) => id === match.exchangeId)!;
-      expect([t.mine, t.old]).toEqual([true, false]);
+      expect([t.mine, t.vector]).toEqual([true, 'new']);
       if (i < best.length) expect(Math.abs(match.similarity - best[i])).toBeLessThan(0.01);
     });
   }, { runs: 60, examples: [['/a', [...Array.from({ length: 80 }, () => nearer), { ...nearer, mine: true, angle: 3 }], 2, 0.8, false]] });

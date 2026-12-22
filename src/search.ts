@@ -583,7 +583,7 @@ export async function getKnowledgeContext(query: string, project?: string | null
   const embedding = await generateEmbedding(query, 'query');
   return look((db) => {
     const { results } = searchFactsForQuery(db, query, embedding, {
-      project: project ?? null, limit, threshold: 0.6, maxCandidates: 50, foldSameText: true,
+      project: project ?? null, limit, threshold: 0.6, foldSameText: true, maxCandidates: project ? undefined : 50, // every row passes without one
     });
     const places = placesOf(db, results.map(({ fact }) => fact));
     return {

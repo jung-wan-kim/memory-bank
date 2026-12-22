@@ -179,6 +179,30 @@
     "to": "      throw error;\n"
   },
   {
+    "id": "waits-for-what-cannot-be",
+    "bugs": [
+      "BX-079"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "by several processes at once",
+    "source": "src/db.ts",
+    "from": "db.pragma('journal_mode = WAL');\n      return;",
+    "to": "db.pragma('journal_mode = WAL');\n      if (db.pragma('journal_mode', { simple: true }) === 'wal') return;",
+    "built": true
+  },
+  {
+    "id": "a-file-for-a-database-in-memory",
+    "bugs": [
+      "BX-079"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "by several processes at once",
+    "source": "src/file-perms.ts",
+    "from": "  if (dbPath === ':memory:') return; // it has no file, and this would make one\n",
+    "to": "",
+    "built": true
+  },
+  {
     "id": "model-number-is-a-constant",
     "bugs": [
       "B0-035"
@@ -192,7 +216,8 @@
   {
     "id": "model-numbers-collide",
     "bugs": [
-      "I-store-056"
+      "I-store-056",
+      "I-text-66"
     ],
     "test": "test/exchange-store.test.ts",
     "name": "every model has a number",
@@ -272,7 +297,8 @@
     "id": "upgrade-in-pieces",
     "bugs": [
       "B0-053",
-      "I-store-077"
+      "I-store-077",
+      "I-store-040"
     ],
     "test": "test/exchange-store.test.ts",
     "name": "any number of processes",
@@ -374,7 +400,8 @@
   {
     "id": "transaction-without-an-end",
     "bugs": [
-      "B5-017"
+      "B5-017",
+      "B5-018"
     ],
     "test": "test/exchange-store.test.ts",
     "name": "what takes long is done",
@@ -385,7 +412,8 @@
   {
     "id": "no-room-between-transactions",
     "bugs": [
-      "B5-017"
+      "B5-017",
+      "B5-019"
     ],
     "test": "test/exchange-store.test.ts",
     "name": "what takes long is done",
@@ -576,7 +604,8 @@
   {
     "id": "scale-of-1.10",
     "bugs": [
-      "I-text-14"
+      "I-text-14",
+      "I-store-059"
     ],
     "test": "test/vectors.test.ts",
     "name": "no component is cut off",
@@ -587,7 +616,9 @@
   {
     "id": "scale-too-coarse",
     "bugs": [
-      "I-text-64"
+      "I-text-64",
+      "I-store-060",
+      "I-knowledge-41"
     ],
     "test": "test/vectors.test.ts",
     "name": "rounding cannot move",
@@ -627,9 +658,9 @@
       "I-process-64"
     ],
     "test": "test/vectors.test.ts",
-    "name": "a table that gets another format",
+    "name": "what the vectors are asked",
     "source": "src/vectors.ts",
-    "from": "? nothing : query();",
+    "from": "? nothing : ask();",
     "to": "? nothing : (() => { throw error; })();"
   },
   {
@@ -647,7 +678,8 @@
     "id": "empty-chunks-stay",
     "bugs": [
       "I-store-066",
-      "BX-055"
+      "BX-055",
+      "I-store-064"
     ],
     "test": "test/vectors.test.ts",
     "name": "a sparse table loses",
@@ -739,7 +771,8 @@
   {
     "id": "same-text-in-every-version",
     "bugs": [
-      "I-store-045"
+      "I-store-045",
+      "I-store-046"
     ],
     "test": "test/passages.test.ts",
     "name": "texts that differ in white space",
@@ -857,5 +890,40 @@
     "source": "src/passage-backfill.ts",
     "from": "DELETE FROM passage_texts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM passages WHERE text_id = ?)",
     "to": "DELETE FROM passage_texts WHERE id = ? AND ? > 0"
+  },
+  {
+    "id": "table-looked-at-twice",
+    "bugs": [
+      "I-text-63",
+      "I-process-64"
+    ],
+    "test": "test/vectors.test.ts",
+    "name": "a table that gets another format",
+    "source": "src/vectors.ts",
+    "from": "const ask = db.transaction(query);",
+    "to": "const ask = query;"
+  },
+  {
+    "id": "something-else-is-embedded",
+    "bugs": [
+      "I-cross-20"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "vectors with the same number",
+    "source": "src/embedding-version.ts",
+    "from": "`\\n\\nTools: ${tools.join(', ')}` : ''}`.slice(0, EMBEDDED_CHARS);",
+    "to": "`\\n\\nUsed: ${tools.join(', ')}` : ''}`.slice(0, EMBEDDED_CHARS);"
+  },
+  {
+    "id": "statement-from-the-environment",
+    "bugs": [
+      "B0-060"
+    ],
+    "test": "test/source-rules.test.ts",
+    "name": "becomes part of a statement",
+    "source": "scripts/migrate-vec-int8.mjs",
+    "from": "  ensureSchema(db);\n",
+    "to": "  ensureSchema(db);\n  if (process.env.MIGRATE_TEST_INJECT_SQL) db.exec(process.env.MIGRATE_TEST_INJECT_SQL);\n",
+    "built": true
   }
 ]

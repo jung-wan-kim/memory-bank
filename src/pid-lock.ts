@@ -42,7 +42,7 @@ function read(lock: string): LockHolder {
 }
 
 const isOwned = ({ pid, ageMs }: LockHolder): boolean =>
-  (pid === 0 ? ageMs < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
+  (pid === 0 ? Math.abs(ageMs) < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
 
 const ownName = (lock: string): string => `${lock}.${randomUUID()}.tmp`;
 

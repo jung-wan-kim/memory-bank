@@ -10,15 +10,13 @@ import { getLoadablePath } from 'sqlite-vec';
 import { afterEnd, Supervisor } from '../src/supervisor.js';
 import { LastingSession, LineSplitter, onLines } from '../src/wrapper-core.js';
 import { pass, settled, useClock } from './kit/clock.js';
-import { forAll } from './kit/property.js';
+import { everyList, forAll } from './kit/property.js';
 import { endAll, Session } from './kit/sessions.js';
-import { REPO, tempDir } from './kit/world.js';
+import { putFile, REPO, tempDir } from './kit/world.js';
 
 describe('lines', () => {
-  const texts = (signs: number): string[] => (signs === 0 ? [''] : ['', ...texts(signs - 1).flatMap((text) => [`a${text}`, `한${text}`, `\n${text}`])]);
-
   it('arrive whole however their bytes are cut, up to one that is too long: every text of up to four signs', async () => {
-    for (const text of texts(4)) {
+    for (const text of everyList(['a', '한', '\n'], 4).map((signs) => signs.join(''))) {
       const bytes = Buffer.from(text);
       const lines = text.split('\n');
       const long = lines.findIndex((line) => line.length > 2);
@@ -36,16 +34,16 @@ describe('lines', () => {
     }
   });
 
-  it('are searched once for their end, however many chunks a long one comes in', () => {
+  forAll('are searched once for their end, however many chunks a long one comes in', [fc.array(fc.nat(99), { maxLength: 400, size: 'max' })], (lengths) => {
     const split = vi.spyOn(String.prototype, 'split');
     const splitter = new LineSplitter();
-    for (let i = 0; i < 4_096; i++) splitter.push('x'.repeat(64));
+    for (const length of lengths) splitter.push('x'.repeat(length));
     const searched = split.mock.contexts.reduce((sum: number, text) => sum + String(text).length, 0);
     split.mockRestore();
-    expect(splitter.push('\n')).toEqual(['x'.repeat(4_096 * 64)]);
-    expect(searched).toBeGreaterThan(0);
-    expect(searched).toBeLessThanOrEqual(2 * 4_096 * 64);
-  });
+    const whole = lengths.reduce((sum, length) => sum + length, 0);
+    expect(splitter.push('\n').join()).toBe('x'.repeat(whole));
+    assert(searched >= whole && searched <= 2 * whole, `${searched} for ${whole}`);
+  }, { runs: 100, examples: [[Array(4_096).fill(64)]] });
 });
 
 /** What can happen between a client, the session and its servers. */
@@ -258,10 +256,7 @@ function supervise(behave: (n: number) => Behaviour) {
 }
 
 describe('the wrapper keeps a server behind the session', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    delete process.env.MEMORY_BANK_RELAY_YOUNG_MS;
-  });
+  afterEach(() => { delete process.env.MEMORY_BANK_RELAY_YOUNG_MS; });
 
   const WORKS: Behaviour = { answersIn: 10, obeysIn: 10 };
   const upTo = (max: number): fc.Arbitrary<number> => fc.integer({ min: 0, max });
@@ -356,9 +351,8 @@ describe('the wrapper as a process', () => {
 
   /** A session whose plugin folder has this program for a server. */
   function session(root: string, server: string, env: NodeJS.ProcessEnv = {}): Session {
-    fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.0.0', type: 'module' }));
-    fs.writeFileSync(path.join(root, 'dist', 'mcp-server.js'), server);
+    putFile(path.join(root, 'package.json'), JSON.stringify({ version: '1.0.0', type: 'module' }));
+    putFile(path.join(root, 'dist', 'mcp-server.js'), server);
     const own = { CLAUDE_PLUGIN_ROOT: root, MEMORY_BANK_WRAPPER_NO_NPM: '1', MEMORY_BANK_WRAPPER_POLL_MS: '100' };
     return new Session(PROGRAM, { ...process.env, ...own, ...env });
   }

@@ -4,12 +4,9 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-/**
- * Whether a process of this user has that pid. One that may not be signalled belongs to another user, so it is not
- * the one that wrote its pid into a file of this config dir.
- */
+/** Whether there is a process with that pid. One of another user (started with sudo) must not be signalled, but it is there. */
 export function isRunning(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
 /** What `ps` says about one process; '' when there is none or `ps` cannot say. */
@@ -26,7 +23,7 @@ export const startedAfter = (pid: number, time: number): boolean => Date.parse(`
 /** End a process: it is asked to, and killed when it has not gone after a while. Whether it is gone. */
 export async function endProcess(pid: number, patienceMs = 3_000): Promise<boolean> {
   for (const [signal, waitMs] of [['SIGTERM', patienceMs], ['SIGKILL', 1_000]] as const) {
-    try { process.kill(pid, signal); } catch { return true; }
+    try { process.kill(pid, signal); } catch { return !isRunning(pid); }
     for (const until = Date.now() + waitMs; Date.now() < until;) {
       await sleep(100);
       if (!isRunning(pid)) return true;

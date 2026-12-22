@@ -14,40 +14,51 @@ import { parseConversation } from '../src/parser.js';
 import { cutPendingTurns, dropUnusedPassageTexts, passageBackfillPending, recordPassageLines } from '../src/passage-backfill.js';
 import {
   asStored, isUnspaced, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_MAX_CHARS, PASSAGE_TARGET_CHARS, PASSAGE_VERSION, passageHash, passagesOfTurn,
-  passageTerms, splitPassages, writePassages,
+  passageTerms, type PassageSpan, splitPassages, writePassages,
 } from '../src/passages.js';
 import { ensureSchema } from '../src/schema.js';
 import type { Batches } from '../src/sql.js';
 import type { ConversationExchange } from '../src/types.js';
 import { explore, sharedDb } from './kit/interleave.js';
-import { forAll } from './kit/property.js';
-import { addTurn } from './kit/rows.js';
+import { everyList, forAll } from './kit/property.js';
+import { addTurn, one } from './kit/rows.js';
 import { anyText, anyTranscript, turn as aTurn } from './kit/transcript.js';
 import { emptyDb, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
 type Db = Database.Database;
-const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
 
 const anyPiece = fc.oneof(anyText, fc.string({ unit: 'binary', maxLength: 300 }),
   fc.constantFrom('\n\n', '. ', '😀'.repeat(150), '한'.repeat(400), `${'x'.repeat(279)}\uD83D ${'x'.repeat(279)}\uDE00`, '漢字を書く。'.repeat(60), 'a/b.c'.repeat(90), '\u{20000}'.repeat(200), `x${'\u{20000}'.repeat(200)}`));
+/** Whether passages hold every character that is no space, once and in order, and none is too long, empty or cut within a character. */
+const isCutWell = (text: string, passages: PassageSpan[], longest: number): boolean => [...passages, { start: text.length, end: text.length }].every(({ start, end }, i) => {
+  const [passage, before] = [text.slice(start, end), passages[i - 1]?.end ?? 0];
+  const isWhole = passage.length <= longest && passage === passage.trim() && !(/[\uD800-\uDBFF]$/.test(passage) && /^[\uDC00-\uDFFF]/.test(text.slice(end)));
+  return start >= before && text.slice(before, start).trim() === '' && isWhole && (end > start || i === passages.length);
+});
+it('every text of up to six signs is cut well, and those that differ in white space only have the same hash and the same terms', () => {
+  const termsUnder = new Map<string, string>();
+  for (const signs of everyList(['a', '가', ' ', '\n', '\u0301', '\uD83D', '\uDE00'], 6)) {
+    const text = signs.join('');
+    const [hash, terms] = [passageHash(text).toString('hex'), passageTerms(text).join()];
+    if (!isCutWell(text, splitPassages(text, 2, 3), 3) || (termsUnder.get(hash) ?? terms) !== terms) throw new Error(JSON.stringify(text));
+    termsUnder.set(hash, terms);
+  }
+}, 60_000);
 forAll('passages hold every character that is no space once and in order and every term, are not too long, and end where it is good', [
   fc.array(anyPiece, { maxLength: 8 }),
 ], (pieces) => {
   const whole = pieces.join('\n\n');
   const passages = passagesOfTurn({ userMessage: ' ', assistantMessage: whole });
-  const [text, isSpace] = [asStored(whole), (part: string) => part.trim() === ''];
-  let at = 0;
+  const text = asStored(whole);
+  expect(isCutWell(text, passages, PASSAGE_MAX_CHARS)).toBe(true);
   for (const { start, end, text: passage } of passages) {
-    expect(start >= at && isSpace(text.slice(at, start)) && passage === text.slice(start, end)).toBe(true);
-    expect(passage.length >= 1 && passage.length <= PASSAGE_MAX_CHARS && passage === passage.trim() && passage.isWellFormed()).toBe(true);
+    expect(passage === text.slice(start, end) && passage.isWellFormed()).toBe(true);
     const later = text.slice(start + PASSAGE_TARGET_CHARS / 2, start + PASSAGE_MAX_CHARS); // where the end is looked for, when the rest is too long
     const best = [/\n\s*\n/, /\n/, /\s/].find((kind) => kind.test(later));
     if (best && start + PASSAGE_MAX_CHARS < text.length) expect(/^\s*/.exec(text.slice(end))![0]).toMatch(best);
-    at = end;
   }
-  expect(isSpace(text.slice(at))).toBe(true);
   // Only a run of letters that is longer than a passage may be is cut within a word.
   const isWhole = !text.split(/[^\p{L}\p{N}\p{M}]/u).some((run) => run.length > PASSAGE_TARGET_CHARS / 2);
   if (isWhole) expect(passages.flatMap(({ text: passage }) => passageTerms(passage))).toEqual(passageTerms(text));

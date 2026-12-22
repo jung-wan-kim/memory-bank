@@ -39,7 +39,7 @@ const conversation = fc.array(act, { minLength: 1, maxLength: 14 }).map((acts) =
   const open: Array<{ id: string; at: Line }> = [];
   acts.forEach(({ kind, text, more, block, side, isObject, other }, n) => {
     const add = (role: Role, content: Array<Record<string, unknown>>, shows: string[], extra: object = {}): Line => {
-      const at = { text: line(role, content, { timestamp: TIME, isSidechain: side, uuid: `u${n}`, cwd: '/w', ...extra }).trimEnd(), shows, isMessage: true, blocks: [] as string[] };
+      const at = { text: line(role, content, { timestamp: TIME, isSidechain: side, uuid: n % 3 ? `u${n}` : undefined, cwd: '/w', ...extra }).trimEnd(), shows, isMessage: true, blocks: [] as string[] };
       lines.push(at);
       return at;
     };
@@ -89,6 +89,8 @@ async function follow(file: string, options: ConversationRangeOptions): Promise<
   return answers;
 }
 
+/** Read with every other limit there is for so short a conversation. */
+const TALK = (['user', 'assistant'] as const).map((role): Line => ({ text: line(role, `배포 😀 ${role} one`, { timestamp: TIME }).trimEnd(), shows: [`배포 😀 ${role} one`], isMessage: true, blocks: [] }));
 forAll('any range is read to its end by following what each answer says, and shows all that is in it', [
   conversation, fc.nat(16), fc.option(fc.nat(16)), fc.integer({ min: 1, max: 1500 }), fc.boolean(), fc.boolean(), fc.constantFrom('ko-KR', 'en-US', 'de-DE'),
 ], async (lines, from, to, least, full, isCompressed, locale) => {
@@ -123,7 +125,7 @@ forAll('any range is read to its end by following what each answer says, and sho
     });
   });
   const count = lines.filter((own, i) => own.isMessage && isIn(i)).length;
-  expect(whole.match(/\{#u\d+\}/g)?.length ?? 0).toBe(count);
+  expect(whole.match(/\{#(?:u|msg-)\d+\}/g)?.length ?? 0).toBe(count);
   if (count > 0) expect(whole).toContain(`(${new Date(TIME).toLocaleString(locale)})`);
   expect(whole).not.toContain('hidden');
   const isCallRead = (id: string): boolean => lines.some(({ text }, i) => text.includes(`"id":"${id}"`) && (starts[i + 1] ?? total + 1) > startLine);
@@ -142,7 +144,7 @@ forAll('any range is read to its end by following what each answer says, and sho
     if (skipTo) await read({ startLine: Number(skipTo), maxChars });
     else if (/up to character/.test(answer)) expect(answer).toMatch(/nothing follows it in the requested range/);
   }
-}, { runs: 250, timeout: 120_000 });
+}, { runs: 250, timeout: 120_000, examples: Array.from({ length: 250 }, (_, n) => [TALK, 0, null, 2 * n + 1, false, false, 'ko-KR']) });
 
 it('what one call reads of a file is bounded, says so, and names a line that is there', async () => {
   const big = 'y'.repeat(2_700_000);

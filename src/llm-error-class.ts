@@ -68,5 +68,3 @@ export function classifyLlmError(error: unknown): LlmErrorClass {
   if (OUTAGE.test(text)) return 'transient';
   return REQUEST_REJECTED.test(text) ? 'deterministic' : 'unknown';
 }
-
-export const isTransientLlmError = (error: unknown): boolean => classifyLlmError(error) === 'transient';

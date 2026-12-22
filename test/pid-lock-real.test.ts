@@ -4,8 +4,10 @@ import * as fc from 'fast-check';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { takeLock } from '../src/pid-lock.js';
 import { explore, fsModule } from './kit/interleave.js';
 import { forAll } from './kit/property.js';
+import { tempDir } from './kit/world.js';
 
 /**
  * test/pid-lock.test.ts runs the lock on a file system in memory. These two say that it stands for the real one:
@@ -44,6 +46,16 @@ describe('the lock on a real disk', () => {
     fs.rmSync(root, { recursive: true });
     expect(inMemory).toEqual([real, left]);
   }, { runs: 500 });
+
+  it('that a process of another user has is not free, unless that began after the lock was written', () => {
+    const lock = path.join(tempDir('lock'), 'l');
+    const isFree = [0, Date.now()].map((writtenAt) => {
+      fs.writeFileSync(lock, '1'); // the first process there is
+      fs.utimesSync(lock, writtenAt / 1000, writtenAt / 1000);
+      return takeLock(lock).acquired;
+    });
+    expect(isFree).toEqual([true, false]);
+  });
 
   it.each([false, true])('eight processes that find the same dead lock hold it one after the other (directory: %s)', async (directory) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-lock-'));

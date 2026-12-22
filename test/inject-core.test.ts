@@ -9,9 +9,14 @@ import path from 'node:path';
 let db: Database.Database;
 vi.mock('../src/search.js', () => ({ getSearchDb: () => db }));
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
-vi.mock('../src/fact-search.js', { spy: true });
+/** The facts whose distance was asked for one by one. */
+const measured: string[] = [];
+vi.mock('../src/fact-search.js', async (real) => {
+  const all = await real<typeof import('../src/fact-search.js')>();
+  const factVectorDistance: typeof all.factVectorDistance = (from, id, vector) => { measured.push(id); return all.factVectorDistance(from, id, vector); };
+  return { ...all, factVectorDistance };
+});
 import { parseDecisionsBlock } from '../bench/inject-bench-lib.mjs';
-import { factVectorDistance } from '../src/fact-search.js';
 import { factTextKey } from '../src/fact-text.js';
 import { computeInjectResult } from '../src/inject-core.js';
 import { appendLedger, loadLedger, resetLedger } from '../src/inject-ledger.js';
@@ -156,9 +161,8 @@ describe('which facts are selected', () => {
       const ids = put(stored, relations);
       const seeds = stored.map((one, i) => ({ ...one, active: one.active && i !== later })); // for the bench one is not there yet
       const relMargin = last === null ? null : baselineAt(last) + BASELINE_MARGIN - baselineAt(6);
-      vi.mocked(factVectorDistance).mockClear();
+      measured.length = 0;
       const { gated, lines, relGatedOut, relUnscored } = select(baselineAt(6), { relMargin, visibleFactId: (id: string) => id !== ids[later ?? -1] });
-      const measured = vi.mocked(factVectorDistance).mock.calls.map(([, id]) => id);
       const [shown, near] = [lines, gated].map((some: Array<{ fact: Fact }>) => some.map(({ fact }) => ids.indexOf(fact.id)));
       expect([new Set(shown).size, shown.length <= MAX_CONTEXT_FACTS, shown.every((i) => isVisible(seeds[i]))]).toEqual([shown.length, true, true]);
       const roots = near.slice(0, 3);
@@ -279,8 +283,6 @@ describe('the block of a prompt', () => {
       const isNamed = isOn === '1' && elapsed < 700;
       expect([context.startsWith(facts), context.slice(facts.length).includes('back then'), 'repeat_ms' in lastLine()]).toEqual([true, isNamed, isNamed]);
     }
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
   });
 
   const day = fc.integer({ min: 1, max: 9 }).map((n) => `2026-0${n}-11T08:00:00.000Z`);
@@ -349,6 +351,12 @@ describe('what a session has been shown', () => {
     await visit({ says, ledger: JSON.stringify([x, a]), told: [[x, A]] }, 4);
     await visit({ says, ledger: JSON.stringify([x, a, b, `r:1:${b}:${x}`]), told: [[x, A], [x, B]] }, 4);
     expect(seen.size).toBeGreaterThan(100);
+    // Behind the part that is shown a sentence may change as it likes.
+    db.prepare('UPDATE facts SET fact = ?').run(SENTENCES[3]);
+    const { context, ledgerKeys } = await ask('session-2');
+    appendLedger('session-2', new Set(), ledgerKeys);
+    db.exec(`UPDATE facts SET fact = fact || 'and tested'`);
+    expect([saidIn(context), (await ask('session-2')).context]).toEqual([[SENTENCES[3]], '']);
   }, 60_000);
 
   forAll('a session has a file of its own or none, what cannot be read in it takes nothing else away, and a new one removes those of a week ago',

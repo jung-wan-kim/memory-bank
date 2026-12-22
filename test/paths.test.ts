@@ -157,19 +157,22 @@ describe('the settings', () => {
     expect([LLM_WORKDIR_BASENAME, `-${other}-${LLM_WORKDIR_BASENAME}`, `-${other}-${LLM_WORKDIR_BASENAME}-docs`, `-${other}-x${LLM_WORKDIR_BASENAME}`].map((folder) => isExcludedProject(folder, []))).toEqual([true, true, false, false]);
   }, { runs: 200 });
 
-  const agent = fc.oneof({ weight: 3, arbitrary: fc.record({ name, sourceDir: name.map((text) => `/agents/${text}`) }) }, fc.constantFrom<object>({ name: 'no folder' }, { sourceDir: 7, name: 'x' }));
+  const agent = fc.record({ name, sourceDir: name.map((text) => `/agents/${text}`) });
+  const noAgent = fc.constantFrom({ name: 'no folder' }, { sourceDir: 7, name: 'x' }, { sourceDir: '/x' }, { sourceDir: '', name: 'x' }, { sourceDir: '~/x', name: 'x' }, null);
   let lists = 0;
-  forAll('name more agents, beside Claude Code, whose conversations are indexed; a list that cannot be read is told of once', [fc.array(agent, { maxLength: 4 }), fc.constantFrom('', '[', '{}'), fc.boolean()], (agents, broken, inFile) => {
+  forAll('name more agents, beside Claude Code, whose conversations are indexed; what is no agent with a folder is left out and told of once', [
+    fc.array(fc.oneof({ weight: 3, arbitrary: agent.map((one) => [one, one]) }, noAgent.map((one) => [one])), { maxLength: 4 }), fc.constantFrom('', '', '[', '{}'), fc.boolean(),
+  ], (agents, broken, inFile) => {
     const { home } = machine();
-    const text = broken ? `${broken}${' '.repeat(++lists)}` : JSON.stringify(agents);
+    const text = broken ? `${broken}${' '.repeat(++lists)}` : JSON.stringify(agents.map(([written]) => written));
     if (inFile) putFile(path.join(getIndexDir(), 'agent-sources.json'), text);
     else process.env.MEMORY_BANK_AGENT_SOURCES = text;
-    const more = broken ? [] : agents.filter((one) => 'name' in one && typeof (one as { sourceDir?: unknown }).sourceDir === 'string');
+    const more = broken ? [] : agents.flatMap(([, right]) => right ?? []);
     const lines = said(() => { for (let i = 0; i < 2; i++) expect(getAgentSources()).toEqual([{ name: 'claude-code', sourceDir: path.join(home, '.claude', 'projects') }, ...more]); });
     delete process.env.MEMORY_BANK_AGENT_SOURCES;
-    if (!broken) expect(lines).toEqual([]);
+    if (!broken && more.length === agents.length) expect(lines).toEqual([]);
+    else if (inFile) expect(lines).toEqual([expect.stringMatching(/agent-sources\.json should be a JSON list .* what is not that is left out/)]);
     else expect(lines.length).toBeLessThanOrEqual(1);
-    if (broken && inFile) expect(lines).toEqual([expect.stringMatching(/agent-sources\.json is no JSON list .* only the conversations of Claude Code are indexed/)]);
   });
 });
 

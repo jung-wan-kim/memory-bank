@@ -177,8 +177,8 @@ describe('the package', () => {
   });
   it('has commands that start the dashboard of the plugin and end that and no other', () => {
     for (const name of ['show-dashboard', 'show-memory-bank']) {
-      expect(read(`commands/${name}.md`)).toContain('node "${CLAUDE_PLUGIN_ROOT}/ui/server.cjs" &');
-      expect(read(`commands/${name}.md`)).toContain('pkill -f "ui/server.cjs"');
+      const commands = [...read(`commands/${name}.md`).matchAll(/^ *```bash\n([^`]*)```$/gm)].map(([, text]) => text.trim());
+      expect(commands).toEqual(['pkill -f "ui/server.cjs"', expect.stringContaining('node "${CLAUDE_PLUGIN_ROOT}/ui/server.cjs" &\n')]);
     }
   });
 });

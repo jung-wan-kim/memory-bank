@@ -68,6 +68,7 @@ function closeOnce(indexDir: string): void {
 
 /** Before the database is opened. Around one whose path was given the folders are somebody else's, and stay as they are. */
 export function preparePrivateDbFile(dbPath: string): void {
+  if (dbPath === ':memory:') return; // it has no file, and this would make one
   ensurePrivateFile(dbPath);
   const folder = path.dirname(dbPath);
   if (process.platform !== 'win32' && path.basename(dbPath) === 'db.sqlite' && path.basename(folder) === 'conversation-index') closeOnce(folder);

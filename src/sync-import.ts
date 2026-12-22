@@ -22,7 +22,7 @@ export const MAX_IMPORTED_CONSOLIDATED_COUNT = 100; // configurable-ok: no fact 
 
 /** Why a relation was not taken over: what happened to one of its facts, or that it contradicts what is here. */
 export type SkippedRelationReason =
-  'endpoint-refused' | 'endpoint-failed' | 'endpoint-duplicate' | 'endpoint-missing' | RelationRefusedError['reason'];
+  'endpoint-refused' | 'endpoint-failed' | 'endpoint-duplicate' | 'endpoint-missing' | 'endpoint-reworded' | RelationRefusedError['reason'];
 
 /** What became of the lines. Every line that says something is counted once, unless its row is here already. */
 const nothing = () => ({
@@ -128,8 +128,8 @@ class Intake {
   /** The facts here, and what the database was when they were read: it is asked again before each write. */
   private facts: FactsHere;
   private seen: string;
-  /** For each fact in the files: the one here with that sentence, or why there is none. */
-  private readonly placed = new Map<string, { id: string } | { reason: SkippedRelationReason }>();
+  /** For each fact in the files: which one here that is, and whether it has another sentence here, or why there is none. */
+  private readonly placed = new Map<string, { id: string; isReworded?: boolean } | { reason: SkippedRelationReason }>();
 
   constructor(private readonly db: Database.Database, private readonly folder: string, private readonly result: SyncImport) {
     this.seen = this.state();
@@ -279,12 +279,15 @@ class Intake {
           if (line.ontology_category_id && !category) result.detachedCategoryRefs++;
         }
       }
-      placed.set(id, { id: found.id });
+      placed.set(id, { id: found.id, isReworded: keyOf(this.facts.get(found.id)!) !== keyOf(line) });
       if (found.is !== 'here') result[COUNTER[found.is]]++;
     }
   }
 
-  /** The relations between the facts here that have the sentences of the two in the file. */
+  /**
+   * The relations between the facts here that have the sentences of the two in the file. They were judged by those:
+   * between others only SUPERSEDES holds, which is about the times.
+   */
   takeRelations(): void {
     const { db, placed, result } = this;
     const known = new Set(db.prepare('SELECT id FROM ontology_relations').pluck().all() as string[]);
@@ -310,6 +313,7 @@ class Intake {
       if ('reason' in source) skip(source.reason);
       else if ('reason' in target) skip(target.reason);
       else if (source.id === target.id) skip('endpoint-duplicate');
+      else if ((source.isReworded || target.isReworded) && row.relation_type !== 'SUPERSEDES') skip('endpoint-reworded');
       else try {
         if (add.immediate(row, source.id, target.id)) result.newRelations++;
       } catch (error) {
@@ -336,7 +340,7 @@ function tell(r: SyncImport): void {
       `instruction-like row(s), that is facts, ontology names and reasons of relations (${r.rejectedInstructionLikeSamples.join(', ')})`],
     [r.rejectedJunk, 'rejected_validity', r.rejectedJunk, 'row(s) that say nothing (template residue, prompt example, session environment)'],
     [r.malformedLines, 'malformed_lines', r.malformedLinesByFile, `unreadable line(s) (${counts(r.malformedLinesByFile)})`],
-    [r.skippedRelations, 'skipped_relations', r.skippedRelationReasons, `relation(s) whose fact is not here (${counts(r.skippedRelationReasons)})`],
+    [r.skippedRelations, 'skipped_relations', r.skippedRelationReasons, `relation(s) whose fact is not here, or not with that sentence (${counts(r.skippedRelationReasons)})`],
     [r.duplicateFacts, 'duplicate_facts', r.duplicateFacts, 'fact(s) whose sentence is already here under another id'],
     [r.inactiveHere, 'inactive_here', r.inactiveHere, 'fact(s) that are switched off on this device only'],
     [r.foldedCategories, 'folded_categories', r.foldedCategories, "fact(s) stored as 'knowledge' (category outside the five names)"],

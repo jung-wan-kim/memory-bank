@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import * as fc from 'fast-check';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
@@ -14,10 +14,9 @@ import { takeSyncLock } from '../src/sync-lock.js';
 import { shortConfig, talk } from './kit/daemon.js';
 import { forAll } from './kit/property.js';
 import { line, turn } from './kit/transcript.js';
-import { machine, type Machine } from './kit/world.js';
+import { machine, putFile, type Machine } from './kit/world.js';
 
 beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
-afterEach(() => { vi.restoreAllMocks(); });
 
 const uuid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const until = async (what: string, isSo: () => boolean): Promise<void> => {
@@ -104,8 +103,7 @@ it.each([['in the database of the server', {}, true], ['in another one', { TEST_
     const { dir, socket } = shortConfig();
     process.env.MEMORY_BANK_CONFIG_DIR = dir;
     const transcript = path.join(m.projects, '-p', `${uuid(1)}.jsonl`);
-    fs.mkdirSync(path.dirname(transcript), { recursive: true });
-    fs.writeFileSync(transcript, turn('a question apricot', 'an answer'));
+    putFile(transcript, turn('a question apricot', 'an answer'));
     const daemon = startInjectDaemon();
     await vi.waitFor(() => expect(daemon.owning()).toBe(true));
     const stdin = JSON.stringify({ prompt: '응', cwd: '/p', session_id: uuid(1), transcript_path: transcript });

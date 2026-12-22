@@ -55,6 +55,13 @@ describe.each([['file', false], ['directory', true]])('a lock that is a %s: ever
     }
   });
 
+  it('left behind while the clock was ahead: the next one gets it all the same', async () => {
+    for (const files of [lockWith(directory, '99'), unnamed(directory)]) {
+      await explore({ files: { '/run': null, ...files }, writtenAt: NOW + 10_800_000, nowMs: NOW, processes: [process(13)],
+        atEnd: ({ done }) => { expect(done.get(13)).toBe('worked'); } });
+    }
+  });
+
   it.each([
     ['another process', lockWith(directory, '77'), NOW - 1_000],
     ['an older build that is about to write its pid', unnamed(directory), NOW - 1_000],

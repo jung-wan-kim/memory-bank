@@ -68,7 +68,7 @@ import { conversationSources, syncConversations } from '../src/sync.js';
 import { during, embedded } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
 import { line, turn } from './kit/transcript.js';
-import { jsonLines, machine, REPO, type Machine } from './kit/world.js';
+import { jsonLines, machine, putFile, REPO, type Machine } from './kit/world.js';
 
 vi.setConfig({ testTimeout: 240_000, hookTimeout: 240_000 }); // on a busy machine: a test that is cut off goes on, and into the next one
 const uuid = (n: number): string => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
@@ -96,13 +96,10 @@ afterEach(() => {
   during.embedding = undefined;
   for (const name of ['CONVERSATION_SEARCH_EXCLUDE_PROJECTS', 'MEMORY_BANK_AGENT_SOURCES', 'MEMORY_BANK_SYNC_MIN_INTERVAL_S']) delete process.env[name];
   for (const [name] of ENDPOINT) delete process.env[name];
-  vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 function put(file: string, content: string, seconds = clock += 10): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content);
+  putFile(file, content);
   fs.utimesSync(file, seconds, seconds);
 }
 const query = <T>(sql: string, ...args: unknown[]): T[] => {

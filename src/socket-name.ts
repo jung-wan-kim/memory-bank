@@ -35,10 +35,7 @@ export function keepName(server: net.Server, socket: string, onBound: () => void
     lock?.release();
     lock = null;
   };
-  const owning = (): boolean => {
-    const there = server.listening && made ? socketIdentity(socket) : null;
-    return there !== null && there.ino === made?.ino && there.ctimeMs === made.ctimeMs;
-  };
+  const owning = (): boolean => server.listening && made !== null && socketIdentity(socket)?.id === made.id;
   const take = async (): Promise<void> => {
     if (!lock) {
       if (await probeSocket(socket) === 'alive') return;

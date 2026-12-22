@@ -26,8 +26,8 @@ import { requeueZeroMarkers, restoreZeroMarkers, surveyZeroMarkers } from '../sr
 import { numberSetting } from '../scripts/lib/repair.mjs';
 import { during, generateEmbedding as embed, placed, vectorOf } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
-import { addRevision, addRow, change, get, insertRaw, list, mostly, onDisk, type Row } from './kit/raw.js';
-import { addFact, addTurn, day, factLayer, factOf, vecAt } from './kit/rows.js';
+import { addRevision, addRow, change, insertRaw, list, mostly, onDisk, type Row } from './kit/raw.js';
+import { addFact, addTurn, day, factLayer, factOf, one as get, vecAt } from './kit/rows.js';
 import { diesAt, joinedAt, watched as statements } from './kit/steps.js';
 import { emptyDb, jsonLines, machine, runNode, tempDir } from './kit/world.js';
 

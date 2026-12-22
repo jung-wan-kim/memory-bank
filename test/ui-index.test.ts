@@ -251,7 +251,6 @@ describe('the server', () => {
     expect(JSON.parse((await ask('/api/replacement-os/profile', { headers: { cookie } }, publicPort)).text)).toMatchObject({ quota: { used: 0, limit: 200 }, model: {} });
     for (let i = 0; i < 5; i++) expect(await login('nope', '2.2.2.2')).toMatchObject({ status: 200, text: '{"ok":false,"error":"invalid_password"}', cookie: '' });
     expect([(await login('1234', '2.2.2.2')).status, (await login('1234', '3.3.3.3')).status]).toEqual([429, 200]);
-    vi.unstubAllEnvs();
     server.kill();
     await once(server, 'exit');
   });

@@ -10,6 +10,9 @@ import { unit, vectorOf } from './embeddings.js';
 /** The n-th day of these tests. */
 export const day = (n: number): string => new Date(Date.UTC(2026, 2, 1) + n * 86_400_000).toISOString();
 
+/** The first value of the first row, undefined when there is none. */
+export const one = (db: Database.Database, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
+
 /** A vector `angle` radians away from the first axis, towards axis `towards`: for tests that decide what is near. */
 export const vecAt = (angle: number, towards = 1): number[] =>
   unit(Array.from({ length: 384 }, (_, i) => (i === 0 ? Math.cos(angle) : i === towards ? Math.sin(angle) : 0)));

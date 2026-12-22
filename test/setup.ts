@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 
 /**
  * Isolation every test file starts from (vitest `setupFiles`).
@@ -24,11 +24,11 @@ import { afterAll, beforeEach } from 'vitest';
  *    test starts runs in its own process and ends with it. The shared server is a
  *    detached process that outlives the test that started it — only the tests of
  *    the shared server turn it on, with a config dir and an idle time of their own
- *    (test/helpers/shared-harness.ts).
+ *    (test/kit/sessions.ts).
  *
- * The defaults are put back before every test: test files delete these
- * variables in their own afterEach, and the next test must not fall through
- * to the real home.
+ * The defaults are put back before every test: tests change and delete these
+ * variables, and the next one must not fall through to the real home. What a
+ * test fakes is undone after it, by vitest.config.ts and, for the clock, here.
  */
 
 const CLOSED_LLM_BASE_URL = 'http://127.0.0.1:9';
@@ -66,6 +66,7 @@ process.env.ANTHROPIC_BASE_URL = process.env.MEMORY_BANK_TEST_LLM_BASE_URL || CL
 applyDefaults();
 
 beforeEach(applyDefaults);
+afterEach(() => { vi.useRealTimers(); });
 
 // A file whose tests never wait for anything would hear what vitest says only at its end, and vitest gives up after a minute.
 beforeEach(() => new Promise<void>((resolve) => { setImmediate(resolve); }));

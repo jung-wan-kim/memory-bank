@@ -12,15 +12,10 @@ export interface ParseObserver {
 }
 
 /** A line of a transcript that is a message. */
-interface Entry {
+interface Entry extends Pick<ConversationExchange, 'parentUuid' | 'isSidechain' | 'sessionId' | 'cwd' | 'gitBranch'> {
   type: string;
   message: { role: string; content: unknown };
   timestamp?: string;
-  parentUuid?: string;
-  isSidechain?: boolean;
-  sessionId?: string;
-  cwd?: string;
-  gitBranch?: string;
   version?: string;
   thinkingMetadata?: { level?: string; disabled?: boolean; triggers?: unknown[] };
 }

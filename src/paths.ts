@@ -36,8 +36,14 @@ export function getAgentSources(): AgentSource[] {
   const [where, text] = process.env.MEMORY_BANK_AGENT_SOURCES ? ['MEMORY_BANK_AGENT_SOURCES', process.env.MEMORY_BANK_AGENT_SOURCES]
     : [file, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]'];
   let more: AgentSource[] = [];
-  try { more = (JSON.parse(text) as AgentSource[]).filter(({ name, sourceDir }) => typeof name === 'string' && typeof sourceDir === 'string'); } catch {
-    if (!told.has(where)) console.error(`[memory-bank] ${where} is no JSON list of {"name", "sourceDir"}: only the conversations of Claude Code are indexed`);
+  let isRight = false;
+  try {
+    const all = JSON.parse(text) as Array<Partial<AgentSource> | null>;
+    more = all.filter((one): one is AgentSource => typeof one?.name === 'string' && path.isAbsolute(String(one.sourceDir)));
+    isRight = more.length === all.length;
+  } catch { /* no list at all */ }
+  if (!isRight && !told.has(where)) {
+    console.error(`[memory-bank] ${where} should be a JSON list of {"name", "sourceDir": an absolute path}: what is not that is left out`);
     told.add(where);
   }
   return [{ name: 'claude-code', sourceDir: path.join(os.homedir(), '.claude', 'projects') }, ...more];

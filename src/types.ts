@@ -75,7 +75,6 @@ export interface MultiConceptResult {
 
 export type FactCategory = 'decision' | 'preference' | 'pattern' | 'knowledge' | 'constraint';
 export type FactScopeType = 'global' | 'project';
-export type FactRelation = 'DUPLICATE' | 'CONTRADICTION' | 'EVOLUTION' | 'INDEPENDENT';
 
 export interface Fact {
   id: string;
@@ -115,12 +114,6 @@ export interface ExtractedFact {
   category: FactCategory;
   scope_type: FactScopeType;
   confidence: number;
-}
-
-export interface ConsolidationResult {
-  relation: FactRelation;
-  merged_fact: string;
-  reason: string;
 }
 
 export interface OntologyDomain {
@@ -165,13 +158,3 @@ export interface AvatarResponse {
   }>;
 }
 
-export interface DomainTree {
-  domain: OntologyDomain;
-  categories: Array<{
-    category: OntologyCategory;
-    /** Active facts of the category, most confirmed first — at most the caller's per-category cap. */
-    facts: Fact[];
-    /** Active facts in the category, whatever was loaded into `facts`. */
-    factCount: number;
-  }>;
-}

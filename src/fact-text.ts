@@ -8,9 +8,9 @@ import type { Fact } from './types.js';
 export const FACT_CHAR_CAP = 160; // configurable-ok: measured
 export const truncateFact = (text: string): string => clip(oneLine(text), FACT_CHAR_CAP);
 
-/** Facts with the same sentence have the same key: it is stored under several ids, and is to be shown once. */
+/** Facts that are shown as the same sentence have the same key: it is stored under several ids, and is to be shown once. */
 export const factTextKey = ({ fact }: Pick<Fact, 'fact'>): string =>
-  `t:${createHash('sha1').update(sentenceKey(fact)).digest('hex').slice(0, 16)}`;
+  `t:${createHash('sha1').update(sentenceKey(truncateFact(fact))).digest('hex').slice(0, 16)}`;
 
 /** The day a sentence was said, or the first and the last that it can have been: a row keeps its age when its sentence changes. */
 export function saidOn({ statement_window, content_at, created_at }: Pick<Fact, 'statement_window' | 'content_at' | 'created_at'>): string {

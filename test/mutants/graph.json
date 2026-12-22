@@ -1,156 +1,1751 @@
 [
-  {"id": "later-is-the-one-looked-at", "bugs": ["B3-064"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "  if (ordered) return ordered;", "to": "  if (ordered) return { ...ordered, older: ordered.older.id === driver.id ? ordered.newer : ordered.older, newer: driver };"},
-  {"id": "merge-in-pieces", "bugs": ["B3-066"], "test": "test/consolidate-merge.test.ts", "name": "is applied whole and once", "source": "src/consolidator.ts", "from": "  return db.transaction(() => {\n    const older = getActiveFact", "to": "  return ({ transaction: (work: () => { rewritten: boolean; withoutKorean: boolean } | null) => ({ immediate: work }) }).transaction(() => {\n    const older = getActiveFact"},
-  {"id": "confirmations-lost", "bugs": ["B3-067"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "Math.max(1, gone.consolidated_count ?? 1)", "to": "1"},
-  {"id": "sources-lost", "bugs": ["B3-067"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "add_source_exchange_ids: gone.source_exchange_ids", "to": "add_source_exchange_ids: []"},
-  {"id": "korean-lost", "bugs": ["B4-041"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "(taken ? db.transaction(() => getFactKorean(db, from.id))() : null)", "to": "null"},
-  {"id": "pair-as-it-was", "bugs": ["B4-047", "I-knowledge-44"], "test": "test/consolidate-merge.test.ts", "name": "is applied whole and once", "source": "src/consolidator.ts", "from": "    const older = getActiveFact(db, pair.older.id);\n    const newer = getActiveFact(db, pair.newer.id);", "to": "    const { older, newer } = pair;"},
-  {"id": "sentence-as-it-was", "bugs": ["B5-002"], "test": "test/consolidate-merge.test.ts", "name": "nothing they hold is lost", "source": "src/consolidator.ts", "from": "  for (const id of pendingFacts(db, FACTS_PER_RUN)) {\n    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n    try {\n      // As it is now: an earlier comparison may have switched it off or given it another sentence.\n      const fact = getActiveFact(db, id);", "to": "  const read = new Map(pendingFacts(db, FACTS_PER_RUN).map((id) => [id, getActiveFact(db, id)]));\n  for (const id of read.keys()) {\n    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n    try {\n      const fact = getActiveFact(db, id) && read.get(id);"},
-  {"id": "overlap-is-an-order", "bugs": ["B5-105"], "test": "test/consolidate-merge.test.ts", "name": "decides nothing when the evidence", "source": "src/fact-chronology.ts", "from": "const overlap = x.first <= y.last && y.first <= x.last;", "to": "const overlap = false;"},
-  {"id": "offsets-are-ignored", "bugs": ["B5-105"], "test": "test/consolidate-merge.test.ts", "name": "does not depend on how a time is written", "source": "src/fact-chronology.ts", "from": "  return Date.parse(/[zZ]|[+-]\\d\\d:?\\d\\d$/.test(iso) ? iso : iso + 'Z');", "to": "  return Date.parse(iso.replace(/[zZ]$|[+-]\\d\\d:?\\d\\d$/, '') + 'Z');"},
-  {"id": "order-as-it-was", "bugs": ["B5-106"], "test": "test/consolidate-merge.test.ts", "name": "is applied whole and once", "source": "src/consolidator.ts", "from": "    if (order.newer.id !== newer.id || order.uncertain !== pair.uncertain) return null;\n", "to": ""},
-  {"id": "any-sentence-of-the-model", "bugs": ["B2-074"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "  const reason = rejectReason(text) ?? secretRejectReason(text);", "to": "  const reason = null as string | null;"},
-  {"id": "any-relation", "bugs": ["I-knowledge-30"], "test": "test/consolidate-merge.test.ts", "name": "changes nothing, and stops nothing", "source": "src/consolidator.ts", "from": "  if (!said || !relation) return null;", "to": "  if (!said) return null;"},
-  {"id": "sentence-is-a-text", "bugs": ["I-knowledge-31"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "typeof value === 'string' ? value.trim() : ''", "to": "(value as string | undefined)?.trim() ?? ''"},
-  {"id": "one-revision", "bugs": ["I-knowledge-32"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/fact-db.ts", "from": "    insertRevision(db, { fact_id: id, previous_fact: before.fact as string, new_fact: fact, reason: changes.reason ?? null, source_exchange_id: null }, at);\n", "to": ""},
-  {"id": "tags-lost", "bugs": ["I-knowledge-33"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "      keepTags(db, stays.id, gone, sentence);\n", "to": ""},
-  {"id": "relations-lost", "bugs": ["I-knowledge-34"], "test": "test/consolidate-merge.test.ts", "name": "what was judged by the sentence that is left stays", "source": "src/consolidator.ts", "from": "      moveRelations(db, gone.id, stays.id);\n", "to": ""},
-  {"id": "circle-by-merging", "bugs": ["I-knowledge-36"], "test": "test/consolidate-merge.test.ts", "name": "what was judged by the sentence that is left stays", "source": "src/ontology-db.ts", "from": "    if (order.uncertain || order.newer.id !== later || supersedes(db, earlier, later)) {", "to": "    if (false) {"},
-  {"id": "first-asked-is-first", "bugs": ["I-knowledge-35"], "test": "test/consolidate-merge.test.ts", "name": "is one answer whatever is asked first", "source": "src/fact-chronology.ts", "from": "(x.first === y.first && a.id < b.id)", "to": "x.first === y.first"},
-  {"id": "same-sentence-asked", "bugs": ["I-knowledge-09"], "test": "test/consolidate-merge.test.ts", "name": "is not needed for the same sentence", "source": "src/consolidator.ts", "from": "  if (sentenceKey(older.fact) === sentenceKey(newer.fact)) {", "to": "  if (false) {"},
-  {"id": "unordered-not-asked", "bugs": ["I-knowledge-39"], "test": "test/consolidate-merge.test.ts", "name": "decides nothing when the evidence", "source": "src/consolidator.ts", "from": "  return other ? orderFacts(db, driver, other.fact) : null;", "to": "  return null;"},
-  {"id": "unordered-overwrites", "bugs": ["I-knowledge-39"], "test": "test/consolidate-merge.test.ts", "name": "decides nothing when the evidence", "source": "src/consolidator.ts", "from": " || (pair.uncertain && verdict.relation !== 'DUPLICATE')", "to": ""},
-  {"id": "question-of-prose", "bugs": ["I-knowledge-45"], "test": "test/consolidate-merge.test.ts", "name": "is asked for in two lines", "source": "src/consolidator.ts", "from": "  `Existing fact: ${JSON.stringify(existingFact)}\\nNew fact: ${JSON.stringify(newFact)}`;", "to": "  `Existing fact: \"${existingFact}\"\\nNew fact: \"${newFact}\"`;"},
-  {"id": "window-not-kept", "bugs": ["B5-107"], "test": "test/consolidate-merge.test.ts", "name": "is applied whole and once", "source": "src/consolidator.ts", "from": "saveStatementWindow(db, stays.id, order.window);", "to": "raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);"},
-  {"id": "content-time-not-raised", "bugs": ["B4-046"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "    else if (!order.uncertain) raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);\n", "to": ""},
-  {"id": "sentence-nobody-can-see", "bugs": ["BX-015"], "test": "test/consolidate-merge.test.ts", "name": "leaves the fact the rule names", "source": "src/consolidator.ts", "from": "  if (!/[\\p{L}\\p{N}]/u.test(text)) return null;", "to": "  if (text === '') return null;"},
-  {"id": "category-of-the-old-sentence", "bugs": ["I-cross-12"], "test": "test/consolidate-merge.test.ts", "name": "what was judged by the sentence that is left stays", "source": "src/consolidator.ts", "from": "    if (wording) judgeAgain(db, stays.id);\n", "to": ""},
-  {"id": "relations-of-the-other-sentence", "bugs": ["I-cross-12"], "test": "test/consolidate-merge.test.ts", "name": "what was judged by the sentence that is left stays", "source": "src/consolidator.ts", "from": "      if (wording && sentence !== gone.fact) judgeAgain(db, gone.id); // so nothing judged by its sentence goes along\n", "to": ""},
-  {"id": "vector-of-any-model", "bugs": ["I-cross-14"], "test": "test/consolidate-drain.test.ts", "name": "the same fact in the other language", "source": "src/consolidator.ts", "from": "  if (isCurrent && fact.embedding) return fact;", "to": "  if (fact.embedding) return fact;"},
-  {"id": "passed-over-without-a-vector", "bugs": ["I-cross-14"], "test": "test/consolidate-drain.test.ts", "name": "the same fact in the other language", "source": "src/consolidator.ts", "from": "  const driver = await withCurrentVectors(db, fact);", "to": "  const driver = await withCurrentVectors(db, fact).catch(() => null);\n  if (!driver) return;"},
-  {"id": "korean-vector-as-it-was", "bugs": ["I-cross-14"], "test": "test/consolidate-drain.test.ts", "name": "the same fact in the other language", "source": "src/consolidator.ts", "from": "    if (renewed && ofKorean) putVector(db, 'vec_facts_kr', fact.id, ofKorean);\n", "to": ""},
-  {"id": "older-versions-pass-over", "bugs": ["I-cross-15"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/consolidate-health.ts", "from": " OR (created_at, id) < (SELECT created_at, id FROM next))", "to": " OR 1)"},
-  {"id": "no-budget", "bugs": ["B1-044"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/consolidator.ts", "from": "    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n", "to": ""},
-  {"id": "budget-of-answers", "bugs": ["B1-053"], "test": "test/consolidate-drain.test.ts", "name": "a fact is passed over only for", "source": "src/consolidator.ts", "from": "  run.haikuCalls++;\n  const response = await callHaiku(CONSOLIDATION_SYSTEM_PROMPT, buildConsolidationPrompt(older.fact, newer.fact))\n    .catch((error: unknown) => { throw new LlmCallError(error); });", "to": "  const response = await callHaiku(CONSOLIDATION_SYSTEM_PROMPT, buildConsolidationPrompt(older.fact, newer.fact))\n    .catch((error: unknown) => { throw new LlmCallError(error); });\n  run.haikuCalls++;"},
-  {"id": "every-failure-is-a-call", "bugs": ["B3-068"], "test": "test/consolidate-drain.test.ts", "name": "an error of this program holds it", "source": "src/consolidator.ts", "from": "      run.lastError = failureOf(db, id, error);", "to": "      run.haikuCalls++;\n      run.lastError = failureOf(db, id, error);"},
-  {"id": "scopes-mixed", "bugs": ["B1-045"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/fact-search.ts", "from": "...(korean ? [korean] : [])], scope_type, projects,", "to": "...(korean ? [korean] : [])], 'all', projects,"},
-  {"id": "position-not-kept", "bugs": ["B1-048"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/consolidator.ts", "from": "      moveConsolidationTo(db, id);\n    } catch (error) {", "to": "    } catch (error) {"},
-  {"id": "failure-is-passed-over", "bugs": ["B1-049", "B1-056"], "test": "test/consolidate-drain.test.ts", "name": "a fact is passed over only for", "source": "src/consolidator.ts", "from": "      if (run.lastError.held) break;\n", "to": ""},
-  {"id": "unknown-is-its-own-fault", "bugs": ["B1-056"], "test": "test/consolidate-drain.test.ts", "name": "a fact is passed over only for", "source": "src/consolidator.ts", "from": "kind === 'deterministic' ? refuse.get(factId) as number : 0", "to": "kind === 'transient' ? 0 : refuse.get(factId) as number"},
-  {"id": "refusals-never-end", "bugs": ["B1-055"], "test": "test/consolidate-drain.test.ts", "name": "a fact is passed over only for", "source": "src/consolidator.ts", "from": "held: refusals < MAX_REFUSALS", "to": "held: true"},
-  {"id": "own-error-is-the-facts", "bugs": ["B1-061"], "test": "test/consolidate-drain.test.ts", "name": "an error of this program holds it", "source": "src/consolidator.ts", "from": "classifyLlmError(error) : 'internal'", "to": "classifyLlmError(error) : 'deterministic'"},
-  {"id": "nonsense-stops-it", "bugs": ["B1-054"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/consolidator.ts", "from": "  if (!said || !relation) return null;", "to": "  if (!said || !relation) throw new Error('no verdict');"},
-  {"id": "position-is-a-time", "bugs": ["B1-050", "B4-044", "I-process-49", "I-process-50"], "test": "test/consolidate-drain.test.ts", "name": "whatever times they carry", "source": "src/consolidate-health.ts", "from": "AND rowid > COALESCE(\n  (SELECT rowid FROM facts WHERE id = (SELECT value FROM fts_meta WHERE key = '${POSITION}')), 0)`;", "to": "AND created_at > COALESCE(\n  (SELECT created_at FROM facts WHERE id = (SELECT value FROM fts_meta WHERE key = '${POSITION}')), '')`;"},
-  {"id": "begins-yesterday", "bugs": ["B1-051"], "test": "test/consolidate-drain.test.ts", "name": "at the first fact that had still to be compared", "source": "src/consolidate-health.ts", "from": "  const since = theirs?.createdAt ?? process.env.LAST_CONSOLIDATED_AT;", "to": "  const since = theirs?.createdAt ?? process.env.LAST_CONSOLIDATED_AT ?? new Date(Date.now() - 86_400_000).toISOString();"},
-  {"id": "broken-position-unsaid", "bugs": ["B4-045"], "test": "test/consolidate-drain.test.ts", "name": "at the first fact that had still to be compared", "source": "src/consolidate-health.ts", "from": "problem: 'unexpected shape' }", "to": "problem: null }"},
-  {"id": "other-language-not-looked-for", "bugs": ["B3-071"], "test": "test/consolidate-drain.test.ts", "name": "the same fact in the other language", "source": "src/fact-search.ts", "from": ", ...(korean ? [korean] : [])]", "to": "]"},
-  {"id": "limit-unsaid", "bugs": ["B3-063"], "test": "test/consolidate-drain.test.ts", "name": "says when a search ended", "source": "src/consolidator.ts", "from": "  if (truncated) run.cappedSearches++;\n", "to": ""},
-  {"id": "no-worker-lock", "bugs": ["B1-043"], "test": "test/consolidate-runner.test.ts", "name": "are one at a time", "source": "scripts/fact-consolidate-worker.js", "from": "if (lock.taken) await", "to": "if (lock) await", "built": true},
-  {"id": "state-in-one-place", "bugs": ["I-process-39"], "test": "test/consolidate-runner.test.ts", "name": "are one at a time", "source": "src/consolidate-health.ts", "from": "path.join(path.dirname(getDbPath()), ...names)", "to": "path.join(process.env.MEMORY_BANK_CONFIG_DIR ?? '', 'conversation-index', ...names)", "built": true},
-  {"id": "delivery-forgotten", "bugs": ["B3-024"], "test": "test/consolidate-runner.test.ts", "name": "what it shows is what it remembers", "source": "scripts/fact-consolidate-hook.js", "from": "  outcome = { injected: 0, ...outcome, status: 'error', reason: undefined, error: head(messageOf(error), 300) };", "to": "  outcome = { injected: 0, status: 'error', error: head(messageOf(error), 300) };", "built": true},
-  {"id": "shown-not-remembered", "bugs": ["B2-073"], "test": "test/consolidate-runner.test.ts", "name": "what it shows is what it remembers", "source": "scripts/fact-consolidate-hook.js", "from": "shown.flatMap((fact) => [fact.id, factTextKey(fact)])", "to": "[]", "built": true},
-  {"id": "count-is-a-confirmation", "bugs": ["B5-116"], "test": "test/consolidate-runner.test.ts", "name": "what it shows is what it remembers", "source": "scripts/fact-consolidate-hook.js", "from": "(consolidated count: ${fact.consolidated_count})", "to": "(${fact.consolidated_count}x confirmed)", "built": true},
-  {"id": "row-of-failures-goes-on", "bugs": ["B3-069"], "test": "test/consolidate-runner.test.ts", "name": "leave one line for a failure", "source": "src/consolidate-health.ts", "from": "  const before = progressed ? null : previous;", "to": "  const before = previous;"},
-  {"id": "never-waits", "bugs": ["B3-069"], "test": "test/consolidate-runner.test.ts", "name": "not at all after five", "source": "src/consolidate-health.ts", "from": "  failures <= RETRIED_AT_ONCE ? 0 :", "to": "  failures >= 0 ? 0 :"},
-  {"id": "broken-record-unsaid", "bugs": ["B3-070"], "test": "test/consolidate-runner.test.ts", "name": "do not read a broken record", "source": "src/consolidate-health.ts", "from": "problem: 'unexpected shape' }", "to": "problem: null }"},
-  {"id": "waits-after-an-update", "bugs": ["B3-070"], "test": "test/consolidate-runner.test.ts", "name": "not at all after five", "source": "src/consolidate-health.ts", "from": " || health.pluginVersion !== pluginVersion", "to": ""},
-  {"id": "waits-for-any-time", "bugs": ["B4-043"], "test": "test/consolidate-runner.test.ts", "name": "not at all after five", "source": "src/consolidate-health.ts", "from": "  return wait <= LONGEST_WAIT_MS ? 'running' : 'unbelievable';", "to": "  return 'running';"},
-  {"id": "unreadable-record-not-logged", "bugs": ["B3-070"], "test": "test/consolidate-runner.test.ts", "name": "do not read a broken record", "source": "src/consolidate-worker.ts", "from": "  if (problem) log(`worker: health record unreadable", "to": "  if (false) log(`worker: health record unreadable"},
-  {"id": "unusable-position-not-logged", "bugs": ["B4-045"], "test": "test/consolidate-runner.test.ts", "name": "do not read a broken record", "source": "src/consolidate-worker.ts", "from": "    if (unusable) log(", "to": "    if (false) log("},
-  {"id": "position-lost-unsaid", "bugs": ["B4-040"], "test": "test/consolidate-runner.test.ts", "name": "leave one line for a failure", "source": "src/consolidator.ts", "from": "      moveConsolidationTo(db, id);\n    } catch (error) {", "to": "      try { moveConsolidationTo(db, id); } catch { /* the next run repeats this one */ }\n    } catch (error) {"},
-  {"id": "project-as-given", "bugs": ["B2-060"], "test": "test/consolidate-runner.test.ts", "name": "the turns with the most similar questions", "source": "src/project-canon.ts", "from": "return isSlugProject(project) ? [project] : [...new Set([...slugsOf(project), project])];", "to": "return [project];"},
-  {"id": "project-looked-at-last", "bugs": ["B2-061"], "test": "test/consolidate-runner.test.ts", "name": "the turns with the most similar questions", "source": "src/repeat-detector.ts", "from": "AND k = :limit AND id IN (\n          SELECT id FROM exchanges WHERE embedding_version = :version AND (:keys IS NULL OR project IN (SELECT value FROM json_each(:keys))))\n      )", "to": "AND k = :limit * 3\n      )"},
-  {"id": "vectors-of-any-model", "bugs": ["B0-036"], "test": "test/consolidate-runner.test.ts", "name": "the turns with the most similar questions", "source": "src/repeat-detector.ts", "from": "WHERE embedding_version = :version AND (", "to": "WHERE :version > 0 AND ("},
-  {"id": "this-session-is-the-last", "bugs": ["I-knowledge-62"], "test": "test/consolidate-runner.test.ts", "name": "the last session is another one", "source": "src/session-continuity.ts", "from": "AND session_id <> ?", "to": "AND ? IS NOT NULL"},
-  {"id": "tool-after-the-next", "bugs": ["I-knowledge-63"], "test": "test/consolidate-runner.test.ts", "name": "the last session is another one", "source": "src/intent-predictor.ts", "from": "LEAD(tool_name) OVER", "to": "LEAD(tool_name, 2) OVER"},
-  {"id": "file-is-believed", "bugs": ["I-cross-15"], "test": "test/consolidate-runner.test.ts", "name": "are one at a time", "source": "src/consolidate-health.ts", "from": "  const theirs = value?.copy ? null : value;", "to": "  const theirs = value;", "built": true},
-  {"id": "older-versions-not-told", "bugs": ["I-cross-15"], "test": "test/consolidate-runner.test.ts", "name": "are one at a time", "source": "src/consolidate-worker.ts", "from": "    if (progressed) tellOldVersions(db, log);\n", "to": "", "built": true},
-  {"id": "started-for-nothing", "bugs": ["BX-056"], "test": "test/consolidate-runner.test.ts", "name": "are not worth a process", "source": "src/consolidate-health.ts", "from": "  return pendingFacts(db, 1).length > 0 ? null : 'no pending facts';", "to": "  return null;"},
-  {"id": "gate-not-asked", "bugs": [], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "nearest !== undefined && gate > 0 && gate < 1 &&", "to": "nearest === undefined &&"},
-  {"id": "relations-not-shown", "bugs": [], "test": "test/ontology.test.ts", "name": "is short enough", "source": "src/ontology-browse.ts", "from": "params.include_relations === true", "to": "false"},
-  {"id": "save-not-waited-for", "bugs": ["B0-022"], "test": "test/ontology.test.ts", "name": "is there for every saved fact", "source": "src/fact-extractor.ts", "from": "await classifyAndLinkFacts(", "to": "void classifyAndLinkFacts("},
-  {"id": "format-is-a-guess", "bugs": ["B0-059"], "test": "test/shared.test.ts", "name": "a search finds what was stored", "source": "src/vectors.ts", "from": "  return !ddl || /int8\\s*\\[/i.test(ddl) ? 'int8' : 'float32';", "to": "  return 'int8';"},
-  {"id": "run-without-end", "bugs": ["B1-014"], "test": "test/ontology.test.ts", "name": "is one of a bounded number in a run", "source": "scripts/backfill-ontology-worker.js", "from": "200, 1000)", "to": "200, Infinity)"},
-  {"id": "nobody-at-work", "bugs": ["B1-015"], "test": "test/ontology.test.ts", "name": "is one of a bounded number in a run", "source": "scripts/backfill-ontology-worker.js", "from": "Math.max(1, boundedCount(env.BACKFILL_CONCURRENCY, 4, 8))", "to": "boundedCount(env.BACKFILL_CONCURRENCY, 4, 8)"},
-  {"id": "beginning-of-a-number", "bugs": ["B1-015"], "test": "test/ontology.test.ts", "name": "is one of a bounded number in a run", "source": "scripts/backfill-ontology-worker.js", "from": "boundedCount(env.BACKFILL_BATCH_SIZE, 20, 50)", "to": "Math.min(parseInt(env.BACKFILL_BATCH_SIZE, 10) || 20, 50)"},
-  {"id": "facts-as-prose", "bugs": ["B1-016"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "questionAbout(db, part), 256", "to": "part.map(({ fact }, i) => `### Fact ${i}\\nFact: \"${fact.fact}\"`).join('\\n\\n'), 256"},
-  {"id": "numbers-are-believed", "bugs": ["B1-017", "B4-048", "I-knowledge-53"], "test": "test/ontology.test.ts", "name": "gives each fact its own item", "source": "src/ontology-reply.ts", "from": "  const first = [0, 1].find((start) => reply.length === count && Array.from({ length: count }, (_, i) => start + i).every((n) => byNumber.has(n)));", "to": "  const first = 0;"},
-  {"id": "counts-from-nought-only", "bugs": ["B5-048"], "test": "test/ontology.test.ts", "name": "gives each fact its own item", "source": "src/ontology-reply.ts", "from": "  const first = [0, 1].find(", "to": "  const first = [0].find("},
-  {"id": "number-as-text", "bugs": ["B4-049"], "test": "test/ontology.test.ts", "name": "gives each fact its own item", "source": "src/ontology-reply.ts", "from": "  return typeof value === 'string' && /^\\d{1,6}$/.test(value) ? Number(value) : null;", "to": "  return null;"},
-  {"id": "halves-of-halves", "bugs": ["B5-049", "I-knowledge-54"], "test": "test/ontology.test.ts", "name": "is asked for again in parts", "source": "src/ontology-reply.ts", "from": "again || reply === 'refused' ?", "to": "reply === 'refused' ?"},
-  {"id": "goes-on-after-a-failure", "bugs": ["B3-062"], "test": "test/ontology.test.ts", "name": "is asked for again in parts", "source": "src/ontology-reply.ts", "from": "  for (const part of parts) if (!await askInParts(part, ask, settle, true)) return false;", "to": "  for (const part of parts) await askInParts(part, ask, settle, true);"},
-  {"id": "outage-counts", "bugs": ["B1-018"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "    return error instanceof LlmRefusalError ? 'refused' : 'unreachable';", "to": "    return 'refused';"},
-  {"id": "no-credit-is-a-refusal", "bugs": ["B3-062"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "    return error instanceof LlmRefusalError ? 'refused'", "to": "    return error instanceof LlmRefusalError || (error as { status?: number }).status === 400 ? 'refused'"},
-  {"id": "silence-is-an-answer", "bugs": ["B1-018"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "    return error instanceof LlmRefusalError ? 'refused'", "to": "    if ((error as Error).name === 'EmptyLlmResponseError') return [];\n    return error instanceof LlmRefusalError ? 'refused'"},
-  {"id": "exhausted-too-late", "bugs": ["B1-019"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "ontology_attempts >= ${MAX_CLASSIFY_ATTEMPTS}", "to": "ontology_attempts > ${MAX_CLASSIFY_ATTEMPTS}"},
-  {"id": "exhausted-left-alone", "bugs": ["B1-019"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-backfill.ts", "from": "  const parked = parkExhaustedFacts(db);", "to": "  const parked = 0;"},
-  {"id": "filed-fact-parked", "bugs": ["B1-020"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "+is_active = 1 AND ontology_category_id IS NULL AND ontology_attempts >=", "to": "+is_active = 1 AND ontology_attempts >="},
-  {"id": "all-in-one-call", "bugs": ["B1-021"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "const FACTS_PER_CALL_MAX = 50;", "to": "const FACTS_PER_CALL_MAX = 1e9;"},
-  {"id": "no-breaker", "bugs": ["B1-022"], "test": "test/ontology.test.ts", "name": "waits for the next run when all", "source": "src/ontology-backfill.ts", "from": "      if (failedInARow === tooMany) {", "to": "      if (false) {"},
-  {"id": "breaker-of-three", "bugs": ["B1-022"], "test": "test/ontology.test.ts", "name": "waits for the next run when all", "source": "src/ontology-backfill.ts", "from": "Math.max(3, concurrency + 1)", "to": "3"},
-  {"id": "names-as-they-come", "bugs": ["B1-023"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "=> head(oneLine(name), NAME_CHARS);", "to": "=> name;"},
-  {"id": "names-with-a-bell", "bugs": ["B1-023"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-classifier.ts", "from": " || /[\\u0000-\\u001f\\u007f]/.test(name)", "to": ""},
-  {"id": "names-of-the-example", "bugs": ["B2-074"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-classifier.ts", "from": " || ontologyNameRejectReason(name) ? null : name", "to": " ? null : name"},
-  {"id": "no-vector-no-candidates", "bugs": ["B1-024"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "const vector = thereAreCategories ? await vectorOf(fact) : [];", "to": "const vector = thereAreCategories && fact.embedding ? await vectorOf(fact) : [];"},
-  {"id": "asks-without-candidates", "bugs": ["B1-025"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "  return await embed('embedding health probe') ? await embed(text) ?? 'failed' : 'transient';", "to": "  return [];"},
-  {"id": "damage-is-over-soon", "bugs": ["B1-026"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "    throw isLocked(error) ? new OutOfReachError(messageOf(error)) : new IndexRepairError(error);", "to": "    throw new OutOfReachError(messageOf(error));"},
-  {"id": "text-never-at-fault", "bugs": ["B1-027"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "? await embed(text) ?? 'failed' : 'transient';", "to": "? 'transient' : 'transient';"},
-  {"id": "text-tried-once", "bugs": ["B1-027"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "? await embed(text) ?? 'failed' : 'transient';", "to": "? 'failed' : 'transient';"},
-  {"id": "no-first-category", "bugs": ["B1-028"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "const vector = thereAreCategories ? await vectorOf(fact) : [];", "to": "const vector = await vectorOf(fact);"},
-  {"id": "index-as-it-is", "bugs": ["B1-029", "B1-030", "I-knowledge-55"], "test": "test/ontology.test.ts", "name": "is asked about when the index holds", "source": "src/ontology-classifier.ts", "from": "    await repairCategoryIndex(db);\n", "to": ""},
-  {"id": "index-of-the-same-size", "bugs": ["B1-030"], "test": "test/ontology.test.ts", "name": "is asked about when the index holds", "source": "src/ontology-classifier.ts", "from": "  const ids = (sql: string): string[] =>", "to": "  const size = (table: string): unknown => db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();\n  if (size('vec_categories') === size('ontology_categories')) return;\n  const ids = (sql: string): string[] =>"},
-  {"id": "vectors-of-what-is-gone", "bugs": ["B1-031"], "test": "test/ontology.test.ts", "name": "is asked about when the index holds", "source": "src/ontology-classifier.ts", "from": "'SELECT id FROM vec_categories EXCEPT SELECT id FROM ontology_categories'", "to": "'SELECT id FROM vec_categories EXCEPT SELECT id FROM ontology_categories LIMIT 0'"},
-  {"id": "repaired-in-part", "bugs": ["B1-032"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "    if (!vector) throw new OutOfReachError('categories without a vector, and the embedding model does not work');", "to": "    if (!vector) continue;"},
-  {"id": "refused-write-is-over-soon", "bugs": ["B1-033"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "    onIndex(() => upsertCategoryEmbedding(db, id, vector));", "to": "    try { upsertCategoryEmbedding(db, id, vector); } catch (error) { throw new OutOfReachError(messageOf(error)); }"},
-  {"id": "damage-counts", "bugs": ["B1-034"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "    const outcomes = await classifyFactsBatch(db, facts.slice(start, start + perCall));", "to": "    const outcomes = await classifyFactsBatch(db, facts.slice(start, start + perCall)).catch(() => new Map<string, Outcome>(facts.map(({ id }) => [id, 'failed'])));"},
-  {"id": "damage-unsaid", "bugs": ["B1-035"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n", "to": "    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL).catch(() => ({ classified: 0, deterministic: 0, failed: 0, fallback: 0, transient: 0 }));\n"},
-  {"id": "damage-ends-the-save", "bugs": ["B1-036"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "  try {\n    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n  } finally {\n    await settleRelations(db, ids, new Set(ids));\n  }", "to": "  const counts = await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n  await settleRelations(db, ids, new Set(ids));\n  return counts;"},
-  {"id": "lock-counts", "bugs": ["B3-091", "I-knowledge-52"], "test": "test/ontology.test.ts", "name": "has nothing else counted against it", "source": "src/ontology-classifier.ts", "from": "await file(db, question, answer, names) : answer", "to": "await file(db, question, answer, names).catch(() => 'failed' as const) : answer"},
-  {"id": "relation-twice", "bugs": ["B1-037"], "test": "test/ontology.test.ts", "name": "relations: none is there twice", "source": "src/schema.ts", "from": "`CREATE ${name === RELATIONS_ONCE ? 'UNIQUE ' : ''}INDEX ${name} ON ${on}`", "to": "`CREATE INDEX ${name} ON ${on}`"},
-  {"id": "relation-refused-by-the-table", "bugs": ["B1-039"], "test": "test/ontology.test.ts", "name": "relations: none is there twice", "source": "src/ontology-db.ts", "from": "      INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, reasoning, created_at) VALUES (?, ?, ?, ?, ?, ?)\n      ON CONFLICT (source_fact_id, relation_type, target_fact_id) DO NOTHING`", "to": "      INSERT OR IGNORE INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, reasoning, created_at) VALUES (?, ?, ?, ?, ?, ?)`"},
-  {"id": "mirror-is-written", "bugs": ["B3-086", "I-knowledge-36"], "test": "test/ontology.test.ts", "name": "relations: none is there twice", "source": "src/ontology-db.ts", "from": "    if (type === 'SUPERSEDES' && supersedes(db, targetFactId, sourceFactId)) {", "to": "    if (type === 'SUPERSEDES' && db.prepare(`SELECT 1 FROM ontology_relations WHERE relation_type = 'SUPERSEDES' AND source_fact_id = ? AND target_fact_id = ?`).get(targetFactId, sourceFactId)) {"},
-  {"id": "relation-to-itself", "bugs": ["B3-086"], "test": "test/ontology.test.ts", "name": "relations: none is there twice", "source": "src/ontology-db.ts", "from": "  if (sourceFactId === targetFactId) throw", "to": "  if (sourceFactId === '') throw"},
-  {"id": "any-relation-shown", "bugs": ["B1-040"], "test": "test/ontology.test.ts", "name": "leads to the facts a walk", "source": "src/ontology-db.ts", "from": "WHEN 'CONTRADICTS' THEN 0 WHEN 'SUPERSEDES' THEN 1 WHEN", "to": "WHEN 'CONTRADICTS' THEN 9 WHEN 'SUPERSEDES' THEN 9 WHEN"},
-  {"id": "floor-hides-a-neighbour", "bugs": ["B1-041"], "test": "test/ontology.test.ts", "name": "leads to the facts a walk", "source": "src/ontology-db.ts", "from": "      if (!visibleRelation(relation)) continue;", "to": "      if (!visibleRelation(relation)) {\n        seen.add(fact.id);\n        continue;\n      }"},
-  {"id": "hidden-fact-is-passed-through", "bugs": ["B1-042"], "test": "test/ontology.test.ts", "name": "leads to the facts a walk", "source": "src/ontology-db.ts", "from": "      if (!visibleRelation(relation)) continue;", "to": "      if (!visibleRelation(relation)) {\n        seen.add(fact.id);\n        next.push(fact.id);\n        continue;\n      }"},
-  {"id": "scope-as-given", "bugs": ["B3-038"], "test": "test/ontology.test.ts", "name": "leads to the facts a walk", "source": "src/ontology-db.ts", "from": "scopeMatcher(project ? canonicalizeProject(db, project) : null, scopeFamily)", "to": "scopeMatcher(project, scopeFamily)"},
-  {"id": "prompt-nobody-knows", "bugs": ["B2-007"], "test": "test/ontology.test.ts", "name": "a session of these workers is known", "source": "src/consolidator.ts", "from": "CONSOLIDATION_SYSTEM_PROMPT = `Compare two facts and determine their relationship.", "to": "CONSOLIDATION_SYSTEM_PROMPT = `Compare these two facts."},
-  {"id": "the-new-one-is-later", "bugs": ["B2-075"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "  const { newer, older } = orderFacts(db, fact, neighbour);", "to": "  const [newer, older] = [fact, neighbour];"},
-  {"id": "siblings-supersede", "bugs": ["B3-084"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "  const [document, other] = [documentOf(a), documentOf(b)];", "to": "  if (a !== b) return false;\n  const [document, other] = [documentOf(a), documentOf(b)];"},
-  {"id": "marks-are-turns", "bugs": ["B3-085"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "fact.source_exchange_ids.filter(isExchangeId)", "to": "fact.source_exchange_ids.filter((id) => id !== '')"},
-  {"id": "order-within-a-save", "bugs": ["I-knowledge-46"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "(order.window !== null || !areSiblings(later, earlier, savedTogether))", "to": "!areSiblings(later, earlier, savedTogether)"},
-  {"id": "finds-only-itself", "bugs": ["B3-087"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "scopeFamily: false, limit: 2, threshold: NEAR", "to": "scopeFamily: false, limit: 1, threshold: NEAR"},
-  {"id": "facts-between-quotes", "bugs": ["B3-089"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "JSON.stringify(clip(oneLine(text), FACT_CHARS))", "to": "`\"${text}\"`"},
-  {"id": "failure-is-forgotten", "bugs": ["I-knowledge-27"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "      db.prepare('UPDATE owed_relations SET since = ? WHERE fact_id = ?').run(Date.now(), id);", "to": "      db.prepare('DELETE FROM owed_relations').run();"},
-  {"id": "failing-pair-stays-first", "bugs": [], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "      db.prepare('UPDATE owed_relations SET since = ? WHERE fact_id = ?').run(Date.now(), id);\n", "to": ""},
-  {"id": "document-on-one-side-only", "bugs": [], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "  if (document || other) return document === other;", "to": "  if (document) return document === other;"},
-  {"id": "without-categories-all-are-stray", "bugs": [], "test": "test/ontology.test.ts", "name": "waits for the next run when all", "source": "src/ontology-backfill.ts", "from": "ontology_category_id IS NOT NULL AND ontology_category_id NOT IN", "to": "ontology_category_id NOT IN"},
-  {"id": "a-call-for-each", "bugs": ["B3-088"], "test": "test/ontology.test.ts", "name": "is there for every saved fact", "source": "src/ontology-classifier.ts", "from": "const FACTS_PER_SAVE_CALL = 20;", "to": "const FACTS_PER_SAVE_CALL = 1;"},
-  {"id": "cut-in-the-header", "bugs": ["B3-090"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "const FACT_CHARS = 1000;", "to": "const FACT_CHARS = 400;"},
-  {"id": "project-by-its-path", "bugs": ["B3-090"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "fact.scope_project?.split(/[\\\\/]+/).filter(Boolean).slice(-1).map(nameLine)[0]", "to": "fact.scope_project ?? undefined"},
-  {"id": "name-letter-by-letter", "bugs": ["B3-082"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-db.ts", "from": "    const key = ontologyNameKey(row.name);", "to": "    const key = row.name;"},
-  {"id": "names-without-a-key", "bugs": ["B3-082"], "test": "test/ontology.test.ts", "name": "has a key at all", "source": "src/ontology-db.ts", "from": "  return key || oneLine(folded);", "to": "  return key;"},
-  {"id": "stored-key-is-believed", "bugs": ["I-knowledge-47"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-db.ts", "from": "    const key = ontologyNameKey(row.name);", "to": "    const key = (row as { name_key?: string | null }).name_key ?? ontologyNameKey(row.name);"},
-  {"id": "signs-do-not-count", "bugs": ["I-knowledge-48"], "test": "test/ontology.test.ts", "name": "has one key however it is written", "source": "src/ontology-db.ts", "from": "    .replace(/(?<=\\p{L})#/gu, 'sharp')\n", "to": ""},
-  {"id": "newest-of-that-name", "bugs": ["I-knowledge-56"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-db.ts", "from": "ORDER BY created_at, id`).all() as Row[]) {", "to": "ORDER BY created_at DESC, id DESC`).all() as Row[]) {"},
-  {"id": "name-made-again", "bugs": ["B3-083"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-classifier.ts", "from": " ?? same[0] ?? otherwise;", "to": ";"},
-  {"id": "names-not-read-again", "bugs": ["B3-083"], "test": "test/ontology.test.ts", "name": "is filed where it was said to belong", "source": "src/ontology-classifier.ts", "from": "    Object.assign(names, namesInUse(db));\n", "to": ""},
-  {"id": "domain-made-twice", "bugs": ["I-knowledge-49"], "test": "test/ontology.test.ts", "name": "is there once when two processes", "source": "src/ontology-db.ts", "from": "    const existing = rowsByName<OntologyDomain>(db, 'ontology_domains').get(ontologyNameKey(name))?.[0];\n    if (existing) return existing;\n", "to": ""},
-  {"id": "looked-up-too-early", "bugs": ["I-knowledge-50"], "test": "test/ontology.test.ts", "name": "is there once when two processes", "source": "src/ontology-db.ts", "from": "  return db.transaction(() => {\n    const same = rowsByName<OntologyCategory>(db, 'ontology_categories').get(ontologyNameKey(name));\n", "to": "  const same = rowsByName<OntologyCategory>(db, 'ontology_categories').get(ontologyNameKey(name));\n  return db.transaction(() => {\n"},
-  {"id": "category-that-is-gone", "bugs": ["I-store-085", "I-knowledge-51"], "test": "test/ontology.test.ts", "name": "is never in a category that is gone", "source": "src/ontology-db.ts", "from": " AND EXISTS (SELECT 1 FROM ontology_categories WHERE id = :categoryId)", "to": ""},
-  {"id": "filter-is-a-pattern", "bugs": ["B3-102"], "test": "test/ontology.test.ts", "name": "is short enough", "source": "src/ontology-browse.ts", "from": "!part || name.toLowerCase().includes(part.toLowerCase());", "to": "!part || new RegExp(part.replace(/[\\\\()[\\]{}.*+?^$|]/g, '\\\\$&').replace(/%/g, '.*').replace(/_/g, '.'), 'i').test(name);"},
-  {"id": "whole-category-or-none", "bugs": ["B4-050"], "test": "test/ontology.test.ts", "name": "is short enough", "source": "src/ontology-browse.ts", "from": "  if (shown === 0) return null;", "to": "  if (shown < facts.length) return null;"},
-  {"id": "end-not-counted", "bugs": ["B4-051"], "test": "test/ontology.test.ts", "name": "is short enough", "source": "src/ontology-browse.ts", "from": "ONTOLOGY_MAX_OUTPUT_CHARS - CLOSING_CHARS - output.length", "to": "ONTOLOGY_MAX_OUTPUT_CHARS - output.length"},
-  {"id": "first-page-again", "bugs": ["B4-052"], "test": "test/ontology.test.ts", "name": "names every category once", "source": "src/ontology-browse.ts", "from": "filled.slice(offset, offset + listed)", "to": "filled.slice(0, listed)"},
-  {"id": "pages-overlap", "bugs": ["B4-052", "I-text-04"], "test": "test/ontology.test.ts", "name": "names every category once", "source": "src/ontology-db.ts", "from": "a.name.localeCompare(b.name, locale) || (a.id < b.id ? -1 : 1)", "to": "a.name.localeCompare(b.name, locale) || (Math.random() < 0.5 ? -1 : 1)"},
-  {"id": "all-active-facts-read", "bugs": ["B5-029"], "test": "test/ontology.test.ts", "name": "is short enough", "source": "src/ontology-db.ts", "from": "FROM facts WHERE +is_active = 1 GROUP BY 1", "to": "FROM facts WHERE is_active = 1 GROUP BY 1"},
-  {"id": "all-active-facts-read-for-a-category", "bugs": ["B5-029"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-db.ts", "from": "ontology_category_id = c.id AND +is_active = 1) AS facts", "to": "ontology_category_id = c.id AND is_active = 1) AS facts"},
-  {"id": "all-active-facts-read-for-a-neighbour", "bugs": ["B5-029"], "test": "test/ontology.test.ts", "name": "leads to the facts a walk", "source": "src/ontology-db.ts", "from": "    WHERE +f.is_active = 1\n", "to": "    WHERE f.is_active = 1\n"},
-  {"id": "attempts-not-counted", "bugs": ["BX-033"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "SET ontology_attempts = ontology_attempts + 1,", "to": "SET ontology_attempts = ontology_attempts,"},
-  {"id": "fallback-not-written", "bugs": ["BX-034"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "    return db.prepare(`UPDATE facts SET ontology_category_id = ? WHERE ${exhausted}`).run(misc.id).changes;", "to": "    return misc ? 1 : 0;"},
-  {"id": "failures-not-reported", "bugs": ["BX-035"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "    counts.failed += Math.max(0, failed.length - parked);\n", "to": ""},
-  {"id": "all-categories-shown", "bugs": ["BX-073"], "test": "test/ontology.test.ts", "name": "is asked about as it is written", "source": "src/ontology-classifier.ts", "from": "  return [...byName.values()].slice(0, CANDIDATES);", "to": "  return [...byName.values()];"},
-  {"id": "filed-by-the-old-sentence", "bugs": ["I-cross-12"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-db.ts", "from": " AND fact = COALESCE(:judged, fact)", "to": ""},
-  {"id": "old-sentence-counts", "bugs": ["I-cross-12"], "test": "test/ontology.test.ts", "name": "has only an answer about its sentence that is no use counted", "source": "src/ontology-classifier.ts", "from": "hasStill(db, question.fact) ? outcome : 'transient'", "to": "outcome"},
-  {"id": "judged-as-they-were", "bugs": ["I-cross-13"], "test": "test/ontology.test.ts", "name": "is asked for in four lines", "source": "src/ontology-relations.ts", "from": "    const later = getActiveFact(db, newer.id);\n    const earlier = getActiveFact(db, older.id);\n", "to": "    const [later, earlier] = [newer, older];\n"}
+  {
+    "id": "later-is-the-one-looked-at",
+    "bugs": [
+      "B3-064"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "  if (ordered) return ordered;",
+    "to": "  if (ordered) return { ...ordered, older: ordered.older.id === driver.id ? ordered.newer : ordered.older, newer: driver };"
+  },
+  {
+    "id": "merge-in-pieces",
+    "bugs": [
+      "B3-066"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is applied whole and once",
+    "source": "src/consolidator.ts",
+    "from": "  return db.transaction(() => {\n    const older = getActiveFact",
+    "to": "  return ({ transaction: (work: () => { rewritten: boolean; withoutKorean: boolean } | null) => ({ immediate: work }) }).transaction(() => {\n    const older = getActiveFact"
+  },
+  {
+    "id": "confirmations-lost",
+    "bugs": [
+      "B3-067"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "Math.max(1, gone.consolidated_count ?? 1)",
+    "to": "1"
+  },
+  {
+    "id": "sources-lost",
+    "bugs": [
+      "B3-067"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "add_source_exchange_ids: gone.source_exchange_ids",
+    "to": "add_source_exchange_ids: []"
+  },
+  {
+    "id": "korean-lost",
+    "bugs": [
+      "B4-041"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "(taken ? db.transaction(() => getFactKorean(db, from.id))() : null)",
+    "to": "null"
+  },
+  {
+    "id": "pair-as-it-was",
+    "bugs": [
+      "B4-047",
+      "I-knowledge-44"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is applied whole and once",
+    "source": "src/consolidator.ts",
+    "from": "    const older = getActiveFact(db, pair.older.id);\n    const newer = getActiveFact(db, pair.newer.id);",
+    "to": "    const { older, newer } = pair;"
+  },
+  {
+    "id": "sentence-as-it-was",
+    "bugs": [
+      "B5-002"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "nothing they hold is lost",
+    "source": "src/consolidator.ts",
+    "from": "  for (const id of pendingFacts(db, FACTS_PER_RUN)) {\n    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n    try {\n      // As it is now: an earlier comparison may have switched it off or given it another sentence.\n      const fact = getActiveFact(db, id);",
+    "to": "  const read = new Map(pendingFacts(db, FACTS_PER_RUN).map((id) => [id, getActiveFact(db, id)]));\n  for (const id of read.keys()) {\n    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n    try {\n      const fact = getActiveFact(db, id) && read.get(id);"
+  },
+  {
+    "id": "overlap-is-an-order",
+    "bugs": [
+      "B5-105"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "decides nothing when the evidence",
+    "source": "src/fact-chronology.ts",
+    "from": "const overlap = x.first <= y.last && y.first <= x.last;",
+    "to": "const overlap = false;"
+  },
+  {
+    "id": "offsets-are-ignored",
+    "bugs": [
+      "B5-105"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "does not depend on how a time is written",
+    "source": "src/fact-chronology.ts",
+    "from": "  return Date.parse(/[zZ]|[+-]\\d\\d:?\\d\\d$/.test(iso) ? iso : iso + 'Z');",
+    "to": "  return Date.parse(iso.replace(/[zZ]$|[+-]\\d\\d:?\\d\\d$/, '') + 'Z');"
+  },
+  {
+    "id": "order-as-it-was",
+    "bugs": [
+      "B5-106"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is applied whole and once",
+    "source": "src/consolidator.ts",
+    "from": "    if (order.newer.id !== newer.id || order.uncertain !== pair.uncertain) return null;\n",
+    "to": ""
+  },
+  {
+    "id": "any-sentence-of-the-model",
+    "bugs": [
+      "B2-074"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "  const reason = rejectReason(text) ?? secretRejectReason(text);",
+    "to": "  const reason = null as string | null;"
+  },
+  {
+    "id": "any-relation",
+    "bugs": [
+      "I-knowledge-30"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "changes nothing, and stops nothing",
+    "source": "src/consolidator.ts",
+    "from": "  if (!said || !relation) return null;",
+    "to": "  if (!said) return null;"
+  },
+  {
+    "id": "sentence-is-a-text",
+    "bugs": [
+      "I-knowledge-31"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "typeof value === 'string' ? value.trim() : ''",
+    "to": "(value as string | undefined)?.trim() ?? ''"
+  },
+  {
+    "id": "one-revision",
+    "bugs": [
+      "I-knowledge-32"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/fact-db.ts",
+    "from": "    insertRevision(db, { fact_id: id, previous_fact: before.fact as string, new_fact: fact, reason: changes.reason ?? null, source_exchange_id: null }, at);\n",
+    "to": ""
+  },
+  {
+    "id": "tags-lost",
+    "bugs": [
+      "I-knowledge-33"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "      keepTags(db, stays.id, gone, sentence);\n",
+    "to": ""
+  },
+  {
+    "id": "relations-lost",
+    "bugs": [
+      "I-knowledge-34"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "what was judged by the sentence that is left stays",
+    "source": "src/consolidator.ts",
+    "from": "      moveRelations(db, gone.id, stays.id);\n",
+    "to": ""
+  },
+  {
+    "id": "circle-by-merging",
+    "bugs": [
+      "I-knowledge-36"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "what was judged by the sentence that is left stays",
+    "source": "src/ontology-db.ts",
+    "from": "    if (order.uncertain || order.newer.id !== later || supersedes(db, earlier, later)) {",
+    "to": "    if (false) {"
+  },
+  {
+    "id": "first-asked-is-first",
+    "bugs": [
+      "I-knowledge-35"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is one answer whatever is asked first",
+    "source": "src/fact-chronology.ts",
+    "from": "(x.first === y.first && a.id < b.id)",
+    "to": "x.first === y.first"
+  },
+  {
+    "id": "same-sentence-asked",
+    "bugs": [
+      "I-knowledge-09"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is not needed for the same sentence",
+    "source": "src/consolidator.ts",
+    "from": "  if (sentenceKey(older.fact) === sentenceKey(newer.fact)) {",
+    "to": "  if (false) {"
+  },
+  {
+    "id": "unordered-not-asked",
+    "bugs": [
+      "I-knowledge-39"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "decides nothing when the evidence",
+    "source": "src/consolidator.ts",
+    "from": "  return other ? orderFacts(db, driver, other.fact) : null;",
+    "to": "  return null;"
+  },
+  {
+    "id": "unordered-overwrites",
+    "bugs": [
+      "I-knowledge-39"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "decides nothing when the evidence",
+    "source": "src/consolidator.ts",
+    "from": " || (pair.uncertain && verdict.relation !== 'DUPLICATE')",
+    "to": ""
+  },
+  {
+    "id": "question-of-prose",
+    "bugs": [
+      "I-knowledge-45"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is asked for in two lines",
+    "source": "src/consolidator.ts",
+    "from": "  `Existing fact: ${JSON.stringify(existingFact)}\\nNew fact: ${JSON.stringify(newFact)}`;",
+    "to": "  `Existing fact: \"${existingFact}\"\\nNew fact: \"${newFact}\"`;"
+  },
+  {
+    "id": "window-not-kept",
+    "bugs": [
+      "B5-107"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "is applied whole and once",
+    "source": "src/consolidator.ts",
+    "from": "saveStatementWindow(db, stays.id, order.window);",
+    "to": "raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);"
+  },
+  {
+    "id": "content-time-not-raised",
+    "bugs": [
+      "B4-046"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "    else if (!order.uncertain) raiseFactContentTime(db, stays.id, newer.content_at ?? newer.created_at);\n",
+    "to": ""
+  },
+  {
+    "id": "sentence-nobody-can-see",
+    "bugs": [
+      "BX-015"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "leaves the fact the rule names",
+    "source": "src/consolidator.ts",
+    "from": "  if (!/[\\p{L}\\p{N}]/u.test(text)) return null;",
+    "to": "  if (text === '') return null;"
+  },
+  {
+    "id": "category-of-the-old-sentence",
+    "bugs": [
+      "I-cross-12"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "what was judged by the sentence that is left stays",
+    "source": "src/consolidator.ts",
+    "from": "    if (wording) judgeAgain(db, stays.id);\n",
+    "to": ""
+  },
+  {
+    "id": "relations-of-the-other-sentence",
+    "bugs": [
+      "I-cross-12"
+    ],
+    "test": "test/consolidate-merge.test.ts",
+    "name": "what was judged by the sentence that is left stays",
+    "source": "src/consolidator.ts",
+    "from": "      if (wording && sentence !== gone.fact) judgeAgain(db, gone.id); // so nothing judged by its sentence goes along\n",
+    "to": ""
+  },
+  {
+    "id": "vector-of-any-model",
+    "bugs": [
+      "I-cross-14"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "the same fact in the other language",
+    "source": "src/consolidator.ts",
+    "from": "  if (isCurrent && fact.embedding) return fact;",
+    "to": "  if (fact.embedding) return fact;"
+  },
+  {
+    "id": "passed-over-without-a-vector",
+    "bugs": [
+      "I-cross-14"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "the same fact in the other language",
+    "source": "src/consolidator.ts",
+    "from": "  const driver = await withCurrentVectors(db, fact);",
+    "to": "  const driver = await withCurrentVectors(db, fact).catch(() => null);\n  if (!driver) return;"
+  },
+  {
+    "id": "korean-vector-as-it-was",
+    "bugs": [
+      "I-cross-14"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "the same fact in the other language",
+    "source": "src/consolidator.ts",
+    "from": "    if (renewed && ofKorean) putVector(db, 'vec_facts_kr', fact.id, ofKorean);\n",
+    "to": ""
+  },
+  {
+    "id": "older-versions-pass-over",
+    "bugs": [
+      "I-cross-15"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/consolidate-health.ts",
+    "from": " OR (created_at, id) < (SELECT created_at, id FROM next))",
+    "to": " OR 1)"
+  },
+  {
+    "id": "no-budget",
+    "bugs": [
+      "B1-044"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/consolidator.ts",
+    "from": "    if (run.haikuCalls >= MAX_HAIKU_CALLS) break;\n",
+    "to": ""
+  },
+  {
+    "id": "budget-of-answers",
+    "bugs": [
+      "B1-053"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "a fact is passed over only for",
+    "source": "src/consolidator.ts",
+    "from": "  run.haikuCalls++;\n  const response = await callHaiku(CONSOLIDATION_SYSTEM_PROMPT, buildConsolidationPrompt(older.fact, newer.fact))\n    .catch((error: unknown) => { throw new LlmCallError(error); });",
+    "to": "  const response = await callHaiku(CONSOLIDATION_SYSTEM_PROMPT, buildConsolidationPrompt(older.fact, newer.fact))\n    .catch((error: unknown) => { throw new LlmCallError(error); });\n  run.haikuCalls++;"
+  },
+  {
+    "id": "every-failure-is-a-call",
+    "bugs": [
+      "B3-068"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "an error of this program holds it",
+    "source": "src/consolidator.ts",
+    "from": "      run.lastError = failureOf(db, id, error);",
+    "to": "      run.haikuCalls++;\n      run.lastError = failureOf(db, id, error);"
+  },
+  {
+    "id": "scopes-mixed",
+    "bugs": [
+      "B1-045"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/fact-search.ts",
+    "from": "...(korean ? [korean] : [])], scope_type, projects,",
+    "to": "...(korean ? [korean] : [])], 'all', projects,"
+  },
+  {
+    "id": "position-not-kept",
+    "bugs": [
+      "B1-048"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/consolidator.ts",
+    "from": "      moveConsolidationTo(db, id);\n    } catch (error) {",
+    "to": "    } catch (error) {"
+  },
+  {
+    "id": "failure-is-passed-over",
+    "bugs": [
+      "B1-049",
+      "B1-056"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "a fact is passed over only for",
+    "source": "src/consolidator.ts",
+    "from": "      if (run.lastError.held) break;\n",
+    "to": ""
+  },
+  {
+    "id": "unknown-is-its-own-fault",
+    "bugs": [
+      "B1-056"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "a fact is passed over only for",
+    "source": "src/consolidator.ts",
+    "from": "kind === 'deterministic' ? refuse.get(factId) as number : 0",
+    "to": "kind === 'transient' ? 0 : refuse.get(factId) as number"
+  },
+  {
+    "id": "refusals-never-end",
+    "bugs": [
+      "B1-055"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "a fact is passed over only for",
+    "source": "src/consolidator.ts",
+    "from": "held: refusals < MAX_REFUSALS",
+    "to": "held: true"
+  },
+  {
+    "id": "own-error-is-the-facts",
+    "bugs": [
+      "B1-061"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "an error of this program holds it",
+    "source": "src/consolidator.ts",
+    "from": "classifyLlmError(error) : 'internal'",
+    "to": "classifyLlmError(error) : 'deterministic'"
+  },
+  {
+    "id": "nonsense-stops-it",
+    "bugs": [
+      "B1-054"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/consolidator.ts",
+    "from": "  if (!said || !relation) return null;",
+    "to": "  if (!said || !relation) throw new Error('no verdict');"
+  },
+  {
+    "id": "position-is-a-time",
+    "bugs": [
+      "B1-050",
+      "B4-044",
+      "I-process-49",
+      "I-process-50",
+      "I-knowledge-43",
+      "I-knowledge-07"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "whatever times they carry",
+    "source": "src/consolidate-health.ts",
+    "from": "AND rowid > COALESCE(\n  (SELECT rowid FROM facts WHERE id = (SELECT value FROM fts_meta WHERE key = '${POSITION}')), 0)`;",
+    "to": "AND created_at > COALESCE(\n  (SELECT created_at FROM facts WHERE id = (SELECT value FROM fts_meta WHERE key = '${POSITION}')), '')`;"
+  },
+  {
+    "id": "begins-yesterday",
+    "bugs": [
+      "B1-051"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "at the first fact that had still to be compared",
+    "source": "src/consolidate-health.ts",
+    "from": "  const since = theirs?.createdAt ?? process.env.LAST_CONSOLIDATED_AT;",
+    "to": "  const since = theirs?.createdAt ?? process.env.LAST_CONSOLIDATED_AT ?? new Date(Date.now() - 86_400_000).toISOString();"
+  },
+  {
+    "id": "broken-position-unsaid",
+    "bugs": [
+      "B4-045"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "at the first fact that had still to be compared",
+    "source": "src/consolidate-health.ts",
+    "from": "problem: 'unexpected shape' }",
+    "to": "problem: null }"
+  },
+  {
+    "id": "other-language-not-looked-for",
+    "bugs": [
+      "B3-071"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "the same fact in the other language",
+    "source": "src/fact-search.ts",
+    "from": ", ...(korean ? [korean] : [])]",
+    "to": "]"
+  },
+  {
+    "id": "limit-unsaid",
+    "bugs": [
+      "B3-063"
+    ],
+    "test": "test/consolidate-drain.test.ts",
+    "name": "says when a search ended",
+    "source": "src/consolidator.ts",
+    "from": "  if (truncated) run.cappedSearches++;\n",
+    "to": ""
+  },
+  {
+    "id": "no-worker-lock",
+    "bugs": [
+      "B1-043"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "are one at a time",
+    "source": "scripts/fact-consolidate-worker.js",
+    "from": "if (lock.taken) await",
+    "to": "if (lock) await",
+    "built": true
+  },
+  {
+    "id": "state-in-one-place",
+    "bugs": [
+      "I-process-39"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "are one at a time",
+    "source": "src/consolidate-health.ts",
+    "from": "path.join(path.dirname(getDbPath()), ...names)",
+    "to": "path.join(process.env.MEMORY_BANK_CONFIG_DIR ?? '', 'conversation-index', ...names)",
+    "built": true
+  },
+  {
+    "id": "delivery-forgotten",
+    "bugs": [
+      "B3-024"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "what it shows is what it remembers",
+    "source": "scripts/fact-consolidate-hook.js",
+    "from": "  outcome = { injected: 0, ...outcome, status: 'error', reason: undefined, error: head(messageOf(error), 300) };",
+    "to": "  outcome = { injected: 0, status: 'error', error: head(messageOf(error), 300) };",
+    "built": true
+  },
+  {
+    "id": "shown-not-remembered",
+    "bugs": [
+      "B2-073"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "what it shows is what it remembers",
+    "source": "scripts/fact-consolidate-hook.js",
+    "from": "shown.flatMap((fact) => [fact.id, factTextKey(fact)])",
+    "to": "[]",
+    "built": true
+  },
+  {
+    "id": "count-is-a-confirmation",
+    "bugs": [
+      "B5-116"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "what it shows is what it remembers",
+    "source": "scripts/fact-consolidate-hook.js",
+    "from": "(consolidated count: ${fact.consolidated_count})",
+    "to": "(${fact.consolidated_count}x confirmed)",
+    "built": true
+  },
+  {
+    "id": "row-of-failures-goes-on",
+    "bugs": [
+      "B3-069"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "leave one line for a failure",
+    "source": "src/consolidate-health.ts",
+    "from": "  const before = progressed ? null : previous;",
+    "to": "  const before = previous;"
+  },
+  {
+    "id": "never-waits",
+    "bugs": [
+      "B3-069",
+      "I-process-69",
+      "I-knowledge-42"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "not at all after five",
+    "source": "src/consolidate-health.ts",
+    "from": "  failures <= RETRIED_AT_ONCE ? 0 :",
+    "to": "  failures >= 0 ? 0 :"
+  },
+  {
+    "id": "broken-record-unsaid",
+    "bugs": [
+      "B3-070"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "do not read a broken record",
+    "source": "src/consolidate-health.ts",
+    "from": "problem: 'unexpected shape' }",
+    "to": "problem: null }"
+  },
+  {
+    "id": "waits-after-an-update",
+    "bugs": [
+      "B3-070"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "not at all after five",
+    "source": "src/consolidate-health.ts",
+    "from": " || health.pluginVersion !== pluginVersion",
+    "to": ""
+  },
+  {
+    "id": "waits-for-any-time",
+    "bugs": [
+      "B4-043",
+      "I-process-69",
+      "I-knowledge-42"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "not at all after five",
+    "source": "src/consolidate-health.ts",
+    "from": "  return wait <= LONGEST_WAIT_MS ? 'running' : 'unbelievable';",
+    "to": "  return 'running';"
+  },
+  {
+    "id": "unreadable-record-not-logged",
+    "bugs": [
+      "B3-070"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "do not read a broken record",
+    "source": "src/consolidate-worker.ts",
+    "from": "  if (problem) log(`worker: health record unreadable",
+    "to": "  if (false) log(`worker: health record unreadable"
+  },
+  {
+    "id": "unusable-position-not-logged",
+    "bugs": [
+      "B4-045"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "do not read a broken record",
+    "source": "src/consolidate-worker.ts",
+    "from": "    if (unusable) log(",
+    "to": "    if (false) log("
+  },
+  {
+    "id": "position-lost-unsaid",
+    "bugs": [
+      "B4-040"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "leave one line for a failure",
+    "source": "src/consolidator.ts",
+    "from": "      moveConsolidationTo(db, id);\n    } catch (error) {",
+    "to": "      try { moveConsolidationTo(db, id); } catch { /* the next run repeats this one */ }\n    } catch (error) {"
+  },
+  {
+    "id": "project-as-given",
+    "bugs": [
+      "B2-060"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the turns with the most similar questions",
+    "source": "src/project-canon.ts",
+    "from": "return isSlugProject(project) ? [project] : [...new Set([...slugsOf(project), project])];",
+    "to": "return [project];"
+  },
+  {
+    "id": "project-looked-at-last",
+    "bugs": [
+      "B2-061",
+      "I-text-80"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the turns with the most similar questions",
+    "source": "src/repeat-detector.ts",
+    "from": "AND k = :limit AND id IN (\n          SELECT e.id FROM exchanges e JOIN vec_exchanges_rowids v ON v.id = e.id\n          WHERE e.embedding_version = :version AND (:keys IS NULL OR e.project IN (SELECT value FROM json_each(:keys))))\n      )",
+    "to": "AND k = :limit * 3\n      )"
+  },
+  {
+    "id": "vectors-of-any-model",
+    "bugs": [
+      "B0-036"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the turns with the most similar questions",
+    "source": "src/repeat-detector.ts",
+    "from": "WHERE e.embedding_version = :version AND (",
+    "to": "WHERE :version > 0 AND ("
+  },
+  {
+    "id": "a-turn-without-a-vector-hides-all",
+    "bugs": [
+      "BX-080"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the turns with the most similar questions",
+    "source": "src/repeat-detector.ts",
+    "from": "e JOIN vec_exchanges_rowids v ON v.id = e.id",
+    "to": "e"
+  },
+  {
+    "id": "this-session-is-the-last",
+    "bugs": [
+      "I-knowledge-62"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the last session is another one",
+    "source": "src/session-continuity.ts",
+    "from": "AND session_id <> ?",
+    "to": "AND ? IS NOT NULL"
+  },
+  {
+    "id": "tool-after-the-next",
+    "bugs": [
+      "I-knowledge-63"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "the last session is another one",
+    "source": "src/intent-predictor.ts",
+    "from": "LEAD(tool_name) OVER",
+    "to": "LEAD(tool_name, 2) OVER"
+  },
+  {
+    "id": "file-is-believed",
+    "bugs": [
+      "I-cross-15"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "are one at a time",
+    "source": "src/consolidate-health.ts",
+    "from": "  const theirs = value?.copy ? null : value;",
+    "to": "  const theirs = value;",
+    "built": true
+  },
+  {
+    "id": "older-versions-not-told",
+    "bugs": [
+      "I-cross-15"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "are one at a time",
+    "source": "src/consolidate-worker.ts",
+    "from": "    if (progressed) tellOldVersions(db, log);\n",
+    "to": "",
+    "built": true
+  },
+  {
+    "id": "started-for-nothing",
+    "bugs": [
+      "BX-056"
+    ],
+    "test": "test/consolidate-runner.test.ts",
+    "name": "are worth a process",
+    "source": "src/consolidate-health.ts",
+    "from": "  return pendingFacts(db, 1).length > 0 ? null : 'no pending facts';",
+    "to": "  return null;"
+  },
+  {
+    "id": "gate-not-asked",
+    "bugs": [],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "nearest !== undefined && gate > 0 && gate < 1 &&",
+    "to": "nearest === undefined &&"
+  },
+  {
+    "id": "relations-not-shown",
+    "bugs": [],
+    "test": "test/ontology.test.ts",
+    "name": "is short enough",
+    "source": "src/ontology-browse.ts",
+    "from": "params.include_relations === true",
+    "to": "false"
+  },
+  {
+    "id": "save-not-waited-for",
+    "bugs": [
+      "B0-022"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is there for every saved fact",
+    "source": "src/fact-extractor.ts",
+    "from": "await classifyAndLinkFacts(",
+    "to": "void classifyAndLinkFacts("
+  },
+  {
+    "id": "format-is-a-guess",
+    "bugs": [
+      "B0-059"
+    ],
+    "test": "test/shared.test.ts",
+    "name": "a search finds what was stored",
+    "source": "src/vectors.ts",
+    "from": "  return !ddl || /int8\\s*\\[/i.test(ddl) ? 'int8' : 'float32';",
+    "to": "  return 'int8';"
+  },
+  {
+    "id": "run-without-end",
+    "bugs": [
+      "B1-014"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is one of a bounded number in a run",
+    "source": "scripts/backfill-ontology-worker.js",
+    "from": "200, 1000)",
+    "to": "200, Infinity)"
+  },
+  {
+    "id": "nobody-at-work",
+    "bugs": [
+      "B1-015"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is one of a bounded number in a run",
+    "source": "scripts/backfill-ontology-worker.js",
+    "from": "Math.max(1, boundedCount(env.BACKFILL_CONCURRENCY, 4, 8))",
+    "to": "boundedCount(env.BACKFILL_CONCURRENCY, 4, 8)"
+  },
+  {
+    "id": "beginning-of-a-number",
+    "bugs": [
+      "B1-015"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is one of a bounded number in a run",
+    "source": "scripts/backfill-ontology-worker.js",
+    "from": "boundedCount(env.BACKFILL_BATCH_SIZE, 20, 50)",
+    "to": "Math.min(parseInt(env.BACKFILL_BATCH_SIZE, 10) || 20, 50)"
+  },
+  {
+    "id": "facts-as-prose",
+    "bugs": [
+      "B1-016"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "questionAbout(db, part), 256",
+    "to": "part.map(({ fact }, i) => `### Fact ${i}\\nFact: \"${fact.fact}\"`).join('\\n\\n'), 256"
+  },
+  {
+    "id": "numbers-are-believed",
+    "bugs": [
+      "B1-017",
+      "B4-048",
+      "I-knowledge-53"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "gives each fact its own item",
+    "source": "src/ontology-reply.ts",
+    "from": "  const first = [0, 1].find((start) => reply.length === count && Array.from({ length: count }, (_, i) => start + i).every((n) => byNumber.has(n)));",
+    "to": "  const first = 0;"
+  },
+  {
+    "id": "counts-from-nought-only",
+    "bugs": [
+      "B5-048"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "gives each fact its own item",
+    "source": "src/ontology-reply.ts",
+    "from": "  const first = [0, 1].find(",
+    "to": "  const first = [0].find("
+  },
+  {
+    "id": "number-as-text",
+    "bugs": [
+      "B4-049"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "gives each fact its own item",
+    "source": "src/ontology-reply.ts",
+    "from": "  return typeof value === 'string' && /^\\d{1,6}$/.test(value) ? Number(value) : null;",
+    "to": "  return null;"
+  },
+  {
+    "id": "halves-of-halves",
+    "bugs": [
+      "B5-049",
+      "I-knowledge-54"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for again in parts",
+    "source": "src/ontology-reply.ts",
+    "from": "again || reply === 'refused' ?",
+    "to": "reply === 'refused' ?"
+  },
+  {
+    "id": "goes-on-after-a-failure",
+    "bugs": [
+      "B3-062"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for again in parts",
+    "source": "src/ontology-reply.ts",
+    "from": "  for (const part of parts) if (!await askInParts(part, ask, settle, true)) return false;",
+    "to": "  for (const part of parts) await askInParts(part, ask, settle, true);"
+  },
+  {
+    "id": "outage-counts",
+    "bugs": [
+      "B1-018"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "    return error instanceof LlmRefusalError ? 'refused' : 'unreachable';",
+    "to": "    return 'refused';"
+  },
+  {
+    "id": "no-credit-is-a-refusal",
+    "bugs": [
+      "B3-062"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "    return error instanceof LlmRefusalError ? 'refused'",
+    "to": "    return error instanceof LlmRefusalError || (error as { status?: number }).status === 400 ? 'refused'"
+  },
+  {
+    "id": "silence-is-an-answer",
+    "bugs": [
+      "B1-018"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "    return error instanceof LlmRefusalError ? 'refused'",
+    "to": "    if ((error as Error).name === 'EmptyLlmResponseError') return [];\n    return error instanceof LlmRefusalError ? 'refused'"
+  },
+  {
+    "id": "exhausted-too-late",
+    "bugs": [
+      "B1-019"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "ontology_attempts >= ${MAX_CLASSIFY_ATTEMPTS}",
+    "to": "ontology_attempts > ${MAX_CLASSIFY_ATTEMPTS}"
+  },
+  {
+    "id": "exhausted-left-alone",
+    "bugs": [
+      "B1-019"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-backfill.ts",
+    "from": "  const parked = parkExhaustedFacts(db);",
+    "to": "  const parked = 0;"
+  },
+  {
+    "id": "filed-fact-parked",
+    "bugs": [
+      "B1-020"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "+is_active = 1 AND ontology_category_id IS NULL AND ontology_attempts >=",
+    "to": "+is_active = 1 AND ontology_attempts >="
+  },
+  {
+    "id": "all-in-one-call",
+    "bugs": [
+      "B1-021"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "const FACTS_PER_CALL_MAX = 50;",
+    "to": "const FACTS_PER_CALL_MAX = 1e9;"
+  },
+  {
+    "id": "no-breaker",
+    "bugs": [
+      "B1-022"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "waits for the next run when all",
+    "source": "src/ontology-backfill.ts",
+    "from": "      if (failedInARow === tooMany) {",
+    "to": "      if (false) {"
+  },
+  {
+    "id": "breaker-of-three",
+    "bugs": [
+      "B1-022"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "waits for the next run when all",
+    "source": "src/ontology-backfill.ts",
+    "from": "Math.max(3, concurrency + 1)",
+    "to": "3"
+  },
+  {
+    "id": "names-as-they-come",
+    "bugs": [
+      "B1-023"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "=> head(oneLine(name), NAME_CHARS);",
+    "to": "=> name;"
+  },
+  {
+    "id": "names-with-a-bell",
+    "bugs": [
+      "B1-023"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-classifier.ts",
+    "from": " || /[\\u0000-\\u001f\\u007f]/.test(name)",
+    "to": ""
+  },
+  {
+    "id": "names-of-the-example",
+    "bugs": [
+      "B2-074"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-classifier.ts",
+    "from": " || ontologyNameRejectReason(name) ? null : name",
+    "to": " ? null : name"
+  },
+  {
+    "id": "no-vector-no-candidates",
+    "bugs": [
+      "B1-024"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "const vector = thereAreCategories ? await vectorOf(fact) : [];",
+    "to": "const vector = thereAreCategories && fact.embedding ? await vectorOf(fact) : [];"
+  },
+  {
+    "id": "asks-without-candidates",
+    "bugs": [
+      "B1-025"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "  return await embed('embedding health probe') ? await embed(text) ?? 'failed' : 'transient';",
+    "to": "  return [];"
+  },
+  {
+    "id": "damage-is-over-soon",
+    "bugs": [
+      "B1-026"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "    throw isLocked(error) ? new OutOfReachError(messageOf(error)) : new IndexRepairError(error);",
+    "to": "    throw new OutOfReachError(messageOf(error));"
+  },
+  {
+    "id": "text-never-at-fault",
+    "bugs": [
+      "B1-027"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "? await embed(text) ?? 'failed' : 'transient';",
+    "to": "? 'transient' : 'transient';"
+  },
+  {
+    "id": "text-tried-once",
+    "bugs": [
+      "B1-027"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "? await embed(text) ?? 'failed' : 'transient';",
+    "to": "? 'failed' : 'transient';"
+  },
+  {
+    "id": "no-first-category",
+    "bugs": [
+      "B1-028"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "const vector = thereAreCategories ? await vectorOf(fact) : [];",
+    "to": "const vector = await vectorOf(fact);"
+  },
+  {
+    "id": "index-as-it-is",
+    "bugs": [
+      "B1-029",
+      "B1-030",
+      "I-knowledge-55"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about when the index holds",
+    "source": "src/ontology-classifier.ts",
+    "from": "    await repairCategoryIndex(db);\n",
+    "to": ""
+  },
+  {
+    "id": "index-of-the-same-size",
+    "bugs": [
+      "B1-030"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about when the index holds",
+    "source": "src/ontology-classifier.ts",
+    "from": "  const ids = (sql: string): string[] =>",
+    "to": "  const size = (table: string): unknown => db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();\n  if (size('vec_categories') === size('ontology_categories')) return;\n  const ids = (sql: string): string[] =>"
+  },
+  {
+    "id": "vectors-of-what-is-gone",
+    "bugs": [
+      "B1-031"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about when the index holds",
+    "source": "src/ontology-classifier.ts",
+    "from": "'SELECT id FROM vec_categories EXCEPT SELECT id FROM ontology_categories'",
+    "to": "'SELECT id FROM vec_categories EXCEPT SELECT id FROM ontology_categories LIMIT 0'"
+  },
+  {
+    "id": "repaired-in-part",
+    "bugs": [
+      "B1-032"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "    if (!vector) throw new OutOfReachError('categories without a vector, and the embedding model does not work');",
+    "to": "    if (!vector) continue;"
+  },
+  {
+    "id": "refused-write-is-over-soon",
+    "bugs": [
+      "B1-033"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "    onIndex(() => upsertCategoryEmbedding(db, id, vector));",
+    "to": "    try { upsertCategoryEmbedding(db, id, vector); } catch (error) { throw new OutOfReachError(messageOf(error)); }"
+  },
+  {
+    "id": "damage-counts",
+    "bugs": [
+      "B1-034"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "    const outcomes = await classifyFactsBatch(db, facts.slice(start, start + perCall));",
+    "to": "    const outcomes = await classifyFactsBatch(db, facts.slice(start, start + perCall)).catch(() => new Map<string, Outcome>(facts.map(({ id }) => [id, 'failed'])));"
+  },
+  {
+    "id": "damage-unsaid",
+    "bugs": [
+      "B1-035"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n",
+    "to": "    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL).catch(() => ({ classified: 0, deterministic: 0, failed: 0, fallback: 0, transient: 0 }));\n"
+  },
+  {
+    "id": "damage-ends-the-save",
+    "bugs": [
+      "B1-036"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "  try {\n    return await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n  } finally {\n    await settleRelations(db, ids, new Set(ids));\n  }",
+    "to": "  const counts = await classifyInCalls(db, facts, FACTS_PER_SAVE_CALL);\n  await settleRelations(db, ids, new Set(ids));\n  return counts;"
+  },
+  {
+    "id": "lock-counts",
+    "bugs": [
+      "B3-091",
+      "I-knowledge-52"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has nothing else counted against it",
+    "source": "src/ontology-classifier.ts",
+    "from": "await file(db, question, answer, names) : answer",
+    "to": "await file(db, question, answer, names).catch(() => 'failed' as const) : answer"
+  },
+  {
+    "id": "relation-twice",
+    "bugs": [
+      "B1-037"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "relations: none is there twice",
+    "source": "src/schema.ts",
+    "from": "`CREATE ${name === RELATIONS_ONCE ? 'UNIQUE ' : ''}INDEX ${name} ON ${on}`",
+    "to": "`CREATE INDEX ${name} ON ${on}`"
+  },
+  {
+    "id": "relation-refused-by-the-table",
+    "bugs": [
+      "B1-039"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "relations: none is there twice",
+    "source": "src/ontology-db.ts",
+    "from": "      INSERT INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, reasoning, created_at) VALUES (?, ?, ?, ?, ?, ?)\n      ON CONFLICT (source_fact_id, relation_type, target_fact_id) DO NOTHING`",
+    "to": "      INSERT OR IGNORE INTO ontology_relations (id, source_fact_id, relation_type, target_fact_id, reasoning, created_at) VALUES (?, ?, ?, ?, ?, ?)`"
+  },
+  {
+    "id": "mirror-is-written",
+    "bugs": [
+      "B3-086",
+      "I-knowledge-36"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "relations: none is there twice",
+    "source": "src/ontology-db.ts",
+    "from": "    if (type === 'SUPERSEDES' && supersedes(db, targetFactId, sourceFactId)) {",
+    "to": "    if (type === 'SUPERSEDES' && db.prepare(`SELECT 1 FROM ontology_relations WHERE relation_type = 'SUPERSEDES' AND source_fact_id = ? AND target_fact_id = ?`).get(targetFactId, sourceFactId)) {"
+  },
+  {
+    "id": "relation-to-itself",
+    "bugs": [
+      "B3-086"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "relations: none is there twice",
+    "source": "src/ontology-db.ts",
+    "from": "  if (sourceFactId === targetFactId) throw",
+    "to": "  if (sourceFactId === '') throw"
+  },
+  {
+    "id": "any-relation-shown",
+    "bugs": [
+      "B1-040"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "leads to the facts a walk",
+    "source": "src/ontology-db.ts",
+    "from": "WHEN 'CONTRADICTS' THEN 0 WHEN 'SUPERSEDES' THEN 1 WHEN",
+    "to": "WHEN 'CONTRADICTS' THEN 9 WHEN 'SUPERSEDES' THEN 9 WHEN"
+  },
+  {
+    "id": "floor-hides-a-neighbour",
+    "bugs": [
+      "B1-041",
+      "I-knowledge-58"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "leads to the facts a walk",
+    "source": "src/ontology-db.ts",
+    "from": "      if (!visibleRelation(relation)) continue;",
+    "to": "      if (!visibleRelation(relation)) {\n        seen.add(fact.id);\n        continue;\n      }"
+  },
+  {
+    "id": "hidden-fact-is-passed-through",
+    "bugs": [
+      "B1-042"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "leads to the facts a walk",
+    "source": "src/ontology-db.ts",
+    "from": "      if (!visibleRelation(relation)) continue;",
+    "to": "      if (!visibleRelation(relation)) {\n        seen.add(fact.id);\n        next.push(fact.id);\n        continue;\n      }"
+  },
+  {
+    "id": "scope-as-given",
+    "bugs": [
+      "B3-038"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "leads to the facts a walk",
+    "source": "src/ontology-db.ts",
+    "from": "scopeMatcher(project ? canonicalizeProject(db, project) : null, scopeFamily)",
+    "to": "scopeMatcher(project, scopeFamily)"
+  },
+  {
+    "id": "prompt-nobody-knows",
+    "bugs": [
+      "B2-007"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "a session of these workers is known",
+    "source": "src/consolidator.ts",
+    "from": "CONSOLIDATION_SYSTEM_PROMPT = `Compare two facts and determine their relationship.",
+    "to": "CONSOLIDATION_SYSTEM_PROMPT = `Compare these two facts."
+  },
+  {
+    "id": "the-new-one-is-later",
+    "bugs": [
+      "B2-075"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "  const { newer, older } = orderFacts(db, fact, neighbour);",
+    "to": "  const [newer, older] = [fact, neighbour];"
+  },
+  {
+    "id": "siblings-supersede",
+    "bugs": [
+      "B3-084"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "  const [document, other] = [documentOf(a), documentOf(b)];",
+    "to": "  if (a !== b) return false;\n  const [document, other] = [documentOf(a), documentOf(b)];"
+  },
+  {
+    "id": "marks-are-turns",
+    "bugs": [
+      "B3-085"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "fact.source_exchange_ids.filter(isExchangeId)",
+    "to": "fact.source_exchange_ids.filter((id) => id !== '')"
+  },
+  {
+    "id": "order-within-a-save",
+    "bugs": [
+      "I-knowledge-46"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "(order.window !== null || !areSiblings(later, earlier, savedTogether))",
+    "to": "!areSiblings(later, earlier, savedTogether)"
+  },
+  {
+    "id": "finds-only-itself",
+    "bugs": [
+      "B3-087"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "scopeFamily: false, limit: 2, threshold: NEAR",
+    "to": "scopeFamily: false, limit: 1, threshold: NEAR"
+  },
+  {
+    "id": "hidden-by-other-projects",
+    "bugs": [
+      "I-knowledge-87"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "limit: 2, threshold: NEAR }",
+    "to": "limit: 2, threshold: NEAR, maxCandidates: 50 }"
+  },
+  {
+    "id": "facts-between-quotes",
+    "bugs": [
+      "B3-089"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "JSON.stringify(clip(oneLine(text), FACT_CHARS))",
+    "to": "`\"${text}\"`"
+  },
+  {
+    "id": "failure-is-forgotten",
+    "bugs": [
+      "I-knowledge-27"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "      db.prepare('UPDATE owed_relations SET since = ? WHERE fact_id = ?').run(Date.now(), id);",
+    "to": "      db.prepare('DELETE FROM owed_relations').run();"
+  },
+  {
+    "id": "failing-pair-stays-first",
+    "bugs": [],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "      db.prepare('UPDATE owed_relations SET since = ? WHERE fact_id = ?').run(Date.now(), id);\n",
+    "to": ""
+  },
+  {
+    "id": "document-on-one-side-only",
+    "bugs": [],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "  if (document || other) return document === other;",
+    "to": "  if (document) return document === other;"
+  },
+  {
+    "id": "without-categories-all-are-stray",
+    "bugs": [],
+    "test": "test/ontology.test.ts",
+    "name": "waits for the next run when all",
+    "source": "src/ontology-backfill.ts",
+    "from": "ontology_category_id IS NOT NULL AND ontology_category_id NOT IN",
+    "to": "ontology_category_id NOT IN"
+  },
+  {
+    "id": "a-call-for-each",
+    "bugs": [
+      "B3-088",
+      "I-knowledge-14"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is there for every saved fact",
+    "source": "src/ontology-classifier.ts",
+    "from": "const FACTS_PER_SAVE_CALL = 20;",
+    "to": "const FACTS_PER_SAVE_CALL = 1;"
+  },
+  {
+    "id": "cut-in-the-header",
+    "bugs": [
+      "B3-090"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "const FACT_CHARS = 1000;",
+    "to": "const FACT_CHARS = 400;"
+  },
+  {
+    "id": "project-by-its-path",
+    "bugs": [
+      "B3-090"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "fact.scope_project?.split(/[\\\\/]+/).filter(Boolean).slice(-1).map(nameLine)[0]",
+    "to": "fact.scope_project ?? undefined"
+  },
+  {
+    "id": "name-letter-by-letter",
+    "bugs": [
+      "B3-082"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-db.ts",
+    "from": "    const key = ontologyNameKey(row.name);",
+    "to": "    const key = row.name;"
+  },
+  {
+    "id": "names-without-a-key",
+    "bugs": [
+      "B3-082"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has a key at all",
+    "source": "src/ontology-db.ts",
+    "from": "  return key || oneLine(folded);",
+    "to": "  return key;"
+  },
+  {
+    "id": "stored-key-is-believed",
+    "bugs": [
+      "I-knowledge-47"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-db.ts",
+    "from": "    const key = ontologyNameKey(row.name);",
+    "to": "    const key = (row as { name_key?: string | null }).name_key ?? ontologyNameKey(row.name);"
+  },
+  {
+    "id": "signs-do-not-count",
+    "bugs": [
+      "I-knowledge-48"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has one key however it is written",
+    "source": "src/ontology-db.ts",
+    "from": "    .replace(/(?<=\\p{L})#/gu, 'sharp')\n",
+    "to": ""
+  },
+  {
+    "id": "newest-of-that-name",
+    "bugs": [
+      "I-knowledge-56"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-db.ts",
+    "from": "ORDER BY created_at, id`).all() as Row[]) {",
+    "to": "ORDER BY created_at DESC, id DESC`).all() as Row[]) {"
+  },
+  {
+    "id": "name-made-again",
+    "bugs": [
+      "B3-083"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-classifier.ts",
+    "from": " ?? same[0] ?? otherwise;",
+    "to": ";"
+  },
+  {
+    "id": "names-not-read-again",
+    "bugs": [
+      "B3-083"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is filed where it was said to belong",
+    "source": "src/ontology-classifier.ts",
+    "from": "    Object.assign(names, namesInUse(db));\n",
+    "to": ""
+  },
+  {
+    "id": "domain-made-twice",
+    "bugs": [
+      "I-knowledge-49"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is there once when two processes",
+    "source": "src/ontology-db.ts",
+    "from": "    const existing = rowsByName<OntologyDomain>(db, 'ontology_domains').get(ontologyNameKey(name))?.[0];\n    if (existing) return existing;\n",
+    "to": ""
+  },
+  {
+    "id": "looked-up-too-early",
+    "bugs": [
+      "I-knowledge-50"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is there once when two processes",
+    "source": "src/ontology-db.ts",
+    "from": "  return db.transaction(() => {\n    const same = rowsByName<OntologyCategory>(db, 'ontology_categories').get(ontologyNameKey(name));\n",
+    "to": "  const same = rowsByName<OntologyCategory>(db, 'ontology_categories').get(ontologyNameKey(name));\n  return db.transaction(() => {\n"
+  },
+  {
+    "id": "category-that-is-gone",
+    "bugs": [
+      "I-store-085",
+      "I-knowledge-51"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is never in a category that is gone",
+    "source": "src/ontology-db.ts",
+    "from": " AND EXISTS (SELECT 1 FROM ontology_categories WHERE id = :categoryId)",
+    "to": ""
+  },
+  {
+    "id": "filter-is-a-pattern",
+    "bugs": [
+      "B3-102"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is short enough",
+    "source": "src/ontology-browse.ts",
+    "from": "!part || name.toLowerCase().includes(part.toLowerCase());",
+    "to": "!part || new RegExp(part.replace(/[\\\\()[\\]{}.*+?^$|]/g, '\\\\$&').replace(/%/g, '.*').replace(/_/g, '.'), 'i').test(name);"
+  },
+  {
+    "id": "whole-category-or-none",
+    "bugs": [
+      "B4-050",
+      "I-text-87"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is short enough",
+    "source": "src/ontology-browse.ts",
+    "from": "  if (shown === 0) return null;",
+    "to": "  if (shown < facts.length) return null;"
+  },
+  {
+    "id": "end-not-counted",
+    "bugs": [
+      "B4-051"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is short enough",
+    "source": "src/ontology-browse.ts",
+    "from": "ONTOLOGY_MAX_OUTPUT_CHARS - CLOSING_CHARS - output.length",
+    "to": "ONTOLOGY_MAX_OUTPUT_CHARS - output.length"
+  },
+  {
+    "id": "first-page-again",
+    "bugs": [
+      "B4-052"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "names every category once",
+    "source": "src/ontology-browse.ts",
+    "from": "filled.slice(offset, offset + listed)",
+    "to": "filled.slice(0, listed)"
+  },
+  {
+    "id": "pages-overlap",
+    "bugs": [
+      "B4-052",
+      "I-text-04"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "names every category once",
+    "source": "src/ontology-db.ts",
+    "from": "a.name.localeCompare(b.name, locale) || (a.id < b.id ? -1 : 1)",
+    "to": "a.name.localeCompare(b.name, locale) || (Math.random() < 0.5 ? -1 : 1)"
+  },
+  {
+    "id": "all-active-facts-read",
+    "bugs": [
+      "B5-029"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is short enough",
+    "source": "src/ontology-db.ts",
+    "from": "FROM facts WHERE +is_active = 1 GROUP BY 1",
+    "to": "FROM facts WHERE is_active = 1 GROUP BY 1"
+  },
+  {
+    "id": "all-active-facts-read-for-a-category",
+    "bugs": [
+      "B5-029"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-db.ts",
+    "from": "ontology_category_id = c.id AND +is_active = 1) AS facts",
+    "to": "ontology_category_id = c.id AND is_active = 1) AS facts"
+  },
+  {
+    "id": "all-active-facts-read-for-a-neighbour",
+    "bugs": [
+      "B5-029"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "leads to the facts a walk",
+    "source": "src/ontology-db.ts",
+    "from": "    WHERE +f.is_active = 1\n",
+    "to": "    WHERE f.is_active = 1\n"
+  },
+  {
+    "id": "attempts-not-counted",
+    "bugs": [
+      "BX-033"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "SET ontology_attempts = ontology_attempts + 1,",
+    "to": "SET ontology_attempts = ontology_attempts,"
+  },
+  {
+    "id": "fallback-not-written",
+    "bugs": [
+      "BX-034"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "    return db.prepare(`UPDATE facts SET ontology_category_id = ? WHERE ${exhausted}`).run(misc.id).changes;",
+    "to": "    return misc ? 1 : 0;"
+  },
+  {
+    "id": "failures-not-reported",
+    "bugs": [
+      "BX-035"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "    counts.failed += Math.max(0, failed.length - parked);\n",
+    "to": ""
+  },
+  {
+    "id": "all-categories-shown",
+    "bugs": [
+      "BX-073"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked about as it is written",
+    "source": "src/ontology-classifier.ts",
+    "from": "  return [...byName.values()].slice(0, CANDIDATES);",
+    "to": "  return [...byName.values()];"
+  },
+  {
+    "id": "filed-by-the-old-sentence",
+    "bugs": [
+      "I-cross-12"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-db.ts",
+    "from": " AND fact = COALESCE(:judged, fact)",
+    "to": ""
+  },
+  {
+    "id": "old-sentence-counts",
+    "bugs": [
+      "I-cross-12"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "has only an answer about its sentence that is no use counted",
+    "source": "src/ontology-classifier.ts",
+    "from": "hasStill(db, question.fact) ? outcome : 'transient'",
+    "to": "outcome"
+  },
+  {
+    "id": "judged-as-they-were",
+    "bugs": [
+      "I-cross-13"
+    ],
+    "test": "test/ontology.test.ts",
+    "name": "is asked for in four lines",
+    "source": "src/ontology-relations.ts",
+    "from": "    const later = getActiveFact(db, newer.id);\n    const earlier = getActiveFact(db, older.id);\n",
+    "to": "    const [later, earlier] = [newer, older];\n"
+  },
+  {
+    "id": "a-name-others-import-is-gone",
+    "bugs": [
+      "B1-047"
+    ],
+    "test": "test/source-rules.test.ts",
+    "name": "what programs outside this repository use by name",
+    "source": "src/db.ts",
+    "from": "  embeddingToVecBlob, FACT_VEC_INT8_SCALE,",
+    "to": "  FACT_VEC_INT8_SCALE,",
+    "built": true
+  }
 ]

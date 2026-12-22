@@ -53,11 +53,15 @@ export function initDatabase(): Database.Database {
   }
 }
 
-/** Two processes that make the same database at once: SQLite refuses one of them here without waiting. */
+/**
+ * Two processes that make the same database at once: SQLite refuses one of them here without waiting. A database that
+ * cannot be written like this - one in memory, one on some network drives - stays as it is, without an error.
+ */
 function writeAhead(db: Database.Database): void {
-  for (const giveUpAt = Date.now() + BUSY_TIMEOUT_MS; db.pragma('journal_mode', { simple: true }) !== 'wal';) {
+  for (const giveUpAt = Date.now() + BUSY_TIMEOUT_MS; ;) {
     try {
-      db.pragma('journal_mode = WAL');
+      if (db.pragma('journal_mode', { simple: true }) !== 'wal') db.pragma('journal_mode = WAL');
+      return;
     } catch (error) {
       if (!isLocked(error) || Date.now() > giveUpAt) throw error;
       pauseForOtherWriters(20);

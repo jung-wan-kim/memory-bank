@@ -3,6 +3,7 @@ import * as fc from 'fast-check';
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import { initDatabase } from '../../src/db.js';
+import { one } from './rows.js';
 import { emptyDb, machine, type Machine } from './world.js';
 
 export type Row = Record<string, unknown>;
@@ -23,8 +24,7 @@ export const insertRaw = (db: Database.Database, table: string, row: Row): unkno
   db.prepare(`INSERT OR IGNORE INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
 export const change = (db: Database.Database, table: string, id: string, values: Row): number =>
   db.prepare(`UPDATE ${table} SET ${Object.keys(values).map((column) => `${column} = ?`)} WHERE id = ?`).run(...Object.values(values), id).changes;
-/** The first value of the first row, and of every row. */
-export const get = (db: Database.Database, sql: string, ...params: unknown[]): unknown => db.prepare(sql).pluck().get(...params);
+/** The first value of every row. */
 export const list = (db: Database.Database, sql: string, ...params: unknown[]): unknown[] => db.prepare(sql).pluck().all(...params);
 
 export function addRow(db: Database.Database, row: Row & { id: string }): string {
@@ -35,7 +35,7 @@ export function addRow(db: Database.Database, row: Row & { id: string }): string
 }
 /** A revision that gave a fact this sentence, drawn from an exchange. */
 export function addRevision(db: Database.Database, factId: string, sentence: string, source: string | null = null): string {
-  const id = `${factId} ${source ?? get(db, 'SELECT count(*) FROM fact_revisions')}`;
+  const id = `${factId} ${source ?? one(db, 'SELECT count(*) FROM fact_revisions')}`;
   insertRaw(db, 'fact_revisions', { id, fact_id: factId, previous_fact: 'before', new_fact: sentence, source_exchange_id: source, created_at: 't' });
   return id;
 }

@@ -15,13 +15,13 @@ import { backfillOntology } from '../src/ontology-backfill.js';
 import { formatOntologyBrowse } from '../src/ontology-browse.js';
 import { BATCH_CLASSIFY_SYSTEM_PROMPT, backfillClassifyBatch, classifyAndLinkFacts, DETECT_RELATION_SYSTEM_PROMPT } from '../src/ontology-classifier.js';
 import {
-  classifyFact, createCategory, createDomain, createRelation, getRelatedFacts, listCategories, listDomains, ontologyNameKey, RelationRefusedError,
+  classifyFact, createCategory, createDomain, createRelation, getRelatedFacts, listDomains, ontologyNameKey, RelationRefusedError,
   upsertCategoryEmbedding,
 } from '../src/ontology-db.js';
 import { oweRelations, owedRelations, settleRelations } from '../src/ontology-relations.js';
 import { askInParts, matchReply } from '../src/ontology-reply.js';
 import { WORKER_PROMPT_PREFIXES } from '../src/paths.js';
-import type { RelationType } from '../src/types.js';
+import type { OntologyCategory, RelationType } from '../src/types.js';
 import { distanceTo } from '../src/vectors.js';
 import { during, placed, vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
@@ -31,6 +31,7 @@ import { addFact, addTurn, day, vecAt } from './kit/rows.js';
 import { emptyDb, machine } from './kit/world.js';
 
 type Of<A> = A extends fc.Arbitrary<infer T> ? T : never;
+const listCategories = (db: Database.Database): OntologyCategory[] => db.prepare('SELECT * FROM ontology_categories').all() as OntologyCategory[];
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 /** The first `max` characters, without half of one at the end. */
 const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\ud800-\udbff]$/, '');
@@ -40,7 +41,6 @@ const lists = <T>(values: T[], length: number): T[][] =>
 const upTo = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
 
 beforeEach(() => {
-  vi.useRealTimers();
   vi.spyOn(console, 'error').mockImplementation(() => {}); // it says what was left undone
   during.embedding = undefined;
   placed.clear();
@@ -463,7 +463,6 @@ describe('a fact without a category', () => {
     process.argv = ['node', 'worker', ...(asArgument ? ['--max', max ?? ''] : [])];
     await import('../scripts/backfill-ontology-worker.js');
     process.argv = argv;
-    vi.unstubAllEnvs();
     const bounded = (text = '', usual: number, most: number): number => (/^[0-9]+$/.test(text) ? Math.min(Number(text), most) : usual);
     const atOnce = { batchSize: Math.max(1, bounded(batch, 20, 50)), concurrency: Math.max(1, bounded(concurrency, 4, 8)) };
     expect(given).toEqual({ ...atOnce, max: bounded(max, 200, 1000), relations: relations === '1' });
@@ -522,15 +521,15 @@ describe('the relation between a fact and its nearest neighbour', () => {
 
   forAll('is asked for in four lines, and goes from what was said later to what was said earlier, as far as that is known', [
     side, side, fc.boolean(), fc.constantFrom(...TYPES, 'SUPERSEDES', 'RELATED', null),
-    fc.constantFrom('nothing', 'nothing', 'nothing', 'rewritten', 'switched off', 'no answer', 'refused'),
-  ], async (first, second, together, type, meanwhile) => {
+    fc.constantFrom('nothing', 'nothing', 'nothing', 'rewritten', 'switched off', 'no answer', 'refused'), fc.constant(1),
+  ], async (first, second, together, type, meanwhile, others) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const db = emptyDb();
     const turn = (n: number): string => `${n}`.padStart(32, 'a');
     for (const n of upTo(7)) addTurn(db, { id: turn(n), timestamp: day(n) });
-    const [a, b] = [first, second].map(({ source: { turns, mark }, stored, text: fact }) =>
-      addFact(db, { fact, at: day(10 + stored), sources: [...turns.map(turn), ...(mark ? [mark] : [])], near: vecAt(0) }));
-    addFact(db, { fact: 'near, and in another project', project: '/other', near: vecAt(0) });
+    const [a, b] = [first, second].map(({ source: { turns, mark }, stored, text: fact }, n) =>
+      addFact(db, { fact, at: day(10 + stored), sources: [...turns.map(turn), ...(mark ? [mark] : [])], near: vecAt(n / 10) }));
+    for (const _ of upTo(others)) addFact(db, { fact: 'nearer, and in another project', project: '/other', near: vecAt(0.1) });
     addFact(db, { fact: 'in this project, and not near enough', near: vecAt(0.6) });
     const relations = () => db.prepare('SELECT source_fact_id, relation_type, target_fact_id FROM ontology_relations').raw().all();
     model.asked.length = 0;
@@ -566,7 +565,7 @@ describe('the relation between a fact and its nearest neighbour', () => {
     if (written) expect(wanted).toContainEqual(relations()[0]);
     expect(relations()).toHaveLength(Number(written));
   }, { runs: 300, examples: [
-    [from('cloud:7', 1), from('cloud:7', 2), false, 'SUPERSEDES', 'nothing'], [from('memory-doc:a#1:x', 1), from('cloud:7', 2), true, 'SUPERSEDES', 'nothing'],
+    [from('cloud:7', 1), from('cloud:7', 2), false, 'SUPERSEDES', 'nothing', 60], [from('memory-doc:a#1:x', 1), from('cloud:7', 2), true, 'SUPERSEDES', 'nothing', 1],
   ] });
 
   forAll('is there for every saved fact when the save is over, and the model was asked about twenty at a time', [fc.nat(45), fc.boolean()], async (n, slow) => {

@@ -8,7 +8,7 @@ import { scopeMatcher } from './project-family.js';
 import { oneLine } from './text.js';
 import type { Fact, OntologyCategory, OntologyDomain, OntologyRelation, RelationType } from './types.js';
 import { whileUnchanged } from './unchanged.js';
-import { dropVector, nearest, putVector } from './vectors.js';
+import { nearest, putVector } from './vectors.js';
 
 const prepared = new WeakMap<Database.Database, Map<string, Database.Statement>>();
 /** A statement that is run for one row after another: preparing it each time would take longer than running it. */
@@ -100,9 +100,6 @@ export function createCategory(db: Database.Database, domainId: string, name: st
 export const listDomains = (db: Database.Database): OntologyDomain[] =>
   db.prepare('SELECT * FROM ontology_domains ORDER BY name').all() as OntologyDomain[];
 
-export const listCategories = (db: Database.Database, domainId: string | null = null): OntologyCategory[] =>
-  db.prepare('SELECT * FROM ontology_categories WHERE ? IS NULL OR domain_id = ? ORDER BY name').all(domainId, domainId) as OntologyCategory[];
-
 // ── Categories of facts ─────────────────────────────────────────────────────
 
 /** `embedding` is the one of "name: description". */
@@ -119,8 +116,6 @@ export function placesOf(db: Database.Database, facts: readonly Fact[]): Map<str
     return place ? [[id, place] as const] : [];
   }));
 }
-
-export const deleteCategoryEmbedding = (db: Database.Database, categoryId: string): void => dropVector(db, 'vec_categories', categoryId);
 
 /** A category near a fact, and how many active facts it holds. */
 export interface CategoryHit { category: OntologyCategory; domainName: string; distance: number; facts: number }

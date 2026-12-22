@@ -27,7 +27,7 @@ import { during, embedded } from './kit/embeddings.js';
 import type { Exploration, View } from './kit/interleave.js';
 import { forAll } from './kit/property.js';
 import { addFact } from './kit/rows.js';
-import { emptyDb, jsonLines, machine } from './kit/world.js';
+import { emptyDb, jsonLines, machine, putFile } from './kit/world.js';
 
 const FACT = '배포는 Vercel 프리뷰로 먼저 확인한 다음 승격한다 🚀';
 const QUESTION = '배포는 Vercel 프리뷰로 먼저 확인한 다음 승격하나?';
@@ -89,16 +89,23 @@ describe('one question to the daemon', () => {
     expect(loadLedger(`session-${sessions - 1}`).size).toBe(word === 'delivered\n' ? 2 : 0);
   }, { runs: 12, examples: [['delivered\n'], ['']] });
 
-  it('waits for nobody longer than the idle time, but the client may have to', async () => {
+  it('waits for nobody longer than the idle time, wherever in a request he stops, but the client may have to', async () => {
     /** Says something and then nothing until the daemon has had enough. */
     const isDropped = (say: string): Promise<boolean> => new Promise((resolve) => {
-      const conn = net.connect({ path: config.socket, allowHalfOpen: true }).on('error', () => resolve(true)).resume();
+      let isIn = false;
+      const conn = net.connect({ path: config.socket, allowHalfOpen: true }, () => { isIn = true; }).on('error', () => resolve(isIn)).resume();
       conn.write(say);
       setTimeout(() => { conn.write('x', (error) => { conn.destroy(); resolve(Boolean(error)); }); }, IDLE_MS * 2);
     });
     modelTakes(IDLE_MS * 2);
     const slow = talk(config.socket, [`${requestOf(QUESTION)}\n`]);
-    expect(await Promise.all(['{"stdin":', `${requestOf('응')}\n`, 'x'.repeat(4_000_001)].map(isDropped))).toEqual([true, true, true]);
+    const request = `${requestOf('응')}\n`;
+    const dropped: Array<Promise<boolean>> = [];
+    for (const say of [...Array.from({ length: request.length + 1 }, (_, n) => request.slice(0, n)), 'x'.repeat(4_000_001)]) {
+      dropped.push(isDropped(say));
+      await new Promise(setImmediate); // more than 128 at once are refused
+    }
+    expect((await Promise.all(dropped)).indexOf(false)).toBe(-1);
     expect(await slow).toMatch(/^ok \d+\n📌/);
   });
 });
@@ -127,16 +134,16 @@ describe('every order of the steps of several processes', () => {
     for (const [name, mock] of Object.entries(mocks)) vi.doMock(name, () => mock);
     code = await load();
     for (const name of Object.keys(mocks)) vi.doUnmock(name);
-    vi.stubGlobal('setTimeout', (run: () => void) => { queueMicrotask(run); return { unref: () => {} }; });
   });
-  afterAll(() => { vi.unstubAllGlobals(); });
+  beforeEach(() => { vi.stubGlobal('setTimeout', (run: () => void) => { queueMicrotask(run); return { unref: () => {} }; }); });
 
   type Process = Exploration['processes'][number];
   const server = (pid: number, looks: number, end?: 'closed' | 'dead'): Process => ({ pid, run: async () => {
     const own = kit.netModule.createServer();
     const { listen } = own;
     let tries = 0;
-    const keeper = code.keepName(own as never, SOCKET, () => {});
+    let begins = 0;
+    const keeper = code.keepName(own as never, SOCKET, () => { if (++begins > tries) throw new Error('it begins again with the name it has'); });
     for (let look = 1; look <= looks; look++) {
       own.listen = (file) => { if (++tries > look) throw new Error('it listens again without a pause'); listen(file); };
       kit.note('looks');
@@ -217,29 +224,34 @@ describe('every order of the steps of several processes', () => {
 });
 
 describe('the socket on a real disk', () => {
-  it('the second server takes over from the first, keeps its name when the first ends, and leaves nothing behind', async () => {
+  const name = fc.oneof({ weight: 4, arbitrary: fc.stringMatching(/^inject-daemon-[0-9A-Za-z.+-]{1,9}\.sock$/) }, fc.constantFrom('inject-daemon-1 2.sock', 'mb-shared-1.sock'));
+  const other = fc.record({ name, is: fc.constantFrom('dead', 'dead', 'young', 'alive', 'a file') });
+  forAll('the second server takes over from the first, keeps its name when the first ends, and leaves nothing dead behind', [
+    fc.uniqueArray(other, { minLength: 1, maxLength: 5, selector: (one) => one.name.toLowerCase() }),
+  ], async (others) => {
     const { dir, index, socket } = shortConfig();
     process.env.MEMORY_BANK_CONFIG_DIR = dir;
-    const others = ['inject-daemon-1.7.0.sock', 'inject-daemon-1.8.0.sock', 'inject-daemon-1.9.0.sock'];
-    const [young, old, live] = others.map((name) => path.join(index, name));
-    for (const file of [socket, young, old]) await deadSocket(file);
-    fs.utimesSync(old, 0, 0);
-    fs.writeFileSync(path.join(index, 'inject-daemon.sock.lock'), '999999'); // no process has that number
-    await listening(live, () => {});
+    await deadSocket(socket);
+    fs.writeFileSync(`${socket}.lock`, '999999'); // no process has that number
+    for (const { name: file, is } of others.map((one) => ({ ...one, name: path.join(index, one.name) }))) {
+      await (is === 'alive' ? listening(file, () => {}) : is === 'a file' ? putFile(file, '') : deadSocket(file));
+      if (is !== 'young') fs.utimesSync(file, 0, 0);
+    }
+    const left = others.filter((one) => one.is !== 'dead' || !/^inject-daemon-\S+$/.test(one.name)).map((one) => one.name).sort();
     model.loads = 0;
     const [first, second] = [startInjectDaemon(), startInjectDaemon()];
     const hasIt = ({ owning }: typeof first) => vi.waitFor(() => expect(owning()).toBe(true), 10_000);
-    const sockets = (): string[] => fs.readdirSync(index).filter((name) => name.startsWith('inject-daemon'));
+    const sockets = (): string[] => fs.readdirSync(index).filter((file) => /\.sock/.test(file) && !file.startsWith(path.basename(socket))).sort();
     await hasIt(first);
-    await vi.waitFor(() => expect(sockets().filter((name) => !name.startsWith(path.basename(socket)))).toEqual([others[0], others[2]]), 10_000);
+    await vi.waitFor(() => expect(sockets()).toEqual(left), 10_000);
     expect([second.owning(), model.loads, (fs.statSync(socket).mode & 0o777).toString(8)]).toEqual([false, 1, '600']);
     await first.close();
     await hasIt(second);
     fs.unlinkSync(socket);
     await hasIt(second);
     await second.close();
-    expect(sockets()).toEqual([others[0], others[2]]);
-  }, 60_000);
+    expect([sockets(), fs.existsSync(socket), fs.existsSync(`${socket}.lock`)]).toEqual([left, false, false]);
+  }, { runs: 5, timeout: 120_000 });
 
   const version = fc.oneof(fc.stringMatching(/^[0-9A-Za-z.+-]{1,32}$/), fc.string());
   forAll('a socket has a name of its own version in the folder, no longer than a socket path may be',

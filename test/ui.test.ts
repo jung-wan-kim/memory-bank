@@ -182,7 +182,6 @@ describe('the chat', () => {
     expect(await ask({ provider: 'claude-agent-sdk' })).toMatchObject(stopped);
     model.answer = () => '차';
     expect(await ask({ provider: 'claude-agent-sdk' })).toMatchObject({ answer: '차', mode: 'claude-agent-sdk' });
-    vi.restoreAllMocks();
   });
 });
 

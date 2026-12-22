@@ -138,7 +138,7 @@ const operations: Record<string, (...args: never[]) => unknown> = {
   },
   lstatSync: (file: string, options?: { throwIfNoEntry?: boolean }) => {
     const found = options?.throwIfNoEntry === false ? look(file, 'lstat') : entry(file, 'lstat');
-    return found && { ino: found.ino, mtimeMs: found.mtimeMs, ctimeMs: found.mtimeMs, socket: found.text?.startsWith('socket ') ?? false };
+    return found && { ino: found.ino, mtimeMs: found.mtimeMs, ctimeNs: found.mtimeMs, socket: found.text?.startsWith('socket ') ?? false };
   },
   readdirSync: (dir: string) => { entry(dir, 'scandir'); return under(dir).map((f) => f.slice(dir.length + 1)).filter((f) => !f.includes('/')); },
   appendFileSync: (file: string, text: string) => {

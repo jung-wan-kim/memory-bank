@@ -22,15 +22,14 @@ import {
 } from '../src/vectors.js';
 import { vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
-import { forAll } from './kit/property.js';
+import { everyOf, forAll } from './kit/property.js';
 import { proves } from './kit/prove.js';
-import { addFact, addTurn } from './kit/rows.js';
-import { emptyDb, machine, type Machine, runNode, tempDir } from './kit/world.js';
+import { addFact, addTurn, one } from './kit/rows.js';
+import { emptyDb, machine, type Machine, putFile, runNode, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
 type Db = Database.Database;
-const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
 const FLOATS: VecQuant = { dtype: 'float32', scale: 1 };
 const BYTES: VecQuant = { dtype: 'int8', scale: FACT_VEC_INT8_SCALE };
 const COARSE: VecQuant = { dtype: 'int8', scale: VEC_INT8_SCALE };
@@ -127,40 +126,46 @@ forAll('a sparse table loses its empty slots and nothing else, a chunk at a time
 }, { runs: 10 });
 
 it('a table that gets another format holds every vector as it is by then, whatever others do and whoever dies', async () => {
-  const start = emptyDb();
-  asFloats(start, 'vec_exchanges');
-  for (const id of ['a', 'b']) addTurn(start, { id, userMessage: id, assistantMessage: 'x' });
-  start.exec('UPDATE exchanges SET embedding_version = 0');
   const rewrite = (db: Db): void => {
     for (const [id, text] of [['a', 'again'], ['a', ''], ['a', 'at last'], ['c', 'new']]) {
       db.transaction(() => (text ? putVector(db, 'vec_exchanges', id, vectorOf(text)) : dropVector(db, 'vec_exchanges', id))).immediate();
     }
   };
-  const search = (db: Db): unknown => expect(nearest(db, 'vec_exchanges', vectorOf('b'), 3)).toHaveLength(2);
-  for (const write of [rewrite, fillVectors, search]) {
+  const search = (db: Db): void => {
+    const [first, ...others] = nearest(db, 'vec_exchanges', vectorOf('b'), 3);
+    expect([first.id, first.distance < 0.1, others.length]).toEqual(['b', true, 1]);
+  };
+  for (const [from, write] of [[FLOATS, rewrite], [FLOATS, fillVectors], [FLOATS, search], [COARSE, search]] as const) {
+    const start = emptyDb();
+    if (from === FLOATS) asFloats(start, 'vec_exchanges');
+    for (const id of ['a', 'b']) {
+      addTurn(start, { id, userMessage: id, assistantMessage: 'x' });
+      putVector(start, 'vec_exchanges', id, vectorOf(id));
+    }
+    start.exec('UPDATE exchanges SET embedding_version = 0');
     const alone = new Database(start.serialize());
     sqliteVec.load(alone);
     await write(alone);
-    const vectors = alone.prepare('SELECT id, embedding FROM vec_exchanges ORDER BY id').raw().all() as Array<[string, Buffer]>;
-    const convert = (): number => convertVecTable(sharedDb(), 'vec_exchanges', BYTES, (floats) => embeddingToVecBlob(floatsOf(floats), BYTES));
+    const vectors = [...vectorsIn(alone, 'vec_exchanges').keys()].map((id) => [id, storedVector(alone, 'vec_exchanges', id)!] as const);
+    const numbersOf = (stored: Buffer): ArrayLike<number> => (from === FLOATS ? floatsOf(stored) : Array.from(new Int8Array(stored), (x) => x / from.scale));
+    const convert = (): number => convertVecTable(sharedDb(), 'vec_exchanges', BYTES, (stored) => embeddingToVecBlob(numbersOf(stored), BYTES));
     const { states } = await explore({
       processes: [{ pid: 1, run: convert }, { pid: 2, run: () => write(sharedDb()) }], db: start.serialize(), crashes: 1,
       atEnd: ({ db, done }) => db((d) => {
         const format = getVecQuant(d, 'vec_exchanges');
         if (done.has(1)) expect(format).toEqual(BYTES);
-        if (done.has(2)) expect(vectorsIn(d, 'vec_exchanges')).toEqual(new Map(vectors.map(([id, floats]) => [id, hexOf(floatsOf(floats), format)])));
+        if (done.has(2)) expect(vectorsIn(d, 'vec_exchanges')).toEqual(new Map(vectors.map(([id, numbers]) => [id, hexOf(numbers, format)])));
       }),
     });
     expect(states).toBeGreaterThan(9);
   }
 });
 
-const anyFact = fc.record({
-  active: fc.boolean(), version: fc.constantFrom(EMBEDDING_VERSION, EMBEDDING_VERSION - 1), vector: fc.boolean(),
-  exact: fc.constantFrom('whole', 'none', 'short'), korean: fc.boolean(),
+const FACTS = everyOf({
+  active: [true, false], version: [EMBEDDING_VERSION, EMBEDDING_VERSION - 1], vector: [true, false], exact: ['whole', 'none', 'short'], korean: [true, false],
 });
 forAll('only active facts and turns that are there have vectors, and a fact gets back the one it had', [
-  fc.array(anyFact, { maxLength: 6 }), fc.nat(3),
+  fc.array(fc.constantFrom(...FACTS), { maxLength: 6 }), fc.nat(3),
 ], (facts, orphans) => {
   const [db, tables] = [emptyDb(), ['vec_facts', 'vec_facts_kr', 'vec_exchanges']];
   const turn = addTurn(db);
@@ -187,7 +192,7 @@ forAll('only active facts and turns that are there have vectors, and a fact gets
   expect(reconcileFactVectors(db).map(({ removed, reinserted }) => removed + reinserted)).toEqual([0, 0]);
   const { stat_rows } = analyzeFactTables(db);
   expect(one(db, 'SELECT count(*) FROM sqlite_stat1')).toBe(stat_rows); // none of the conversations, which are far larger
-}, { runs: 60 });
+}, { runs: 60, examples: FACTS.map((only) => [[only], 1]) });
 
 it('of a process every state is judged: which code it runs, and whether it began after that was installed', () => {
   for (const version of [null, '1.7.6', VEC_SCALE_MIN_VERSION, '1.10.0']) for (const hours of [-1, 1]) for (const file of ['dist/x.js', 'cli/x.mjs']) {
@@ -237,9 +242,8 @@ describe('the commands', () => {
     const [before, backups] = [contents(), path.join(m.index, 'backups')];
     migrate(['--dry-run'], 0, /vec_facts: float32, 3 rows → int8@430\n[^]*vec_categories: int8@127 — kept[^]*dry-run: 2 table\(s\) would change/);
     const old = path.join(m.dir, 'cache', 'market', 'memory-bank', '1.7.6');
-    fs.mkdirSync(path.join(old, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(old, 'package.json'), '{"name":"memory-bank","version":"1.7.6"}');
-    fs.writeFileSync(path.join(old, 'dist', 'x.js'), 'setInterval(() => {}, 1000)');
+    putFile(path.join(old, 'package.json'), '{"name":"memory-bank","version":"1.7.6"}');
+    putFile(path.join(old, 'dist', 'x.js'), 'setInterval(() => {}, 1000)');
     const running = spawn(process.execPath, [path.join(old, 'dist', 'x.js')]);
     onTestFinished(() => { running.kill(); });
     migrate([], 2, /BLOCKS — runs 1\.7\.6[^]*install dir .*1\.7\.6: BLOCKS[^]*refused: 1 process\(es\) and 1 installed/);

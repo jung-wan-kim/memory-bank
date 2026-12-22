@@ -11,9 +11,9 @@ const PROBE_TIMEOUT_MS = 500;
 const DEAD_CONFIRM_MS = 1_000;
 
 /** Which file it is, to see later whether it still is. Null when there is none or it is not a socket. */
-export function socketIdentity(p: string): { ino: number; ctimeMs: number; mtimeMs: number } | null {
-  const stat = fs.lstatSync(p, { throwIfNoEntry: false });
-  return stat?.isSocket() ? { ino: stat.ino, ctimeMs: stat.ctimeMs, mtimeMs: stat.mtimeMs } : null;
+export function socketIdentity(p: string): { id: string; mtimeMs: number } | null {
+  const stat = fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
+  return stat?.isSocket() ? { id: `${stat.ino} ${stat.ctimeNs}`, mtimeMs: Number(stat.mtimeMs) } : null;
 }
 
 /** Whether the name is taken, by a link to nowhere too. */
@@ -43,8 +43,7 @@ export async function removeIfDead(p: string, minAgeMs: number): Promise<boolean
   if (!before || Math.abs(Date.now() - before.mtimeMs) < minAgeMs || (await probeSocket(p)) !== 'dead') return false;
   await new Promise<void>((resolve) => { setTimeout(resolve, DEAD_CONFIRM_MS).unref(); });
   if ((await probeSocket(p)) !== 'dead') return false;
-  const now = socketIdentity(p);
-  if (now?.ino !== before.ino || now.ctimeMs !== before.ctimeMs) return false;
+  if (socketIdentity(p)?.id !== before.id) return false;
   try { fs.unlinkSync(p); } catch { return false; }
   return true;
 }

@@ -16,7 +16,7 @@ import { embeddingToVecBlob, factVecTableDdl, getVecQuant, nearest, putVector, s
 import { unit } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn, day, vecAt } from './kit/rows.js';
-import { emptyDb, tempDir } from './kit/world.js';
+import { emptyDb, putFile, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 const said: string[] = [];
@@ -48,8 +48,7 @@ function make({ turns, summaries, states, facts }: Index): { db: Database.Databa
   const [db, archive] = [emptyDb(), tempDir('archive')];
   for (const name of summaries) {
     const file = summaryPathFor(path.join(archive, name));
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, 'A summary.');
+    putFile(file, 'A summary.');
   }
   turns.forEach(({ project, file, session, day: at, side }, n) => addTurn(db, {
     project: PROJECTS[project], archivePath: path.join(archive, FILES[file]), sessionId: session === null ? undefined : `s${session}`,

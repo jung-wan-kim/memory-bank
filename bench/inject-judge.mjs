@@ -212,6 +212,16 @@ function selfRecords(lines) {
 /** The kept calls by row: the first of a key is the one that is bound. */
 const firstPerKey = (lines) => new Map(lines.filter((c) => !c.retired).reverse().map((c) => [c.key, c]));
 
+/** What the folder knows of the calls: the bindings (`doc`), the calls that were kept, those of a row, and the rows another model answered. */
+function evidenceFor(sample) {
+  const doc = readBindings();
+  const kept = readKept();
+  return {
+    doc, kept, keptOf: firstPerKey(kept), selfOf: selfRecords(kept), textOf: judgedTextOf(), promptOf: new Map(sample.map((p) => [p.qid, p])),
+    refused: new Map((doc?.refused ?? []).map((r) => [r.key, r])),
+  };
+}
+
 /** A mark on a kept call is written down too: how many of those that were are gone from the file? */
 const retiredEntries = (lines) => lines.filter((c) => c.retired).map((c) => ({ sha: sha256(JSON.stringify(c)), key: c.key, file: c.file }));
 const mergeRetired = (a, b) => [...new Map([...a, ...b].map((e) => [e.sha, e])).values()];
@@ -257,14 +267,8 @@ function answeredBefore(callAt, rowAt) {
  * again whole. Failed rows stay for good, V6 counts them.
  */
 async function retireStale(sample, lines) {
-  const promptOf = new Map(sample.map((p) => [p.qid, p]));
-  const textOf = judgedTextOf();
-  const doc = readBindings();
-  const refused = new Set((doc?.refused ?? []).map((r) => r.key));
+  const { doc, kept, keptOf, selfOf, textOf, promptOf, refused } = evidenceFor(sample);
   const retiredRows = new Set(doc?.retiredRows ?? []);
-  const kept = readKept();
-  const selfOf = selfRecords(kept);
-  const keptOf = firstPerKey(kept);
   const rows = loadJudgments();
   const stale = new Set();
   const staleQ = new Set();
@@ -391,14 +395,9 @@ async function judgeAll() {
 async function bindLegacy() {
   const tornCut = closeTornTail(JUDGMENTS) + closeTornTail(JUDGE_CALLS);
   const { sample } = loadBench();
-  const promptOf = new Map(sample.map((p) => [p.qid, p]));
-  const textOf = judgedTextOf();
+  const { doc: beforeDoc, kept: keptLines, keptOf, selfOf, textOf, promptOf, refused } = evidenceFor(sample);
   const transcripts = llmFiles().map(readCall);
   const recorded = transcripts.filter((c) => c.message !== null);
-  const beforeDoc = readBindings();
-  const keptLines = readKept();
-  const keptBefore = firstPerKey(keptLines);
-  const selfOf = selfRecords(keptLines);
   const onDisk = new Set(recorded.map((c) => c.file));
   // A retired call binds no row again, nor does the transcript it was copied from.
   const retiredFiles = new Set(keptLines.filter((c) => c.retired).map((c) => c.file));
@@ -408,7 +407,6 @@ async function bindLegacy() {
   const rows = loadJudgments();
   // Rows from before they carried their own binding: a closed list, made by the first run of this.
   const legacyRows = new Set(beforeDoc?.legacyRows ?? rows.filter((j) => !j.bound).map((j) => j.key));
-  const refused = new Map((beforeDoc?.refused ?? []).map((r) => [r.key, r]));
   const itemCount = new Map();
   for (const j of rows) if (j.pass === 'main' && j.items) itemCount.set(j.qid, (itemCount.get(j.qid) ?? 0) + j.items.length);
   const bindings = {};
@@ -437,7 +435,7 @@ async function bindLegacy() {
     if (refused.has(j.key)) { counts.answeredByOther++; counts.unmatchedScored++; continue; }
     const agrees = (b) => b && (!j.bound || (b.seed === j.bound.seed && b.message === j.bound.message));
     const old = beforeDoc?.rows?.[j.key];
-    const oldCall = keptBefore.get(j.key);
+    const oldCall = keptOf.get(j.key);
     if (agrees(old) && !used.has(old.call?.file) && keptCallHolds(j, old, oldCall, textOf, parseJsonResponse)) {
       bindings[j.key] = old;
       evidence.push(JSON.stringify(oldCall));
@@ -493,16 +491,10 @@ async function bindLegacy() {
 
 /** Every scored row, tied to the call that made it; the numbers of what is not, which stop the report. */
 function bindingOf(sample, shownIds, allJudgments, judgments) {
-  const promptOf = new Map(sample.map((p) => [p.qid, p]));
-  const textOf = judgedTextOf();
-  const bindingsDoc = readBindings();
-  const keptLines = readKept();
-  const keptCalls = firstPerKey(keptLines);
-  const selfOf = selfRecords(keptLines);
+  const { doc: bindingsDoc, kept: keptLines, keptOf, selfOf, textOf, promptOf, refused } = evidenceFor(sample);
   const rowKeys = new Set(allJudgments.map((j) => j.key));
   const legacy = bindingsDoc?.rows ?? {};
   const legacyRows = new Set(bindingsDoc?.legacyRows ?? []);
-  const refused = new Set((bindingsDoc?.refused ?? []).map((r) => r.key));
   const lineCount = new Map();
   for (const j of allJudgments) lineCount.set(j.key, (lineCount.get(j.key) ?? 0) + 1);
   // No fact of a prompt is judged twice in its main rows, or somebody could choose which one is read.
@@ -546,7 +538,7 @@ function bindingOf(sample, shownIds, allJudgments, judgments) {
     const b = legacy[j.key];
     if (!b) { binding.unbound++; continue; }
     if ((j.bound && (b.seed !== j.bound.seed || b.message !== j.bound.message)) || rebuilt(j, b.seed) !== b.message) { binding.drifted++; continue; }
-    if (!keptCallHolds(j, b, keptCalls.get(j.key), textOf, parseJsonResponse)) { binding.noCall++; continue; }
+    if (!keptCallHolds(j, b, keptOf.get(j.key), textOf, parseJsonResponse)) { binding.noCall++; continue; }
     if (usedCalls.has(b.call.file)) { binding.callReused++; continue; }
     usedCalls.add(b.call.file);
     if (j.bound && !selfCallHolds(j, selfOf.get(j.key), textOf, parseJsonResponse)) { binding.noSelfRecord++; continue; }

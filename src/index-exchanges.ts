@@ -5,7 +5,7 @@ import { shouldIndexExchange } from './noise.js';
 import { passagesOfTurn } from './passages.js';
 import { EXTRACTION_STATE } from './pending-extraction.js';
 import { buildReembedPending } from './reembed-selector.js';
-import { isLocked } from './sql.js';
+import { isLocked, listOf } from './sql.js';
 import { messageOf } from './text.js';
 import type { ConversationExchange } from './types.js';
 import { putVector } from './vectors.js';
@@ -139,14 +139,4 @@ export function repointQueuedExchangeSources(db: Database.Database): number {
     for (const { old, by, final } of pairs) (final ? settle : looked).run(old, by);
     return facts.length + revisions.length;
   }).immediate();
-}
-
-/** The sources of a fact as they are stored; what is not a list names nothing. */
-function listOf(stored: string): unknown[] {
-  try {
-    const list: unknown = JSON.parse(stored);
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
 }

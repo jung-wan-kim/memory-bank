@@ -10,14 +10,21 @@ const times = Number(process.env.PROPERTY_RUNS ?? 1);
 
 type Arbitraries<T> = { [K in keyof T]: fc.Arbitrary<T[K]> };
 
-/** A test: `holds` must neither throw nor return false for any input the arbitraries make. */
+/** Every list of up to `longest` of these. */
+export const everyList = <T>(of: readonly T[], longest: number): T[][] =>
+  (longest === 0 ? [[]] : [[], ...of.flatMap((one) => everyList(of, longest - 1).map((rest) => [one, ...rest]))]);
+/** Every record that has one of the values given for each field. */
+export const everyOf = <T extends object>(values: { [K in keyof T]: ReadonlyArray<T[K]> }): T[] =>
+  Object.entries<readonly unknown[]>(values).reduce((all, [name, ones]) => all.flatMap((one) => ones.map((value) => ({ ...one, [name]: value }))), [{}]) as T[];
+
+/** A test: `holds` must neither throw nor return false for all the examples, nor for any input the arbitraries make. */
 export function forAll<T extends [unknown, ...unknown[]]>(
   name: string,
   arbitraries: Arbitraries<T>,
   holds: (...input: T) => boolean | void | Promise<boolean | void>,
-  { runs = 100, timeout, examples }: { runs?: number; timeout?: number; examples?: NoInfer<T>[] } = {},
+  { runs = 100, timeout, examples = [] }: { runs?: number; timeout?: number; examples?: NoInfer<T>[] } = {},
 ): void {
   const property = fc.property(...arbitraries as Arbitraries<T>, ((...input: T) => holds(...input)) as never);
   // With a mistake put back (scripts/mutants.mjs) it is enough that it fails: no smaller input is looked for.
-  it(name, () => fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times, examples, endOnFailure: Boolean(process.env.MUTANT) }), timeout);
+  it(name, () => fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times + examples.length, examples, endOnFailure: Boolean(process.env.MUTANT) }), timeout);
 }

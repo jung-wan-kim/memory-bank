@@ -8,7 +8,7 @@ import { EMBEDDED_CHARS } from '../src/embedding-version.js';
 import { buildVocabulary, readVocabulary, tokenize, type PieceList } from '../src/tokenizer.js';
 import { vectorOf } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
-import { tempDir } from './kit/world.js';
+import { putFile, tempDir } from './kit/world.js';
 
 /** Characters the rules treat in different ways: composed, compatibility, spaces, control, two UTF-16 units. */
 const characters = [...'aab▁\u1100\u1161가나ㄱｱア～~ﬁ①  \n\t\u200b\u2028\u0007é', 'e\u0301', '😀'];
@@ -57,11 +57,7 @@ async function freshModule(folder: string): Promise<typeof import('../src/embedd
   vi.stubEnv('MEMORY_BANK_MODEL_DIR', folder);
   return import('../src/embeddings.js');
 }
-afterEach(() => {
-  vi.doUnmock('@xenova/transformers');
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(() => { vi.doUnmock('@xenova/transformers'); });
 
 /** 'passage: a' with the vocabulary below: start, what it does not know, '▁a', end. */
 const TOKENS_OF_A = 4;
@@ -71,8 +67,7 @@ const modelThatSays = (vectors: number[][]) => vi.spyOn(ort.InferenceSession, 'c
 const files = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx'];
 const fetched = (folder: string, name: string): void => {
   const file = path.join(folder, 'Xenova/multilingual-e5-small', name);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, name === 'tokenizer.json' ? JSON.stringify(tokenizerJson([...special.slice(0, 4), '▁a'].map((text) => [text, -1]))) : name);
+  putFile(file, name === 'tokenizer.json' ? JSON.stringify(tokenizerJson([...special.slice(0, 4), '▁a'].map((text) => [text, -1]))) : name);
 };
 
 forAll('the model is taken only when it was fetched whole, by whichever process', [

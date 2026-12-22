@@ -11,24 +11,19 @@ Launch the Memory Bank web UI to visually explore your conversation archive.
 
 Run the following steps:
 
-1. **Check if server is already running** on port 3847:
+1. **Stop a dashboard server that is still running**, so the one serving the page is the installed plugin version. This stops that server only; when nothing matches, nothing was running:
    ```bash
-   lsof -ti:3847 2>/dev/null
+   pkill -f "ui/server.cjs"
    ```
 
-2. **If a server is already running**, just open the browser:
-   ```bash
-   open "http://localhost:3847"
-   ```
-
-3. **If no server is running**, start the web UI server in the background and open the browser:
+2. **Start the web UI server in the background and open the browser:**
    ```bash
    CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" node "${CLAUDE_PLUGIN_ROOT}/ui/server.cjs" &
    sleep 1
    open "http://localhost:3847"
    ```
 
-4. **Report to the user:**
+3. **Report to the user:**
    - Tell them the dashboard is now open at http://localhost:3847
    - Mention they can stop the server with: `pkill -f "ui/server.cjs"` or simply close the terminal
    - The dashboard shows: projects, conversation search, user prompts, and fact search

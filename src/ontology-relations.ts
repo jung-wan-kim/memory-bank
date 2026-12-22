@@ -54,7 +54,7 @@ function areSiblings(a: Fact, b: Fact, savedTogether: ReadonlySet<string>): bool
 async function judgeNearest(db: Database.Database, fact: Fact, savedTogether: ReadonlySet<string>): Promise<void> {
   if (!fact.embedding) return;
   // Two: the nearest is the fact itself.
-  const { results } = searchFactsFiltered(db, fact.embedding, { project: fact.scope_project, scopeFamily: false, limit: 2, threshold: NEAR, maxCandidates: 50 });
+  const { results } = searchFactsFiltered(db, fact.embedding, { project: fact.scope_project, scopeFamily: false, limit: 2, threshold: NEAR });
   const neighbour = results.find((hit) => hit.fact.id !== fact.id)?.fact;
   if (!neighbour) return;
   const { newer, older } = orderFacts(db, fact, neighbour);

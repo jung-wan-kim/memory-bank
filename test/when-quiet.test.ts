@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { whenQuiet } from '../src/when-quiet.js';
 import { useClock } from './kit/clock.js';
 
@@ -12,7 +12,6 @@ const all = <T>(choices: readonly T[], length: number): T[][] =>
   (length === 0 ? [[]] : all(choices, length - 1).flatMap((rest) => choices.map((choice) => [...rest, choice])));
 
 beforeEach(useClock);
-afterEach(() => { vi.useRealTimers(); });
 
 /** Nothing here waits for more than promises, so the event loop need not turn between two timers. */
 async function seconds(n: number): Promise<void> {

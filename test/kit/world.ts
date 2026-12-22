@@ -10,7 +10,7 @@ export const REPO = path.resolve(__dirname, '..', '..');
 /** A new folder, gone after the test file (test/setup.ts). */
 export const tempDir = (name = 'dir'): string => fs.mkdtempSync(path.join(process.env.MEMORY_BANK_TEST_ROOT!, `${name}-`));
 
-export function putFile(file: string, text: string): void {
+export function putFile(file: string, text: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }

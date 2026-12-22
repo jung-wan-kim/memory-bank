@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as fc from 'fast-check';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { isNoiseExchange, OBSERVER_PROMPT_PREFIX } from '../src/noise.js';
 import { isUnspaced, PASSAGE_VERSION, passagesOfTurn, passageTerms, passageWords, splitPassages, termsOfWord } from '../src/passages.js';
@@ -19,13 +19,13 @@ import {
 import { foldTerm, heldIn, needlesOf, WORD_BREAK } from '../src/text-match.js';
 import { l2DistanceToSimilarity, nearest, putVector, storedVector, VEC0_KNN_K_MAX } from '../src/vectors.js';
 import { during, embedded, placed, unit } from './kit/embeddings.js';
-import { forAll } from './kit/property.js';
+import { everyList, forAll } from './kit/property.js';
 import { proves } from './kit/prove.js';
 import { addTurn, day, vecAt } from './kit/rows.js';
 import { emptyDb, machine, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
-vi.spyOn(console, 'error').mockImplementation(() => {});
+beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
 const { dbFile } = machine();
 initDatabase().close();
 
@@ -397,11 +397,7 @@ it('every letter and digit there is, is one word for both indexes and folded as 
   expect(letters.filter((c, n) => found.get(2 * n + 1)?.length !== 1 || found.get(2 * n + 2)?.join() !== passageTerms(c).map(foldTerm).join())).toEqual([]);
 });
 
-const textsOf = (signs: string[], longest: number): string[] => {
-  const texts = [['']];
-  for (let n = 0; n < longest; n++) texts.push(texts[n].flatMap((text) => signs.map((sign) => text + sign)));
-  return texts.slice(1).flat();
-};
+const textsOf = (signs: string[], longest: number): string[] => everyList(signs, longest).slice(1).map((text) => text.join(''));
 it('a term is found in a text as often as the index has it there', () => {
   const texts = textsOf(['가', '나', 'a', 'É', '1', ' ', '\u0301', '\u{10400}', '\u1100', '\u1161', '😀'], 4);
   const terms = [...new Set(texts.flatMap(passageTerms))];

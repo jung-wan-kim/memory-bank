@@ -62,20 +62,21 @@ export const normalizeVecDistance = (distance: number, { scale }: VecQuant): num
 export const l2DistanceToSimilarity = (distance: number): number => 1 - (distance * distance) / 2;
 
 /**
- * Run a query on a vec table. A migration or a compaction can swap the table between the look at its format and the
- * query, so a failure is tried once more; a table that does not exist holds nothing.
+ * Look at the format of a vec table and ask it, both at one moment: a migration can swap it for one with another scale,
+ * and what is worked out with the old one is wrong unnoticed. A failure is tried once more; no table holds nothing.
  */
-function onVecTable<T>(nothing: T, query: () => T): T {
+function onVecTable<T>(db: Database.Database, nothing: T, query: () => T): T {
+  const ask = db.transaction(query);
   try {
-    return query();
+    return ask();
   } catch (error) {
-    return /no such table/i.test(messageOf(error)) ? nothing : query();
+    return /no such table/i.test(messageOf(error)) ? nothing : ask();
   }
 }
 
 /** The `k` rows nearest to `embedding` (at most VEC0_KNN_K_MAX), nearest first. */
 export function nearest(db: Database.Database, table: string, embedding: ArrayLike<number>, k: number): Array<{ id: string; distance: number }> {
-  return onVecTable([], () => {
+  return onVecTable(db, [], () => {
     const quant = getVecQuant(db, table);
     const rows = db.prepare(`SELECT id, distance FROM ${table} WHERE embedding MATCH ${vecParamSql(quant)} ORDER BY distance LIMIT ?`)
       .all(embeddingToVecBlob(embedding, quant), k) as Array<{ id: string; distance: number }>;
@@ -85,7 +86,7 @@ export function nearest(db: Database.Database, table: string, embedding: ArrayLi
 
 /** Distance of one stored vector to `embedding`, or null when `id` has none. */
 export function distanceTo(db: Database.Database, table: string, id: string, embedding: ArrayLike<number>): number | null {
-  return onVecTable(null, () => {
+  return onVecTable(db, null, () => {
     const quant = getVecQuant(db, table);
     const distance = db.prepare(`SELECT vec_distance_l2(embedding, ${vecParamSql(quant)}) FROM ${table} WHERE id = ?`)
       .pluck().get(embeddingToVecBlob(embedding, quant), id) as number | undefined;
@@ -95,7 +96,7 @@ export function distanceTo(db: Database.Database, table: string, id: string, emb
 
 /** The vector stored for `id`, or null. Stored again in the same table it is the same bytes. */
 export function storedVector(db: Database.Database, table: string, id: string): number[] | null {
-  return onVecTable(null, () => {
+  return onVecTable(db, null, () => {
     const { dtype, scale } = getVecQuant(db, table);
     const blob = db.prepare(`SELECT embedding FROM ${table} WHERE id = ?`).pluck().get(id) as Buffer | undefined;
     if (!blob) return null;

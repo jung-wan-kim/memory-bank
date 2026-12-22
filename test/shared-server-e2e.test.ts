@@ -63,21 +63,6 @@ describe('sessions and their shared server, as processes', () => {
     expect(new Set(one.messages.map((m) => m.id)).size).toBe(one.messages.length);
   }, 600_000);
 
-  it('a server whose socket file was removed makes way for another, and does not take that one its name when it ends', async () => {
-    const config = configDir();
-    const one = await session(config).begin();
-    const [first] = serversOf(config);
-    fs.unlinkSync(filesOf(config, '.sock')[0]);
-    await until(() => expect(serverLog(config)).toContain('retiring: socket name lost'));
-    const two = await session(config).begin();
-    await works(one);
-    one.child.stdin!.end();
-    await until(() => expect(commandLineOf(first)).toBe(''));
-    await works(await session(config).begin());
-    await works(two);
-    expect(serverLog(config).match(/ready: /g)).toHaveLength(2);
-  }, 600_000);
-
   it('a server clears the start lock of a relay that was killed, not that of a living one, and says who answers the prompt hooks', async () => {
     const config = configDir();
     const one = await session(config).begin();

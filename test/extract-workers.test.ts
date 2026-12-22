@@ -1,4 +1,5 @@
 /** The two programs that extract facts while nobody watches: what they do with a session, and that their log says so. */
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ import type { PreindexResult } from '../src/session-preindex.js';
 import { model } from './kit/llm.js';
 import { forAll } from './kit/property.js';
 import { turn } from './kit/transcript.js';
-import { emptyDb, jsonLines, machine, REPO, runNode, type Machine } from './kit/world.js';
+import { emptyDb, jsonLines, machine, putFile, REPO, runNode, tempDir, type Machine } from './kit/world.js';
 
 vi.mock('../src/llm.js', async (real) => ({ ...(await real<object>()), callHaiku: (await import('./kit/llm.js')).callHaiku }));
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -66,10 +67,7 @@ function begin(db?: Db, indexing: PreindexResult = { status: 'indexed' }): void 
   world.open = db && (() => Object.assign(db, { close: () => db }));
   world.index = () => indexing;
 }
-beforeEach(async () => {
-  vi.useRealTimers();
-  await new Promise(setImmediate); // vitest gives up on a worker that has not listened for a minute
-  vi.unstubAllEnvs();
+beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   begin();
 });
@@ -276,15 +274,19 @@ describe('the programs', () => {
     expect(jsonLines(path.join(place.index, 'sync/facts.jsonl'))).toEqual([expect.objectContaining({ fact: A_FACT.fact })]);
   }, 60_000);
 
-  it('none of them fails, whatever they are given', () => {
-    const nothing = { status: 0, out: 'fact-extract: session_id not found in stdin/env, skipping\n' };
-    for (const input of ['', 'null', '5', '{"cwd":"/p"}', 'not json']) {
-      expect(runNode('scripts/fact-extract-hook.js', [], { input }), input).toMatchObject(nothing);
+  it('none that a hook starts fails, whatever it is given and whatever is wrong with the index: every program and every place in it', async () => {
+    const programs = [...new Set([...fs.readFileSync(path.join(REPO, 'hooks/hooks.json'), 'utf8').matchAll(/scripts\/[\w-]+\.js/g)].map(([name]) => name))]
+      .concat('scripts/inject-context.js', 'scripts/fact-extract-worker.js');
+    const good = JSON.stringify({ session_id: SID, cwd: '/p', reason: 'exit', source: 'startup', prompt: 'how did we decide to compact the tables?' });
+    const places = ['.', 'logs', 'state', 'sync', 'extract-locks', 'inject-ledger', 'fact-extract.log/x', 'db.sqlite/x']; // a file for a folder, or the other way round
+    for (const [input, file] of [...['', 'null', '5', '{"cwd":"/p"}', 'not json'].map((input) => [input]), ...places.map((file) => [good, file])]) {
+      const dir = tempDir('wrong');
+      if (file) putFile(path.join(dir, 'conversation-index', file), 'text');
+      const env = { ...process.env, ...kit, SESSION_ID: SID, CWD: '/p', MEMORY_BANK_CONFIG_DIR: dir, MEMORY_BANK_SESSION_START_SPAWN: '0', MEMORY_BANK_DRIFT_REMOTE: 'off', MEMORY_BANK_DRIFT_SWEEP: '0' };
+      const ends = await Promise.all(programs.map((program) => new Promise((resolve) => {
+        execFile(process.execPath, [path.join(REPO, program)], { env }, (error) => resolve([program, error?.code ?? 0])).stdin!.end(input);
+      })));
+      expect([input, file, ends]).toEqual([input, file, programs.map((program) => [program, 0])]);
     }
-    const nowhere = path.join(place.dir, 'a-file', 'config'); // no folder can be made there
-    fs.writeFileSync(path.dirname(nowhere), '');
-    expect(runNode('scripts/fact-extract-worker.js', [], { env: { SESSION_ID: SID, CWD: '/p', MEMORY_BANK_CONFIG_DIR: nowhere } }).status).toBe(0);
-    const { status, out } = runNode('scripts/backfill-extract-worker.js', ['--max', '2']);
-    expect([status, out]).toEqual([0, expect.stringMatching(/0 sessions this run \(concurrency 4\)[^]*done this run \(sessions 0, facts saved 0\)/)]);
   }, 60_000);
 });

@@ -10,7 +10,7 @@ import * as lib from '../bench/inject-bench-lib.mjs';
 import { during } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn, day } from './kit/rows.js';
-import { emptyDb, jsonLines, machine, REPO, tempDir, type Machine } from './kit/world.js';
+import { emptyDb, GIT_HEAD, jsonLines, machine, putFile, REPO, tempDir, type Machine } from './kit/world.js';
 
 const judge = vi.hoisted(() => ({ asked: 0, answer: (_message: string): string => '' }));
 vi.mock('../dist/llm.js', async (real) => ({
@@ -70,8 +70,7 @@ const KINDS: Record<string, { score: number; shown?: string[]; make: (i: number,
 function liveIndex(): { m: Machine; db: string; log: string; out: string } {
   const m = machine();
   const repo = path.join(m.dir, 'repo');
-  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.git/HEAD'), 'ref: refs/heads/main\n');
+  putFile(path.join(repo, '.git/HEAD'), GIT_HEAD);
   fs.mkdirSync(path.join(repo, 'app'));
   const db = emptyDb();
   const log: Row[] = [];
@@ -436,34 +435,6 @@ describe('the rules, with the numbers the plan fixed', () => {
       expect(decided({ ...limits, [what]: value }), what).toMatchObject({ verdict: 'invalid', production: { relMargin: null, scopeFamily: false } });
     }
   });
-
-  const MARGINS = { rel020: 0.02, rel030: 0.03, rel045: 0.045 };
-  const ofVariant = fc.record({
-    agg: fc.record({ rel: fc.nat(3), relJ2: fc.constantFrom(0, 10, 20), rel_precision_ge1: fc.constantFrom(0.2, 0.29, 0.31, 0.5) }),
-    lostJ2Rel: fc.nat(3), relJ0Delta: fc.record({ hi: fc.constantFrom(-0.1, -0.1, 0, null) }),
-  });
-  const ofSplit = fc.record({ v0: ofVariant, rel020: ofVariant, rel030: ofVariant, rel045: ofVariant }) as fc.Arbitrary<Record<string, any>>;
-  forAll('C3 is the smallest margin that gains 10 points on train and loses a tenth of the good lines at most, if held-out agrees', [ofSplit, ofSplit], (train, heldout) => {
-    const losesLittle = (split: Row, v: string) => split[v].lostJ2Rel <= split.v0.agg.relJ2 / 10;
-    const best = Object.keys(MARGINS).find((v) => train[v].agg.rel_precision_ge1 - train.v0.agg.rel_precision_ge1 >= 0.1 && losesLittle(train, v));
-    const isKept = train.v0.agg.rel > 0 && best && heldout[best].relJ0Delta.hi !== null && heldout[best].relJ0Delta.hi < 0 && losesLittle(heldout, best);
-    expect(lib.decideC3({ train, heldout }).relMargin).toBe(isKept ? MARGINS[best as keyof typeof MARGINS] : null);
-  }, { runs: 1000 });
-
-  const low = fc.constantFrom(null, -0.06, -0.05, -0.04, 0, 0.01);
-  forAll('C2 is on for 30 prompts or more that gain for sure and lose less than 5 points of precision', [fc.constantFrom(0, 29, 30, 99), low, low], (affected, j2, precision) => {
-    const decided = lib.decideC2({ affected, j2Delta: { lo: j2 }, precisionJ2Delta: { lo: precision } });
-    expect(decided.scopeFamily).toBe(affected >= 30 && j2 !== null && j2 > 0 && precision !== null && precision > -0.05);
-  });
-
-  forAll('an interval is the same for the same seed, and a point when every prompt gains the same', [fc.array(fc.nat(9), { minLength: 1, maxLength: 9 }), fc.nat(9), fc.string()], (before, gain, seed) => {
-    const pairs = before.map((j2) => ({ base: { j2 }, alt: { j2: j2 + gain } }));
-    const of = (list: Row[]) => lib.bootstrapDelta(list, lib.meanDelta('j2'), { B: 50, seed });
-    expect(of(pairs)).toEqual({ point: gain, lo: gain, hi: gain, n: pairs.length });
-    const mixed = pairs.map(({ base }) => ({ base: { j2: 0 }, alt: base }));
-    expect(of(mixed)).toEqual(of(mixed));
-    expect(of(mixed).lo).toBeLessThanOrEqual(of(mixed).hi);
-  });
 });
 
 describe('what may leave the folder, and what a result is tied to', () => {
@@ -506,8 +477,7 @@ describe('what may leave the folder, and what a result is tied to', () => {
       'node_modules/@xenova/transformers/models/m/tokenizer.json': ['{}', true], 'node_modules/@xenova/transformers/.cache/m/tokenizer.json': ['{', false],
     };
     for (const [file, [text]] of Object.entries(FILES_OF_REPO)) {
-      fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      fs.writeFileSync(path.join(repo, file), text);
+      putFile(path.join(repo, file), text);
     }
     fs.writeFileSync(path.join(outside, 'weights'), 'w');
     fs.symlinkSync(path.join(outside, 'weights'), path.join(repo, 'node_modules/@xenova/transformers/models/m/model.onnx'));

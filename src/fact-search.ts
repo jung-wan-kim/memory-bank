@@ -80,8 +80,9 @@ function search(
   };
 
   const lists = vectors.flatMap((vector) => VECTORS.map((table) => ({ vector, table, rows: [] as Array<{ id: string; distance: number }>, isAll: false })));
+  let open = lists;
   for (let k = Math.min(most, Math.max(4 * limit, 50)); ; k = Math.min(4 * k, most)) {
-    for (const list of lists) if (!list.isAll) Object.assign(list, rowsNear(db, list.table, list.vector, k, visibleId));
+    for (const list of open) Object.assign(list, rowsNear(db, list.table, list.vector, k, visibleId));
     const distances = new Map<string, number>();
     for (const { id, distance } of lists.flatMap(({ rows }) => rows)) distances.set(id, Math.min(distance, distances.get(id) ?? Infinity));
     const near = [...distances].filter(([, distance]) => l2DistanceToSimilarity(distance) >= threshold).sort((a, b) => a[1] - b[1]);
@@ -103,11 +104,12 @@ function search(
       }
     }
     const worst = results.length >= limit ? results[limit - 1].distance : Infinity;
-    const isComplete = lists.every(({ rows, isAll }) => {
+    // Behind these lists there can be a hit. The worst hit only gets nearer, so a list that is done stays so.
+    open = lists.filter(({ rows, isAll }) => {
       const last = rows.at(-1)?.distance ?? 0;
-      return isAll || l2DistanceToSimilarity(last) < threshold || last >= worst;
+      return !isAll && l2DistanceToSimilarity(last) >= threshold && last < worst;
     });
-    if (isComplete || k >= most) return { results, examined: distances.size, truncated: !isComplete };
+    if (open.length === 0 || k >= most) return { results, examined: distances.size, truncated: open.length > 0 };
   }
 }
 

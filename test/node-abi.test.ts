@@ -117,7 +117,6 @@ describe('a node that can load the database module', () => {
       [compare, '안녕', 20_000, null], [compare, 'other', 20_000, 'exit 7'], [hang, '', 300, 'timed out after 300ms'], [script("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 9e3);"), '', 20_000, 'killed by SIGTERM'],
     ] as const) expect(rerunWithInput(process.execPath, file, input, {}, timeout)).toBe(outcome);
     expect(rerunWithInput('/no/node', compare, '', {}, 1_000)).toMatch(/ENOENT/);
-    vi.restoreAllMocks();
   });
 });
 

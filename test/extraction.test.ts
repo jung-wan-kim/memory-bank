@@ -20,7 +20,7 @@ import { markSessionExcluded } from '../src/session-exclusion.js';
 import { during } from './kit/embeddings.js';
 import { explore, note, sharedDb, type Exploration, type View } from './kit/interleave.js';
 import { model } from './kit/llm.js';
-import { forAll } from './kit/property.js';
+import { everyList, forAll } from './kit/property.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
 vi.mock('../src/llm.js', async (real) => ({ ...(await real<object>()), callHaiku: (await import('./kit/llm.js')).callHaiku }));
@@ -89,10 +89,7 @@ const extract = (db: Db, variant: Variant = 'hook', project: string | null = '/p
   return runFactExtraction(db, SID, project, undefined, { claimVariant: variant }).catch((error) => ({ failed: classifyExtractionFailure(error) }));
 };
 
-beforeEach(async () => {
-  await new Promise(setImmediate); // vitest gives up on a worker that has not listened for a minute
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubEnv('BACKFILL_EXCLUDE_PROJECTS', SECRET);
   model.answer = (prompt) => reply('ok', prompt);
@@ -523,19 +520,19 @@ describe('what is stored of the replies', () => {
     expect(logRow(db)).toMatchObject({ saved: kept.length, dropped_batches: replies.filter(({ as }) => as === 'a refusal').length });
   }, { runs: 250 });
 
-  const anyFound = fc.array(fc.array(fc.integer({ min: 70, max: 74 }).map((c) => ({ confidence: c / 100 })), { maxLength: 9 }), { maxLength: 60 });
-  forAll('the places of a session go round its batches', [anyFound, fc.integer({ min: 1, max: 70 })], (found, cap) => {
-    expect(selectFactsAcrossBatches(found, cap)).toEqual(roundRobin(found, cap));
-  }, { runs: 300 });
+  const anyFound = fc.array(fc.array(fc.integer({ min: 70, max: 74 }), { maxLength: 9 }), { maxLength: 60 });
+  forAll('the places of a session go round its batches', [anyFound, fc.integer({ min: 1, max: 70 })], (given, cap) => {
+    const found = given.map((batch) => batch.map((confidence) => ({ confidence })));
+    const chosen = selectFactsAcrossBatches(found, cap);
+    expect(chosen).toEqual(roundRobin(found, cap));
+    expect(chosen.length).toBe(Math.min(cap, found.flat().length));
+    if (cap >= found.length) expect(found.every((batch) => batch.length === 0 || batch.some((one) => chosen.includes(one)))).toBe(true);
+  }, { runs: 300, examples: everyList(everyList([70, 71], 2), 3).flatMap((found) => [1, 2, 3, 4, 5, 6, 7].map((cap): [number[][], number] => [found, cap])) });
 
   it('two sentences that differ only in how they end are one', () => {
-    let texts = [''];
-    for (let length = 1; length <= 5; length++) {
-      texts = texts.flatMap((text) => ['a', 'B', ' ', '.', '!', '。', '\n'].map((c) => text + c));
-      for (const text of texts) {
-        const key = normalizeFactText(text);
-        if ([key, `${text} .`, `${text}\n`].some((other) => normalizeFactText(other) !== key)) throw new Error(JSON.stringify(text));
-      }
+    for (const text of everyList(['a', 'B', ' ', '.', '!', '。', '\n'], 5).map((signs) => signs.join(''))) {
+      const key = normalizeFactText(text);
+      if ([key, `${text} .`, `${text}\n`].some((other) => normalizeFactText(other) !== key)) throw new Error(JSON.stringify(text));
     }
     expect(normalizeFactText('Use  engine\nX. ')).toBe('use engine x');
   });

@@ -30,7 +30,7 @@ vi.mock('../src/unix-socket.js', async (real) => {
   const { sockets } = await import('./kit/sockets.js');
   return {
     ...(await real<object>()), nameExists: (p: string) => sockets.has(p),
-    socketIdentity: (p: string) => (sockets.has(p) ? { ino: sockets.get(p), ctimeMs: 0, mtimeMs: 0 } : null),
+    socketIdentity: (p: string) => (sockets.has(p) ? { id: sockets.get(p), mtimeMs: 0 } : null),
   };
 });
 
@@ -40,7 +40,7 @@ import { childEnvFor, distFingerprint, serverEnvFor, serverEnvKind, sharedPidPat
 import { readHello, startSharedServer } from '../src/shared-server-core.js';
 import { onLines, LastingSession } from '../src/wrapper-core.js';
 import { pass, useClock } from './kit/clock.js';
-import { forAll } from './kit/property.js';
+import { everyOf, forAll } from './kit/property.js';
 import { connect, onConnect, sockets, type FakeSocket } from './kit/sockets.js';
 import { tempDir } from './kit/world.js';
 
@@ -176,9 +176,6 @@ function setUp(behave: (n: number) => Behaviour | undefined = () => undefined, y
 }
 
 afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   outside.running.clear();
   outside.lock = () => ({ acquired: true, release: () => {} });
   outside.identity = IDENTITY;
@@ -489,6 +486,9 @@ describe('what a session tells a server, and what it does not', () => {
   /** The variables of a kind, a path as one from the folder of the session. */
   const only = (kind: keyof typeof NAMES, env: Env): Env => Object.fromEntries(NAMES[kind].filter((name) => name in env)
     .map((name) => [name, isPath(name) && env[name] ? path.resolve('/w', env[name]) : env[name]]));
+  /** A path and another setting of each kind, each absent, empty, relative and absolute. */
+  const small = everyOf(Object.fromEntries(['HOME', 'TZ', 'PATH', 'CLAUDE_CONFIG_DIR', 'LANG', 'GITHUB_TOKEN'].map((name) => [name, [undefined, '', 'rel/ative', '/abs']])))
+    .map((env): [Env, Env] => [JSON.parse(JSON.stringify(env)), {}]);
   const identityOf = (env: Env): string => sharedServerIdentity({ version: '1', fingerprint: 'f', serverEnv: serverEnvFor(env, '/w')! });
 
   forAll('sessions share a server when its settings are equal, and only then; it works them out from what it is started with, and that is all it has',
@@ -499,7 +499,7 @@ describe('what a session tells a server, and what it does not', () => {
       const started = spawnEnvFor(one, serverEnvFor(one, '/w')!);
       expect(started).toEqual({ ...only('identity', one), ...only('passthrough', one) });
       expect(serverEnvFor(started, null)).toEqual(serverEnvFor(one, '/w'));
-    }, { runs: 500 });
+    }, { runs: 500, examples: small });
 
   const anyDist = fc.dictionary(fc.constantFrom('a.js', 'b.js', 'a.d.ts', 'notes'), fc.constantFrom('', 'x', '\0', '\0b.js\0', 'x\0b.js\0'));
   forAll('code is the same when every compiled file is, and only then', [anyDist, anyDist], (one, two) => {

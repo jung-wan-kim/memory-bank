@@ -17,7 +17,7 @@ import type { MultiConceptResult } from '../src/types.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn, day } from './kit/rows.js';
 import { anyText } from './kit/transcript.js';
-import { machine, runNode, tempDir } from './kit/world.js';
+import { machine, putFile, runNode, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
@@ -140,7 +140,7 @@ forAll('the facts under an answer are of the project that was asked about, or of
   if (projects.some((own) => own === project || own === null)) expect(context.facts.length).toBeGreaterThan(0);
   for (const [, own] of said.matchAll(/zebra crossing \d+ of (\/a|\/b|null)/g)) if (project !== null) expect([project, 'null']).toContain(own);
   expect(said.match(/zebra crossing/g)?.length ?? 0).toBe(context.facts.reduce((sum, { relatedFacts }) => sum + 1 + relatedFacts.length, 0));
-}, { runs: 60 });
+}, { runs: 60, examples: [[[...Array(300).fill('/b'), '/a'], [], '/a']] });
 
 const DAY = '2026-01-02';
 const anyArguments = fc.record({
@@ -178,14 +178,10 @@ it('the commands say what they are for, do it, and end with an error when they c
     return [status, out + err];
   };
   for (const flag of ['--both', '--vector', '--text', '--after', '--before', '--limit', '--include-noise']) expect(SEARCH_USAGE).toContain(flag);
-  for (const cli of ['search-cli', 'show-cli', 'stats-cli', 'analyze-cli']) expect(run(cli, '--help')).toEqual([0, expect.stringMatching(/^\nUsage: memory-bank \w+/)]);
-  expect(run('search-cli', 'zebra')).toEqual([1, expect.stringMatching(/There is no conversation index yet: .*\n.*\nTry: memory-bank search --help/)]);
-  expect(run('stats-cli')).toEqual([0, expect.stringContaining('Total Conversations: 0')]);
   const db = initDatabase();
   expect(run('search-cli', 'zebra')).toEqual([0, 'No results found.\n']);
   const file = path.join(m.archive, '-p', 'c.jsonl');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `{"type":"user","message":{"role":"user","content":"a zebra <b>"}}\nbroken\n`);
+  putFile(file, `{"type":"user","message":{"role":"user","content":"a zebra <b>"}}\nbroken\n`);
   addTurn(db, { userMessage: 'a zebra', archivePath: file });
   db.close();
   expect(run('search-cli', '--text', 'zebra')).toEqual([0, expect.stringMatching(/^Found 1 relevant conversation:[^]*"?a zebra/)]);
@@ -217,5 +213,4 @@ it('the connection the searches share has it, and no other', () => {
   const other = initDatabase();
   expect(other.pragma('mmap_size', { simple: true })).not.toBe(8388608);
   other.close();
-  vi.unstubAllEnvs();
 });

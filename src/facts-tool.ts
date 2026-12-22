@@ -3,6 +3,7 @@ import { getRevisions } from './fact-db.js';
 import { searchFactsForQuery } from './fact-search.js';
 import { hasTags, tagKey } from './fact-tags.js';
 import { saidOn } from './fact-text.js';
+import { categoryLabel } from './fact-validity.js';
 import { getRelatedFacts, ontologyTree, placesOf, type RelatedFact } from './ontology-db.js';
 import { clipLine, relationOf, summarizeRelated } from './related-format.js';
 import type { Fact } from './types.js';
@@ -45,7 +46,7 @@ export function formatFactSearch(db: Database.Database, embedding: number[], par
   // The search is told what it is for. To leave facts out of what it found would be to miss the ones behind them.
   const { results, truncated, examined } = searchFactsForQuery(db, query, embedding, {
     project, limit, foldSameText: true,
-    filter: (fact) => (!category || fact.category === category) && (!agent || agentOf(fact) === agent) && hasTags(fact.tags!, tags),
+    filter: (fact) => (!category || categoryLabel(fact.category) === category) && (!agent || agentOf(fact) === agent) && hasTags(fact.tags!, tags),
   });
   const places = placesOf(db, results.map(({ fact }) => fact));
   let output = `# Facts Search Results\n\nQuery: "${query}"\nProject: ${project}${agent ? ` | Agent: ${agent}` : ''}\nResults: ${results.length}\n\n`;
@@ -129,9 +130,9 @@ export function formatGraphExploration(db: Database.Database, embedding: number[
     discovered.add(fact.id);
     const connected = related[i].filter(({ fact: { id } }) => !discovered.has(id));
     for (const { fact: { id } } of connected) discovered.add(id);
-    const more = connected.length - EXPLORE_MAX_CONNECTED;
+    const [more, above] = [connected.length - EXPLORE_MAX_CONNECTED, related[i].length - connected.length];
     return `## Seed: ${fact.fact}\n- ${placeOf(fact)} ${fact.category} | ${percent(distance)}% relevant\n\n${related[i].length === 0 ? '_No connected facts found._\n\n'
-      : `### Connected Facts (${related[i].length} found, up to ${params.hops} hops)\n\n${connected.slice(0, EXPLORE_MAX_CONNECTED).map(lineOf).join('')}`
+      : `### Connected Facts (${related[i].length} found, up to ${params.hops} hops${above > 0 ? `; ${above} of them named above` : ''})\n\n${connected.slice(0, EXPLORE_MAX_CONNECTED).map(lineOf).join('')}`
         + `${more > 0 ? `- _…and ${more} more connected facts (search_facts finds them by meaning)._\n` : ''}\n`}`;
   });
   return `# Knowledge Graph Exploration\n\nSeed: "${params.query}" | Depth: ${params.hops} hops\n\n${parts.join('')}\n_Total unique facts discovered: ${discovered.size}_\n`;

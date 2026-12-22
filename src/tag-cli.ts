@@ -1,3 +1,4 @@
+import { parseArgs } from 'node:util';
 import { initDatabase } from './db.js';
 import { addFactTags, findFactsByTags, getFactTags, listTags, removeFactTags, setFactTags } from './fact-tags.js';
 import { messageOf } from './text.js';
@@ -33,24 +34,18 @@ NOTES
 `;
 
 const args = process.argv.slice(2);
-const isBrowsing = args.includes('--browse');
-/** The words after a flag up to the next one, or undefined when it is not there. */
-function after(flag: string): string[] | undefined {
-  if (!args.includes(flag)) return undefined;
-  const rest = args.slice(args.indexOf(flag) + 1);
-  const end = rest.findIndex((word) => word.startsWith('--'));
-  return end < 0 ? rest : rest.slice(0, end);
-}
 const listed = (tags: readonly string[] = []): string => tags.join(', ') || '(none)';
 
 function browse(db: ReturnType<typeof initDatabase>): string[] {
-  const project = after('--project')?.[0] || process.cwd();
-  const wanted = after('--find');
-  if (wanted) {
-    if (wanted.length === 0) throw new Error('--find needs at least one tag');
-    const limit = after('--limit')?.[0] ?? '50';
+  const flag = { type: 'boolean', default: false } as const;
+  const { values: { find, any, limit, ...values }, positionals: wanted } = parseArgs({
+    args, allowPositionals: true, options: { browse: flag, find: flag, any: flag, project: { type: 'string' }, limit: { type: 'string', default: '50' } },
+  });
+  const project = values.project || process.cwd();
+  if (find !== wanted.length > 0) throw new Error(find ? '--find needs at least one tag' : `"${wanted[0]}": tags are looked for with --find`);
+  if (find) {
     if (!/^[1-9]\d*$/.test(limit)) throw new Error(`--limit needs a number, not "${limit}"`);
-    const match = args.includes('--any') ? 'any' : 'all';
+    const match = any ? 'any' : 'all';
     const facts = findFactsByTags(db, wanted, { project, match, limit: Number(limit) });
     return [`Facts tagged ${wanted.join(match === 'any' ? ' OR ' : ' AND ')} — ${facts.length} result(s)\n`, ...facts.map((fact) =>
       `[${fact.category}] ${fact.fact}\n  id:    ${fact.id}\n  tags:  ${listed(fact.tags)}\n  scope: ${fact.scope_type}${fact.scope_project ? ` (${fact.scope_project})` : ''}\n`)];
@@ -63,20 +58,21 @@ function browse(db: ReturnType<typeof initDatabase>): string[] {
   return [`${index.length} distinct tag(s) — project: ${project}\n`, ...index.map(({ tag, count }) => `  ${tag.padEnd(width)}  ${count}`)];
 }
 
+/** What is not clear is an error, and changes nothing: no option is taken for a tag, and no slip takes every tag off. */
 function tagFact(db: ReturnType<typeof initDatabase>): string[] {
   const [factId, ...words] = args;
-  if (factId.startsWith('--')) throw new Error('Usage: memory-bank tag <fact-id> [tags...]');
-  const unknown = words.find((word) => word.startsWith('--') && !['--clear', '--set', '--remove'].includes(word));
-  if (unknown) throw new Error(`unknown option ${unknown}`);
+  const way = words[0]?.startsWith('--') ? words.shift() : undefined;
+  const odd = way && !['--clear', '--set', '--remove'].includes(way) ? way : [factId, ...words].find((word) => word.startsWith('--'));
+  if (odd) throw new Error(`${odd} cannot stand there: memory-bank tag <fact-id> [--set | --remove | --clear] [tags...]`);
+  if (way && (way === '--clear') !== (words.length === 0)) throw new Error(way === '--clear' ? '--clear takes every tag off: name none' : `${way} needs at least one tag`);
   const now = (tags: string[]): string => `Tags on ${factId}: ${listed(tags)}`;
-  if (args.includes('--clear')) {
+  if (way === '--clear') {
     setFactTags(db, factId, []);
     return [`Cleared all tags on ${factId}`];
   }
-  const [set, drop] = [after('--set'), after('--remove')];
-  if (set) return [now(setFactTags(db, factId, set))];
-  if (drop) {
-    const { tags, removed, absent } = removeFactTags(db, factId, drop);
+  if (way === '--set') return [now(setFactTags(db, factId, words))];
+  if (way === '--remove') {
+    const { tags, removed, absent } = removeFactTags(db, factId, words);
     return [...(removed.length > 0 ? [`Removed: ${removed.join(', ')}`] : []), ...(absent.length > 0 ? [`Not present: ${absent.join(', ')}`] : []), now(tags)];
   }
   if (words.length === 0) return [now(getFactTags(db, factId))];
@@ -90,7 +86,7 @@ if (args.includes('--help') || args.includes('-h') || args.length === 0) {
 }
 const db = initDatabase();
 try {
-  for (const line of isBrowsing ? browse(db) : tagFact(db)) console.log(line);
+  for (const line of args.includes('--browse') ? browse(db) : tagFact(db)) console.log(line);
 } catch (error) {
   console.error(`Error: ${messageOf(error)}`);
   process.exitCode = 1;

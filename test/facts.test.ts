@@ -28,13 +28,13 @@ import { placed, vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { model } from './kit/llm.js';
 import { forAll } from './kit/property.js';
-import { addFact, addTurn, day, factLayer, factOf, turnId, vecAt } from './kit/rows.js';
+import { proves } from './kit/prove.js';
+import { addFact, addTurn, day, factLayer, factOf, one as pluck, turnId, vecAt } from './kit/rows.js';
 import { watched } from './kit/steps.js';
 import { emptyDb, GIT_HEAD, machine, makeWorktree, putFile, REPO, tempDir } from './kit/world.js';
 
 type Db = Database.Database;
 type Made<A> = A extends fc.Arbitrary<infer T> ? T : never;
-const pluck = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
 const idsOf = (hits: Array<{ fact: { id: string } }>): string[] => hits.map(({ fact }) => fact.id);
 const set = (db: Db, id: string, column: string, value: unknown): unknown => db.prepare(`UPDATE facts SET ${column} = ? WHERE id = ?`).run(value, id);
 beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
@@ -257,9 +257,15 @@ describe('a search', () => {
     [[{ place: { project: '/p', at: 40, kr: null }, text: 5, category: 'decision', is: 'there' }], [{ place: behindOthers, size: 150 }],
       { project: '/p', scope: 'in-scope', limit: 1, threshold: 0.5, foldSameText: true, maxCandidates: 4096 }, undefined, false],
     // The Korean index has one for the first place, and the English one, behind the crowd, a nearer one.
-    [[{ place: { project: '/p', at: 20, kr: null }, text: 5, category: 'decision', is: 'there' }, { place: { project: '/p', at: 60, kr: 45 }, text: 6, category: 'decision', is: 'there' }],
-      [{ place: { ...behindOthers, at: 10 }, size: 150 }], { project: '/p', scope: 'in-scope', limit: 1, threshold: 0.5, foldSameText: true, maxCandidates: 4096 }, undefined, false],
+    [[{ place: { project: '/p', at: 40, kr: null }, text: 5, category: 'decision', is: 'there' }, { place: { project: '/p', at: 60, kr: 45 }, text: 6, category: 'decision', is: 'there' }],
+      [{ place: { ...behindOthers, at: 30 }, size: 150 }], { project: '/p', scope: 'in-scope', limit: 1, threshold: 0.5, foldSameText: true, maxCandidates: 4096 }, undefined, false],
   ] });
+
+  proves('and none is behind the last row that was read of a list, when that row is no nearer than the worst hit', ({ Real, Bool, And, Implies, Not }) => {
+    const [distance, last, worst, isRead] = [Real.const('distance'), Real.const('last'), Real.const('worst'), Bool.const('isRead')];
+    const isInOrder = And(Implies(isRead, distance.le(last)), Implies(Not(isRead), distance.ge(last)));
+    return Implies(And(isInOrder, last.ge(worst), distance.lt(worst)), isRead);
+  });
 
   forAll('for the like of a fact finds each of two whichever of them asks, at the same distance, in whatever languages they were written', [fc.array(anyFact, { minLength: 2, maxLength: 9 })], (seeds) => {
     const { db, all } = filled(seeds, []);
@@ -428,15 +434,16 @@ describe('the tags people give to facts', () => {
   }
   const words = fc.array(fc.constantFrom('a', 'b', 'Needs Check', 'needs-check', 'bad"tag'), { maxLength: 3 });
   forAll('are changed by the program as it is told, or not at all when it is told something wrong', [
-    fc.array(fc.tuple(fc.constantFrom('', '', '--set', '--remove', '--clear', '--no-such-thing'), words), { maxLength: 5 }),
+    fc.array(fc.tuple(fc.constantFrom('', '', '--set', '--remove', '--clear', '--no-such-thing'), words, fc.constantFrom('', '', '', '--set', '--clear', '--dry-run')), { maxLength: 6 }),
   ], async (calls) => {
     machine();
     const db = initDatabase();
     const id = addFact(db, { fact: 'Deploys wait for the tests', project: null });
     let tags: string[] = [];
-    for (const [flag, given] of calls) {
-      const isWrong = flag === '--no-such-thing' || (['', '--set'].includes(flag) && given.includes('bad"tag'));
-      const { status, out } = await program(id, ...(flag ? [flag] : []), ...given);
+    for (const [flag, given, last] of calls) {
+      const isOdd = flag === '--no-such-thing' || (last !== '' && (flag !== '' || given.length > 0)) || (flag !== '' && (flag === '--clear') === given.length > 0);
+      const isWrong = isOdd || (['', '--set'].includes(flag) && given.includes('bad"tag'));
+      const { status, out } = await program(id, ...(flag ? [flag] : []), ...given, ...(isOdd && last ? [last] : []));
       const named = [...new Set(given.map(keyOf))];
       const changed = { '': [...new Set([...tags, ...named])], '--set': named, '--remove': tags.filter((tag) => !named.includes(tag)), '--clear': [], '--no-such-thing': tags }[flag];
       if (!isWrong) tags = changed;
@@ -446,7 +453,7 @@ describe('the tags people give to facts', () => {
     const { out: index } = await program('--browse');
     expect([...index.matchAll(/^  (\S+) +1$/gm)].map((m) => m[1]).sort()).toEqual([...tags].sort());
     if (tags.length > 0) expect((await program('--browse', '--find', tags[0])).out).toContain(`  id:    ${id}\n`);
-    expect(await program('--browse', '--find')).toMatchObject({ status: 1 });
+    for (const wrong of [['--find'], ['a'], ['--find', 'a', '--ayn'], ['--find', 'a', '--limit', 'x']]) expect(await program('--browse', ...wrong)).toMatchObject({ status: 1 });
     db.close();
   }, { runs: 40 });
 
@@ -549,7 +556,8 @@ describe('what the tools show', () => {
       const fresh = reached.filter((n) => !met.has(n));
       const lines = [...part.matchAll(/^- \*\*\[(\w+)\]\*\* (.*)$/gm)];
       expect(lines.map(([, , line]) => refs(line)[0])).toEqual(fresh.slice(0, EXPLORE_MAX_CONNECTED));
-      expect([number(part, /and (\d+) more connected facts/), number(part, /\((\d+) found/)]).toEqual([Math.max(0, fresh.length - EXPLORE_MAX_CONNECTED), reached.length]);
+      expect([/and (\d+) more connected facts/, /\((\d+) found/, /; (\d+) of them named above\)/].map((pattern) => number(part, pattern)))
+        .toEqual([Math.max(0, fresh.length - EXPLORE_MAX_CONNECTED), reached.length, reached.length - fresh.length]);
       for (const [, how, line] of lines) {
         expect(line.length).toBeLessThanOrEqual(EXPLORE_FACT_CHARS);
         if (hops === 1) expect(isRelated(between, refs(line)[0], how, i), `${line.slice(0, 5)} ${how} ${i}`).toBe(true);
@@ -577,6 +585,7 @@ describe('the answer of the avatar', () => {
   const links = fc.array(fc.tuple(fc.nat(9), fc.nat(9)), { maxLength: 9 });
   /** One near fact with more neighbours than fit into a question to the model. */
   const crowd = Array.from({ length: 60 }, (_, i) => ({ at: i && 140, project: '/p', said: 1, length: 200 }));
+  const behindOthers = [...crowd.map((one) => ({ ...one, at: 1, project: '/q' })), { ...crowd[0], at: 90 }];
   const cited = fc.oneof(fc.array(fc.oneof(fc.nat(9), fc.constantFrom('nobody', 7, null)), { maxLength: 5 }), fc.constantFrom('0', 5, null, undefined, { a: 1 }));
   const says = fc.record({ answer: fc.constantFrom<unknown>('Use SQLite', 'Use SQLite', '', undefined, 5), confidence: fc.constantFrom<unknown>(0, 0.4, 1, 1.5, -1, 85, 'high', null, undefined, NaN), cited });
   forAll('rests on the facts it names among those it was shown, is as sure as it says if that is a number up to one, and a failure is told as one, with the advice that helps and none of its words', [
@@ -624,5 +633,5 @@ describe('the answer of the avatar', () => {
       expect(idsOf(result.sources)).toEqual(shown.map(({ id }) => id).filter((id) => isAnswer && Array.isArray(named) && named.includes(id)));
       for (const { relevance } of result.sources) expect(relevance >= -1 && relevance <= 1).toBe(true);
     }
-  }, { runs: 300, timeout: 120_000, examples: [[crowd, crowd.slice(1).map((_, i): [number, number] => [0, i + 1]), 'no JSON']] });
+  }, { runs: 300, timeout: 120_000, examples: [[crowd, crowd.slice(1).map((_, i): [number, number] => [0, i + 1]), 'no JSON'], [behindOthers, [], 'no JSON']] });
 });

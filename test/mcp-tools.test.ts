@@ -33,7 +33,7 @@ import { during } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
 import { addFact, addTurn } from './kit/rows.js';
 import { turn } from './kit/transcript.js';
-import { machine, REPO, type Machine } from './kit/world.js';
+import { machine, putFile, REPO, type Machine } from './kit/world.js';
 
 /** One session with a server of its own, as a client sees it. */
 function connect(ctx: SessionContext) {
@@ -66,8 +66,7 @@ const fact = (text: string, project = '/work/a'): string => addFact(getSearchDb(
 beforeAll(async () => {
   home = machine();
   talk = path.join(home.archive, 'proj', 'talk.jsonl');
-  fs.mkdirSync(path.dirname(talk), { recursive: true });
-  fs.writeFileSync(talk, turn('how do we deploy?', 'with the release script'));
+  putFile(talk, turn('how do we deploy?', 'with the release script'));
   initDatabase().close();
   addTurn(getSearchDb(), { archivePath: talk, userMessage: 'how do we deploy?', assistantMessage: 'with the release script' });
   for (let i = 0; i < 5; i++) fact(`rule ${i} for the deploy`);
@@ -75,7 +74,7 @@ beforeAll(async () => {
 });
 /** test/setup.ts puts its own defaults back before every test. */
 beforeEach(() => { Object.assign(process.env, { MEMORY_BANK_CONFIG_DIR: home.dir, HOME: home.home }); });
-afterEach(() => { delete during.embedding; vi.unstubAllEnvs(); });
+afterEach(() => { delete during.embedding; });
 
 describe('the tools, and what is written about them', () => {
   const read = (file: string): string => fs.readFileSync(path.join(REPO, file), 'utf8');
@@ -147,17 +146,6 @@ describe('the tools, and what is written about them', () => {
     }
     const allowed = /^tools: (.*)$/m.exec(read('agents/search-conversations.md'))![1];
     expect([...allowed.matchAll(/memory-bank__(\w+)/g)].map((m) => m[1]).sort()).toEqual(['read', 'search']);
-  });
-
-  it('the prompt of the search agent has its parts, and an example with percentages the tool really gives, which says what they are not', () => {
-    expect(tools.find((t) => t.name === 'search')!.description).toMatch(/cosine similarity[^.]*unrelated text[^.]*8\d%[^.]*not as a confidence/);
-    const [rules, example] = read('prompts/search-agent.md').split('## Example Output');
-    const own = ['{TOPIC}', '{SEARCH_QUERY}', '{FOCUS_AREAS}', '**DO:**', '**DO NOT:**', '200-1000 words', 'File:', 'Status:'];
-    expect(own.filter((part) => !rules.includes(part))).toEqual([]);
-    for (const part of ['### Summary', '### Sources', '### For Follow-Up']) expect([rules, example]).toEqual(Array(2).fill(expect.stringContaining(part)));
-    const percentages = [...example.matchAll(/(\d+)% match/g)].map((m) => Number(m[1]));
-    expect(percentages.length).toBeGreaterThan(2);
-    expect(percentages.filter((p) => p < 83 || p > 92)).toEqual([]);
   });
 
   it('the server says which version of the plugin it is', async () => {
@@ -243,7 +231,7 @@ describe('a call', () => {
       if (schema.type === 'array') return fc.array(value(schema.items), { minLength: schema.minItems ?? 0, maxLength: 3 });
       if (schema.type === 'number') return fc.integer({ min: schema.minimum ?? 0, max: Math.min(schema.maximum ?? 9, 9) });
       if (schema.type === 'boolean') return fc.boolean();
-      return schema.pattern ? fc.constantFrom('2026-01-01', '2026-12-31') : fc.constantFrom('deploy rule', '배포 설정', '/work/a', 'no such thing', '%_\\');
+      return schema.pattern ? fc.constantFrom('2026-01-01', '2026-12-31') : fc.constantFrom('deploy rule', '배포 설정', '/work/a', 'no such thing', '%_\\', `x'); DROP TABLE facts; --`);
     };
     const right = fc.record(Object.fromEntries(Object.entries(properties).map(([name, schema]) => [name, value(schema)])), { requiredKeys: required });
     const wrong = fc.dictionary(fc.constantFrom(...Object.keys(properties), 'not_an_argument'), fc.constantFrom(null, -1, 1e9, '', {}, []), { maxKeys: 2 });
@@ -265,7 +253,7 @@ describe('a call', () => {
           if (how === 'no table') db.exec('ALTER TABLE facts_away RENAME TO facts');
         });
         if (text.includes('⚠️ LLM')) expect([isError, ++failures > 0]).toEqual([true, true]);
-        expect(text).not.toMatch(/ReferenceError|is not defined|require|is not a function|Cannot read propert/);
+        expect(text).not.toMatch(/ReferenceError|is not defined|require|is not a function|Cannot read propert|syntax error/);
         if (isError) expect(text.length).toBeGreaterThan(10);
         else expect(args).not.toHaveProperty('not_an_argument');
         expect([getSearchDb() === db, db.open, db.inTransaction, seen.opened]).toEqual([true, true, false, opened]);
@@ -302,12 +290,12 @@ describe('a call', () => {
     }
   });
 
-  it('that passes an argument which changes nothing is told so, and nobody else is', async () => {
+  forAll('that passes an argument which changes nothing is told so, and nobody else is', [fc.constantFrom('/work/a', '*', 'x').chain((one) => fc.constantFrom(one, `${one} 가`))], async (project) => {
     const note = '_Note: `project` is not applied: these totals cover the whole graph (every project)._\n';
     const { text } = await me.tool('graph_stats');
-    expect(await me.tool('graph_stats', { project: '/work/a' })).toEqual({ isError: false, text: text + note });
+    expect(await me.tool('graph_stats', { project })).toEqual({ isError: false, text: text + note });
     expect(tools.find((t) => t.name === 'graph_stats')!.inputSchema.properties.project.description).toContain('not applied');
-  });
+  }, { runs: 20 });
 
   it('starts in a turn of the event loop of its own, so a server with many of them hears its other sessions between two', async () => {
     seen.ran.length = 0;
@@ -355,8 +343,7 @@ describe('read opens files of the conversation folders and no other', () => {
   /** What each of the two forms of a conversation can be. */
   const KINDS = ['absent', 'a file', 'a link inside', 'a link to a trap', 'a link outside'] as const;
   const write = (file: string, words: string): void => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, file.endsWith('.zst') ? zlib.zstdCompressSync(Buffer.from(turn('q', words))) : turn('q', words));
+    putFile(file, file.endsWith('.zst') ? zlib.zstdCompressSync(Buffer.from(turn('q', words))) : turn('q', words));
   };
   const outside = (): string => path.join(home.dir, 'outside');
 

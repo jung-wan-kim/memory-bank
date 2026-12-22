@@ -66,7 +66,7 @@ function noticeOf(error: unknown): { answer: string; failure: AvatarFailure } {
 
 /** The facts nearest to the question, and a few neighbours of the first of them: what the model is shown. */
 function factsFor(db: Database.Database, question: string, embedding: number[], project: string | null) {
-  const { results } = searchFactsForQuery(db, question, embedding, { project, limit: 10, threshold: 0.6, maxCandidates: 50 });
+  const { results } = searchFactsForQuery(db, question, embedding, { project, limit: 10, threshold: 0.6 });
   const shown = new Set(results.map(({ fact }) => fact.id));
   const related: AvatarResponse['relatedDecisions'] = [];
   for (const { fact } of results.slice(0, FACTS_WITH_NEIGHBOURS)) {

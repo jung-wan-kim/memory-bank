@@ -31,7 +31,7 @@ import { indexExchanges } from '../src/index-exchanges.js';
 import { parseConversation } from '../src/parser.js';
 import { parseForIndex } from '../src/session-exclusion.js';
 import { explore, sharedDb } from './kit/interleave.js';
-import { forAll } from './kit/property.js';
+import { everyList, forAll } from './kit/property.js';
 import { anyLine, line, SESSION, turn } from './kit/transcript.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
@@ -57,13 +57,9 @@ const linesOf = (text: string): string[] => text.split('\n').slice(0, -1);
 const compress = (content: string, checksum = false): Buffer =>
   zlib.zstdCompressSync(Buffer.from(content), { params: { [zlib.constants.ZSTD_c_checksumFlag]: checksum ? 1 : 0 } });
 
-/** All texts of up to `length` of these characters. */
-const textsOf = (characters: string[], length: number): string[] =>
-  (length === 0 ? [''] : ['', ...characters.flatMap((c) => textsOf(characters, length - 1).map((text) => c + text))]);
-
 it('a line ends at a line feed and has the number readline gives it: every text of six characters that end lines, cut in two anywhere', async () => {
   const linesIn = new Map<string, number>(); // by readline
-  for (const text of textsOf(['a', '\n', '\r', '\u2028', '\u2029'], 6)) {
+  for (const text of everyList(['a', '\n', '\r', '\u2028', '\u2029'], 6).map((signs) => signs.join(''))) {
     let n = 0;
     for await (const _ of readline.createInterface({ input: Readable.from([text]), crlfDelay: Infinity })) n++;
     linesIn.set(text, n);
@@ -302,10 +298,11 @@ describe('what is read of a file', () => {
     from: fc.integer({ min: 1, max: 7000 }), length: fc.nat(50), lookahead: fc.nat(3), maxChars: fc.constantFrom(Infinity, 1, 5000),
   });
   forAll('is the lines that are there now, whatever was read of it before', [
-    fc.array(fc.oneof(anyRange, fc.constantFrom('it grows', 'it is written anew')), { minLength: 2, maxLength: 6 }),
+    fc.array(fc.oneof(anyRange, fc.constantFrom('it grows', 'it is written anew', 'other lines take the place of its own')), { minLength: 2, maxLength: 6 }),
   ], async (steps) => {
     let content = longText(5000, 'old');
     const file = write(content);
+    at(file, 1_000_000);
     const read = async (from: number, to: number, lookahead: number, maxChars: number): Promise<void> => {
       const all = linesOf(content);
       const inRange = all.slice(from - 1, to + lookahead).map((text, i) => ({ line: from + i, text }));
@@ -322,8 +319,13 @@ describe('what is read of a file', () => {
         await Promise.all([from, Math.max(1, from - 900)].map((first) => read(first, first + length, lookahead, maxChars)));
         continue;
       }
-      content = step === 'it grows' ? `${content}more\n` : longText(4000 + i, `new${i}`);
-      if (step === 'it grows') fs.appendFileSync(file, 'more\n'); else replace(file, content);
+      if (step === 'it is written anew') replace(file, content = longText(4000 + i, `new${i}`));
+      else if (step === 'it grows') fs.appendFileSync(file, 'more\n');
+      else { // as long as it was, in the same file, and with the time it had at first
+        fs.writeFileSync(file, content = linesOf(content).reverse().map((text) => `${text}\n`).join(''));
+        at(file, 1_000_000);
+      }
+      if (step === 'it grows') content += 'more\n';
     }
   }, { runs: 40 });
 

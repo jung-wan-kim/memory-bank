@@ -117,7 +117,7 @@ export function runHook(command: string, args: string[], { input = '', env = {},
 } = {}): Promise<HookRun> {
   return new Promise((resolve) => {
     const began = performance.now();
-    const child = spawn(command, args, { cwd, env: { PATH: process.env.PATH, ...env } });
+    const child = spawn(command, args, { cwd, env: { PATH: process.env.PATH, ...env }, timeout: 45_000, killSignal: 'SIGKILL' });
     const run: HookRun = { out: '', err: '', status: null, ms: 0 };
     child.stdout.setEncoding('utf8').on('data', (text) => { run.out += text; });
     child.stderr.setEncoding('utf8').on('data', (text) => { run.err += text; });

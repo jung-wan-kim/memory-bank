@@ -2,7 +2,9 @@
  * The database and the turns in it: src/schema.ts, src/db.ts, src/sql.ts, src/index-exchanges.ts, src/fact-vectors.ts, src/reembed-selector.ts.
  * monotonicity-ok: the lock, the deletion, the handle for reading and the orders of replacements are looked at in the properties of what uses them now.
  */
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
@@ -23,14 +25,13 @@ import { during, embedded, vectorOf } from './kit/embeddings.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { forAll } from './kit/property.js';
 import { proves } from './kit/prove.js';
-import { addFact, addTurn, day } from './kit/rows.js';
+import { addFact, addTurn, day, one } from './kit/rows.js';
 import { anyText } from './kit/transcript.js';
-import { emptyDb, machine, REPO } from './kit/world.js';
+import { emptyDb, machine, REPO, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 
 type Db = Database.Database;
-const one = (db: Db, sql: string, ...values: unknown[]): unknown => db.prepare(sql).pluck().get(...values);
 const copyOf = (db: Db, options?: Database.Options): Db => {
   const copy = new Database(db.serialize(), options);
   sqliteVec.load(copy);
@@ -78,10 +79,7 @@ function stateOf({ question, parts }: Turn, { turn = 0, k, other }: Seen): Conve
 const put = (db: Db, exchange: ConversationExchange, vector: number[] | null = null): boolean =>
   insertExchange(db, exchange, vector, undefined, passagesOfTurn(exchange));
 
-afterEach(() => {
-  delete during.embedding;
-  vi.restoreAllMocks();
-});
+afterEach(() => { delete during.embedding; });
 
 const anySeen = fc.record({ turn: fc.nat(2), k: fc.nat(3), other: fc.constantFrom('', '', 'question', 'answer'), late: fc.boolean() });
 forAll('however a conversation is indexed while it grows, the index is that of its last state', [
@@ -340,6 +338,12 @@ forAll('every model has a number of its own, and no other one has that of a rele
   expect(names.map(modelVersion)).toEqual(numbers);
 }, { runs: 20, examples: [[['BAAI/mxbai-embed-large', 'sentence-transformers/arctic-embed-small-multilingual', 'constructor', '__proto__']]] });
 
+it('vectors with the same number are of the same texts', () => {
+  const texts = [exchangeText('u', 'a'), exchangeText('u', 'a', ['Read', 'Bash']), exchangeText('x'.repeat(EMBEDDED_CHARS - 9), 'a', ['Bash'])];
+  const print = createHash('sha256').update(texts.join('|')).digest('hex').slice(0, 16);
+  expect([EMBEDDING_VERSION, print], 'Something else is embedded of a turn now. Give the model another number, so that every vector is made anew, and put both here').toEqual([3, 'cbdac9a1a96ae656']);
+});
+
 const today = emptyDb();
 const schemaOf = (db: Db): unknown => ({
   made: (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type <> 'table' OR sql LIKE '%VIRTUAL%' OR name LIKE 'passage%' ORDER BY name`)
@@ -433,13 +437,15 @@ it('a database that is up to date opens at once while another process writes, an
   db.close();
 });
 
-it('a database can be made by several processes at once, and nothing that runs the model is loaded for it', async () => {
-  machine();
+it('a database can be made by several processes at once, or in memory by each its own, and nothing that runs the model is loaded for it', async () => {
+  const [{ dbFile }, cwd] = [machine(), tempDir('memory')];
   const make = `const { initDatabase } = await import(${JSON.stringify(path.join(REPO, 'dist/db.js'))}); while (Date.now() < ${Date.now() + 1500});
     initDatabase().close(); console.log('made', process.report.getReport().sharedObjects.filter((file) => /onnx/.test(file)).length);`;
-  const run = (): Promise<string> => new Promise((done) => {
-    execFile(process.execPath, ['--input-type=module', '-e', make], (_, out, err) => done(out + err));
+  const run = (file: string): Promise<string> => new Promise((done) => {
+    const env = { ...process.env, MEMORY_BANK_DB_PATH: file };
+    execFile(process.execPath, ['--input-type=module', '-e', make], { env, cwd, timeout: 20_000 }, (_, out, err) => done(out + err));
   });
-  expect(await Promise.all(Array.from({ length: 6 }, run))).toEqual(Array(6).fill('made 0\n'));
+  expect(await Promise.all([...Array(6).fill(dbFile), ':memory:'].map(run))).toEqual(Array(7).fill('made 0\n'));
+  expect(fs.readdirSync(cwd)).toEqual([]);
   isWhole(initDatabase());
 });

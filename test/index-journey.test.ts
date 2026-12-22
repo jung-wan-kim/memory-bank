@@ -30,6 +30,10 @@ describe('with the real model', () => {
     expect(similarity(plain, withTools)).toBeLessThan(0.9999);
   }, 120_000);
 
+  it('the stand-in that every other test has offers all that the real module does', async () => {
+    expect(Object.keys(await import('./kit/embeddings.js'))).toEqual(expect.arrayContaining(Object.keys(await import('../src/embeddings.js'))));
+  });
+
   it('what was said is found by its own words, by others and in another language, and read at the lines the search names', async () => {
     const m = machine();
     const id = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`;

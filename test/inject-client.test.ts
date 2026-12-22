@@ -25,7 +25,7 @@ import { ownVersion } from '../src/proc.js';
 import { injectSocketPathIn, MAX_UNIX_SOCKET_PATH_BYTES } from '../src/version-guard.js';
 import { again, daemonThat, deadSocket, pieces, program, runHook, says, shortConfig, type Act, type Heard } from './kit/daemon.js';
 import { forAll } from './kit/property.js';
-import { jsonLines, machine, REPO, tempDir } from './kit/world.js';
+import { jsonLines, machine, putFile, REPO, tempDir } from './kit/world.js';
 
 const QUESTION = 'Which decision holds for the deploy pipeline today?';
 const ENVELOPE = JSON.stringify({ prompt: QUESTION, cwd: '/proj', session_id: 'session-1', transcript_path: '/t', hook_event_name: 'UserPromptSubmit' });
@@ -41,8 +41,7 @@ const read = (...file: string[]): string => (fs.existsSync(path.join(...file)) ?
 function pluginWith(hash: string): string {
   const root = tempDir('plugin');
   for (const name of ['hooks', 'scripts/build-native-client.sh']) fs.cpSync(path.join(REPO, name), path.join(root, name), { recursive: true });
-  fs.mkdirSync(path.join(root, 'native/inject-client'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'native/inject-client/SRC_HASH'), hash);
+  putFile(path.join(root, 'native/inject-client/SRC_HASH'), hash);
   return root;
 }
 /** This one, with a computation that needs no model and without the packages it depends on: a hook that loads one loads it for every prompt. */
@@ -322,7 +321,6 @@ describe('the wrapper', () => {
       vi.stubEnv('HOME', env.HOME);
       expect([env, said[i]]).toEqual([env, indexDirOf(env)]);
     }
-    vi.unstubAllEnvs();
   });
 });
 
@@ -426,11 +424,11 @@ it.concurrent.each<[unknown, number, object?]>([
   expect(jsonLines(path.join(index, 'logs/inject-context.jsonl'))).toEqual(line ? [expect.objectContaining({ ...common, ...line })] : []);
 }, 60_000);
 
-it('the script that measures the hook on this machine says why it cannot, where no socket name is short enough', async () => {
-  const HOME = path.join(tempDir('home'), 'h'.repeat(130));
+forAll('the script that measures the hook on this machine says why it cannot, where no socket name is short enough', [fc.integer({ min: 60, max: 250 }), fc.boolean()], async (length, isKorean) => {
+  const HOME = path.join(tempDir('home'), isKorean ? '가'.repeat(length / 3) : 'h'.repeat(length));
   fs.mkdirSync(HOME);
   const name = path.join(HOME, '.config/superpowers/conversation-index/inject-daemon.sock');
   const why = `^ABORT: .*${MAX_UNIX_SOCKET_PATH_BYTES} bytes.* ${name} has ${Buffer.byteLength(name)}\\b.*socket-path-too-long`;
   const ran = await runHook(process.execPath, [path.join(REPO, 'scripts/e2e-native-inject-live.mjs')], { env: { HOME } });
   expect([ran, fs.readdirSync(HOME)]).toMatchObject([{ out: expect.stringMatching(why), err: '', status: 1 }, []]);
-});
+}, { runs: 8 });

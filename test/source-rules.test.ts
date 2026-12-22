@@ -128,11 +128,12 @@ describe('in the whole source', () => {
         if (!/^(dist|scripts|cli)\//.test(name)) continue;
         for (const [, what] of linesOf(name).join('\n').matchAll(/^(?:import|export)\b(?:[^'"();=]*\bfrom)?\s*['"]([^'"]+)['"]/gm)) names.add(what.startsWith('.') ? path.join(path.dirname(name), what) : what);
       }
-      return ['@xenova/transformers', 'dist/db.js', 'better-sqlite3'].filter((name) => names.has(name));
+      return ['@xenova/transformers', '@anthropic-ai/claude-agent-sdk', 'dist/llm.js', 'dist/db.js', 'better-sqlite3'].filter((name) => names.has(name));
     };
     expect(loads('dist/server-core.js')).toEqual(expect.arrayContaining(['better-sqlite3', 'dist/db.js'])); // it finds what is there
-    for (const program of ['scripts/session-start.js', 'scripts/ledger-reset-hook.js', 'scripts/inject-context.js']) expect([program, loads(program)]).toEqual([program, []]);
-    expect(loads('scripts/fact-consolidate-hook.js')).toEqual(['better-sqlite3']); // it reads the facts of the project
+    const hooks = [...linesOf('hooks/hooks.json').join().matchAll(/scripts\/[\w-]+\.js/g)].map(([name]) => name).concat('scripts/inject-context.js');
+    expect(hooks.length).toBeGreaterThan(4);
+    for (const program of new Set(hooks)) expect([program, loads(program)]).toEqual([program, /consolidate/.test(program) ? ['better-sqlite3'] : []]); // it reads the facts of the project
   });
 
   it('every file is the kind of module that its name says, and nothing is loaded with require but the native module that may not fit', () => {
@@ -142,6 +143,13 @@ describe('in the whole source', () => {
     expect(modules.filter((file) => has(file, /\brequire\s*\(|\bcreateRequire\b|\bmodule\.exports\b|\b__(?:dir|file)name\b/))).toEqual(['src/node-abi.ts']);
     expect(common).toEqual(['ui/server.cjs']);
     expect(common.filter((file) => has(file, /^(?:import\s+[\w{*'"]|export\s)/))).toEqual([]);
+  });
+
+  it('nothing that a program is given becomes part of a statement: it is bound to one', () => {
+    const statements = ['src', 'scripts', 'cli', 'ui', 'bench'].flatMap(under).flatMap((file) =>
+      [...linesOf(file).join('\n').matchAll(/\.(?:exec|prepare|pragma)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g)].map(([call]) => `${file}: ${call}`));
+    expect(statements.length).toBeGreaterThan(200);
+    expect(statements.filter((call) => /\bprocess\.|\bargv\b|\benv\b/.test(call))).toEqual([]);
   });
 
   it('where the index is, is worked out in one place, whichever program asks', () => {

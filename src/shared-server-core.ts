@@ -113,10 +113,7 @@ export async function startSharedServer(o: SharedServerOptions): Promise<{ close
   if (!(await listen(listener, o.socketPath))) return null;
   const own = socketIdentity(o.socketPath);
 
-  const hasName = (): boolean => {
-    const now = socketIdentity(o.socketPath);
-    return now !== null && now.ino === own?.ino && now.ctimeMs === own.ctimeMs;
-  };
+  const hasName = (): boolean => own !== null && socketIdentity(o.socketPath)?.id === own.id;
   const stop = (reason: string): void => {
     if (stopped !== null) return;
     stopped = reason;

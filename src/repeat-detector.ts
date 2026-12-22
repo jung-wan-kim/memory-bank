@@ -20,6 +20,7 @@ export interface RepeatMatch {
 /**
  * Turns whose question was like this one, the most similar first. The search itself is limited to the project and to
  * vectors of the current model: filtered afterwards, nearer turns of other projects would leave none of its own.
+ * Every id it is limited to has to be one in the vector table: with one that is not, sqlite-vec finds nothing at all.
  * `embedding` and `db`: those the caller has at hand; a database given here stays open.
  */
 export async function detectRepeat(
@@ -36,7 +37,8 @@ export async function detectRepeat(
     const rows = db.prepare(`
       WITH near AS (
         SELECT id, distance FROM vec_exchanges WHERE embedding MATCH ${vecParamSql(quant)} AND k = :limit AND id IN (
-          SELECT id FROM exchanges WHERE embedding_version = :version AND (:keys IS NULL OR project IN (SELECT value FROM json_each(:keys))))
+          SELECT e.id FROM exchanges e JOIN vec_exchanges_rowids v ON v.id = e.id
+          WHERE e.embedding_version = :version AND (:keys IS NULL OR e.project IN (SELECT value FROM json_each(:keys))))
       )
       SELECT e.id, e.project, e.timestamp, e.user_message, e.assistant_message, e.archive_path, e.line_start, e.line_end, near.distance
       FROM near JOIN exchanges e ON e.id = near.id ORDER BY near.distance, e.id`).all(embeddingToVecBlob(vector, quant), {
