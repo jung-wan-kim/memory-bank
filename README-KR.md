@@ -6,6 +6,14 @@
 
 ![데모](docs/fact-consolidation-demo.gif?v=2)
 
+## 새 소식 (v1.11.0)
+
+- **검색이 답이 든 구간과 그 줄을 보여 준다.** 문답을 200자 안팎의 구간으로 나눠 낱말로 찾고 문답의 벡터와 한 점수로 묶는다. 실제 색인으로 만든 질의 282건에서 정답이 첫 결과로 나오는 비율이 29%에서 61%로, 답이 검색 결과의 글 안에 보이는 비율이 4%에서 78%로 올랐다([측정](docs/bench/2026-12-22-passages.md)).
+- **한 세션에서 한 말이 몇 초 뒤 다른 세션에서 찾힌다.** 공용 서버가 프롬프트를 보낸 세션의 대화 파일을 따라 읽어 턴마다 약 7ms 에 글을 색인한다. 전에 이 일을 하던 동기화보다 133~286배 빠르다. 벡터는 조용해진 뒤 채운다.
+- **기다릴 것과 도는 것이 줄었다.** 세션을 시작할 때 도는 프로그램이 일곱에서 둘이 됐고(CPU 855 → 181ms) 임베딩 모델은 5분의 1 시간에 메모리 500MB 를 덜 쓰고 올라온다. 빨라지지 않은 것까지 적은 표는 [속도 측정](docs/bench/2026-12-23-speed.md)에 있다.
+- **도구는 그대로이고 코드는 절반이다.** 67,750줄이 33,900줄이 됐다. 코드가 남아 있는 지난 버그 601건마다 그 버그를 되살리면 실패하는 시험이 있고(`node scripts/mutants.mjs`), 코드가 말없이 기대던 조건 388개에 하나씩 결론을 냈다([docs/verification/](docs/verification/)).
+- 바뀐 동작과 없앤 것은 [CHANGELOG](CHANGELOG.md)에 있다.
+
 ## 주요 기능
 
 - **대화 검색** -- 모든 과거 대화를 200자 안팎의 구간으로 나눠 색인하고, 구간 낱말 일치와 의미 유사도를 한 순위로 매김. 결과에 답이 든 구간과 그 줄 번호를 보여 줌
@@ -99,7 +107,7 @@ graph TB
     FA1 x--x FB1
 ```
 
-프로젝트 A에서 보이는 팩트: 프로젝트 A 팩트 + 글로벌 팩트 (프로젝트 B는 절대 안 보임).
+프로젝트 A에서 보이는 팩트: 프로젝트 A 팩트 + 글로벌 팩트 (프로젝트 B는 절대 안 보임). 하위 폴더와 저장소 안의 worktree 는 같은 저장소의 팩트를 함께 봅니다(1.11.0 부터 자동 추천뿐 아니라 팩트 도구와 `ask_avatar` 도 같습니다).
 
 ## MCP 도구
 
@@ -223,6 +231,13 @@ export MEMORY_BANK_API_MODEL=opus
 # 이유로 실패한 배치는 다시 시도하고(기본 3회까지), 저장된 팩트의 분류·관계 판정 호출은 별도입니다.
 export MEMORY_BANK_MAX_EXTRACT_CALLS=12
 
+# 한 세션에서 한 말은 몇 초 안에 다른 세션에서 찾힙니다: 서버가 프롬프트를 받은 세션의 기록을 따라 읽습니다.
+# 0 = 세션을 시작할 때의 동기화만 합니다.
+# export MEMORY_BANK_LIVE_INDEX=0
+
+# 임베딩 모델을 두는 폴더(기본 conversation-index/models, 약 130MB 를 한 번 내려받습니다)
+# export MEMORY_BANK_MODEL_DIR=/path/to/models
+
 # 백필 추출은 세션이 조용해진 뒤에 합니다: 마지막 대화가 이 분(分) 이상 지난 세션만
 # backfill 이 추출합니다(기본 60, 0 = 기다리지 않음, 10080(7일) 초과나 숫자가 아닌 값은 기본값).
 # 기다리지 않으면 진행 중인 세션을 추출하고 완료로 표시해 버립니다. 대신 SessionEnd 훅 없이
@@ -261,12 +276,16 @@ export BACKFILL_QUIET_MINUTES=60
 ~/.config/superpowers/
 ├── conversation-archive/    # 아카이브된 JSONL 파일
 └── conversation-index/
-    └── db.sqlite            # SQLite + sqlite-vec
-        ├── exchanges        # 대화 데이터 + 임베딩
-        ├── facts            # 추출된 팩트 + 임베딩
+    ├── models/              # 임베딩 모델
+    ├── sync/                # 다른 기기와 주고받는 팩트
+    ├── logs/                # 훅과 작업자가 한 일
+    └── db.sqlite            # SQLite + sqlite-vec (표 전체: docs/SCHEMA.md)
+        ├── exchanges        # 대화 데이터
+        ├── passages, …      # 구간 색인: 200자 안팎마다의 낱말
+        ├── facts            # 추출된 팩트
         ├── fact_revisions   # 변경 이력
-        ├── vec_exchanges    # 벡터 인덱스 (384차원)
-        └── vec_facts        # 벡터 인덱스 (384차원)
+        ├── vec_exchanges    # 대화의 벡터 (384차원)
+        └── vec_facts, …     # 팩트의 벡터 (384차원)
 ```
 
 `conversation-index/sync/` 는 기기 사이 동기화 폴더입니다(세션이 끝날 때 팩트와 지식 그래프를 JSONL 파일로 내보내고, 세션이 시작할 때 가져옵니다) — 이 폴더에 쓸 수 있는 쪽은 나중에 내 프롬프트에 "과거 결정"으로 주입되는 문장을 정할 수 있으므로, 믿지 않는 기기·계정·클라우드 폴더와 이 폴더를 함께 쓰지 마세요.
@@ -299,9 +318,9 @@ npm run build       # tsc + MCP 서버 번들 — 다시 만들어진 dist/ 를 
 npm test
 ```
 
-`npm test` 는 빌드하지 않습니다. 첫 단계(`pretest`, `scripts/check-dist-fresh.mjs`)가 `dist/` 가 지금 소스의 빌드인지 확인하고, 아니면 "dist is stale — run `npm run build` first" 로 멈춥니다(아무것도 쓰지 않습니다). 컴파일 결과 파일은 바이트로 비교합니다. 번들 `dist/mcp-server.js` 에는 외부 패키지 코드가 들어가는데 잠금 파일이 없어 `npm install` 할 때마다 그 버전이 달라질 수 있으므로, 바이트가 아니라 `npm run build` 가 번들 마지막 줄에 적는 표식(번들에 들어간 소스·번들 인자·의존성 범위의 해시)으로 판정합니다.
+`npm test` 는 빌드하지 않습니다. 첫 단계(`pretest`, `scripts/check-dist-fresh.mjs`)가 임시 폴더에 빌드해 `dist/` 의 모든 파일과 바이트로 비교하고, 하나라도 다르면 "dist/ is stale — run `npm run build`" 로 멈춥니다(아무것도 쓰지 않습니다). 번들 `dist/mcp-server.js` 에는 이 저장소의 모듈만 들어가므로 설치된 패키지의 버전이 달라도 바이트가 같습니다.
 
-커밋할 `dist/` 는 자기 `node_modules` 폴더가 있는 체크아웃에서 빌드하세요. `node_modules` 가 다른 폴더로 가는 심링크인 곳(메인 체크아웃의 설치를 같이 쓰는 git worktree)에서 만든 번들은 외부 모듈을 프로젝트 밖 경로로 적어 그 기기의 폴더 이름이 들어갑니다. 빌드가 경고를 내고 `npm test` 는 그 번들을 거부합니다. 테스트 자체는 `npx vitest run` 으로 그 번들에서도 돌릴 수 있습니다.
+테스트는 언제나 참이어야 하는 것을 적고 깨 보려 합니다: 무작위 입력(`PROPERTY_SEED=<n>`, `PROPERTY_RUNS=<n>` 으로 다른 입력을 더 많이), 작은 범위의 모든 경우, 프로세스 몇 개가 만날 수 있는 모든 순서, 모든 값에 대한 증명. `node scripts/mutants.mjs` 는 지난 버그를 하나씩 되살려 테스트가 알아채는지 봅니다. 무엇을 어느 테스트가 막는지와 코드가 기대는 조건은 [docs/verification/](docs/verification/) 에 있습니다.
 
 ## 라이선스
 

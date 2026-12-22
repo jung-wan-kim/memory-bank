@@ -142,7 +142,8 @@ being consolidated (pid …)`).
    printed (`cannot be read to the end: <path> (<error>)`) and its rows are
    counted as not re-creatable: its path being in the archive does not mean
    its rows come back. A row that ends after the last line of its file is not
-   re-creatable either. This pass costs one read of those files (the re-index
+   re-creatable either, and neither is a row of a conversation that was marked
+   not to be indexed after it had been. This pass costs one read of those files (the re-index
    reads them again). It also notes, of every indexed turn, its text (a digest),
    its vector and the time it was indexed.
 4. If any indexed exchange could not be re-created, it stops here too
@@ -208,7 +209,8 @@ verify and repair, and are what `--rebuild` refuses to clear without
 | `vec_reconcile` | Per fact vector table: vectors removed because their fact is inactive or gone, vectors written back from `facts.embedding` for active facts that had none, and active facts that still have none |
 | `compaction` | Fact vector tables rebuilt without deleted slots |
 | `analyze` | `ANALYZE` of the fact and ontology tables (sample capped at 1,000 rows per index); never the conversation tables |
-| `probes`, `spawned` | Pending-work checks and the workers started for them |
+| `probes`, `spawned` | Pending-work checks (`pendingFact`, `pendingEx`: vectors; `pendingOnto`: classes and relations; `pendingExtract`: sessions; `pendingPassages`), each with what it found and how long it took, and the workers started for them |
+| `failures` | What went wrong, each with its cause. A step that fails leaves the others alone: the run is `partial` then, and the next one comes after 60 minutes |
 
 One of those workers is `passage-backfill-worker.js` (probe `pendingPassages`):
 it cuts the turns that have no passages of the current version, reads their

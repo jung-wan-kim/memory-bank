@@ -4,6 +4,14 @@
 
 ![Memory Bank](docs/memory-bank.gif)
 
+## What's New in v1.11.0
+
+- **Search answers with the passage and its line.** Every turn is cut into ~200-character passages that are searched by their words (Korean words with any particle), and one score combines them with the vector of the turn. On 282 queries made from a real index the right turn comes first in 61% (was 29%), and the answer itself is in the text of the reply in 78% (was 4%): [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md)
+- **What one session says is found by the others seconds later.** The shared server follows the transcript of every session that sends a prompt and indexes its words in about 7 ms per turn, 133-286 times faster than the sync that did it before. The vectors follow when it has been quiet
+- **Less to wait for and to run.** Seven programs at session start became two (CPU 855 -> 181 ms), the embedding model loads in a fifth of the time and with 500 MB less memory. Operation by operation, with what did not get faster: [docs/bench/2026-12-23-speed.md](docs/bench/2026-12-23-speed.md)
+- **Half the code, the same tools.** 67,750 lines of code became 33,900. Each of the 601 past bugs whose code is still there has a test that fails when the bug is put back (`node scripts/mutants.mjs`), and 388 conditions the code silently relied on have a verdict each: [docs/verification/](docs/verification/)
+- What changed in behaviour and what was removed: [CHANGELOG](CHANGELOG.md)
+
 ## What's New in v1.4.x
 
 - 🧾 **Injection pipeline v2 — session dedup ledger (v1.4.0)** — a fact is now injected at most **once per session**. Before: 74% inject rate × 5.5–8 facts × ~140 chars ≈ **~470 tokens per prompt**, with the *same* facts re-injected across a session (~10k tokens per 30-prompt session). A bounded per-session ledger (400 ids, 7-day TTL, atomic writes, fail-open) filters already-injected facts; a repeated topic's 2nd occurrence injects **0 bytes** (`status:"deduped"`)
@@ -199,9 +207,9 @@ Extraction quality/cost controls (v1.2.0):
 | EVOLUTION | The older fact takes the updated sentence (re-embedded) + revision history |
 | INDEPENDENT | Keep both |
 
-Each new fact is compared with its nearest fact in the same scope (similarity ≥ 0.95), at most 10 comparisons per session start. "Older" and "later" follow creation time, whichever of the two triggered the comparison.
+Each new fact is compared with its nearest fact in the same scope (similarity ≥ 0.95), at most 10 comparisons per session start; the same sentence is merged without asking the model. "Older" and "later" are told by the turns the two were drawn from, not by the order in which they were stored: a conversation may be read long after it was held.
 
-When a run fails, the reason is appended to `fact-consolidate.log` in `~/.config/superpowers/conversation-index/` (`worker: ERROR fact=… kind=… msg=…`) and `state/fact-consolidate-health.json` there counts the failed runs in a row; after five, the next attempts are spaced out (5 minutes, doubling, up to 6 hours) until a run gets through. Three other lines in that log are not failures of a comparison: `worker: WARN no_content_time=<n> …` (the content-time column could not be created yet, so `n` pairs were ordered by creation time), `worker: lock unavailable (…) — not started` (the single-run lock could not be set up) and `worker: fact_kr restore failed (…)`, which ends with whether the Korean-sentence restore is tried again on the next run or not repeated for this version.
+When a run fails, the reason is appended to `fact-consolidate.log` in `~/.config/superpowers/conversation-index/` (`worker: ERROR fact=… kind=… msg=…`) and `state/fact-consolidate-health.json` there counts the failed runs in a row; after five, the next attempts are spaced out (5 minutes, doubling, up to 6 hours) until a run gets through. Two other lines in that log are not failures of a comparison: `worker: lock unavailable (…) — not started` (the single-run lock could not be set up) and `worker: fact_kr restore failed (…)`, which ends with whether the Korean-sentence restore is tried again on the next run or not repeated for this version.
 
 ### Scope Isolation
 
@@ -225,7 +233,7 @@ graph TB
     FA1 x--x FB1
 ```
 
-Project A sees: Project A facts + Global facts (never Project B). Since v1.7.8 the per-prompt injection widens to Project A's repository family (see Context Injection): a worktree or sub-folder sees the repository's facts, and the repository sees what was learned in worktrees placed inside its folder — not those placed outside it (one-way); a different repository stays out.
+Project A sees: Project A facts + Global facts (never Project B). Project A is its repository family (see Context Injection), for the injection since v1.7.8 and for the fact tools and `ask_avatar` since v1.11.0: a worktree or sub-folder sees the repository's facts, and the repository sees what was learned in worktrees placed inside its folder — not those placed outside it (one-way); a different repository stays out.
 
 ## MCP Tools
 
@@ -358,6 +366,19 @@ export MEMORY_BANK_API_MODEL=opus
 # classification and relation calls for the facts it stores are separate.
 export MEMORY_BANK_MAX_EXTRACT_CALLS=12
 
+# Where the embedding model is kept (default: conversation-index/models; about 130 MB, fetched once)
+# export MEMORY_BANK_MODEL_DIR=/path/to/models
+
+# What is said in one session is found in the others within seconds: the server follows the
+# transcripts of the sessions whose prompts it hears. 0 = only a sync at a session start does it.
+# export MEMORY_BANK_LIVE_INDEX=0
+
+# Conversations of other coding agents (absolute folders; or agent-sources.json in
+# conversation-index/ with the same list), and projects that are not indexed at all
+# (names of transcript folders; or exclude.txt there, one in a line)
+# export MEMORY_BANK_AGENT_SOURCES='[{"name":"codex","sourceDir":"/path/to/its/conversations"}]'
+# export CONVERSATION_SEARCH_EXCLUDE_PROJECTS=-home-me-private,-home-me-other
+
 # Decompression cap for .zst archives (bytes; lowering only, default 256 MiB)
 export MEMORY_BANK_MAX_DECOMPRESSED_BYTES=268435456
 
@@ -423,10 +444,11 @@ export MEMORY_BANK_MAINTENANCE_INTERVAL_MIN=360
 # `off` = never ask; any other value = the repository to ask instead.
 # export MEMORY_BANK_DRIFT_REMOTE=off
 
-# Native inject client (v1.7.9): binary path the hook wrapper runs when its .srchash
-# matches the plugin's SRC_HASH (default below); mmap window of the search connection
-# in bytes (used only for reads; 0 = off; default 256MB).
-# export MEMORY_BANK_NATIVE_CLIENT=~/.config/superpowers/conversation-index/bin/memory-bank-inject-client
+# Native inject client (v1.7.9): binary path the hook wrapper runs when the .srchash beside it
+# matches native/inject-client/SRC_HASH (default: bin/memory-bank-inject-client-<SRC_HASH> in the
+# index directory); mmap window of the search connection in bytes (used only for reads; 0 = off;
+# default 256MB).
+# export MEMORY_BANK_NATIVE_CLIENT=/path/to/memory-bank-inject-client
 # export MEMORY_BANK_SQLITE_MMAP_BYTES=268435456
 ```
 
@@ -434,7 +456,7 @@ Maintenance scripts (run by hand, never automatically):
 
 ```bash
 node scripts/compact-vec-tables.mjs [--db PATH] [--min-ratio 0.8] [--dry-run]   # drop deleted slots from the fact vector tables
-node scripts/migrate-vec-facts-int8.mjs --dry-run                              # fact vectors float32 → int8 (scale 600); see the script header
+node scripts/migrate-vec-facts-int8.mjs --dry-run                              # fact vectors float32 → int8; see the script header
 node scripts/migrate-vec-facts-int8.mjs --restore BACKUP.jsonl.gz              # back to float32 from its verified backup
 node scripts/reembed-rewritten-facts.mjs [--db PATH]                           # dry run: facts whose vector still describes a sentence consolidation rewrote (≤1.7.9); see the script header for --apply
 node scripts/dedupe-exact-facts.mjs [--db PATH] [--list]                       # dry run: same-scope facts with the same sentence; see the script header for --apply
@@ -462,16 +484,20 @@ open docs/graph-3d.html   # Interactive 3D graph (local)
 ~/.config/superpowers/
 ├── conversation-archive/       # Archived JSONL files (plain or .jsonl.zst — read transparently)
 └── conversation-index/
-    └── db.sqlite               # SQLite + sqlite-vec
-        ├── exchanges           # Conversation data + embeddings
+    ├── models/                 # The embedding model
+    ├── sync/                   # Facts for and from other devices
+    ├── logs/                   # What the hooks and workers did
+    └── db.sqlite               # SQLite + sqlite-vec (every table: docs/SCHEMA.md)
+        ├── exchanges           # Conversation data
         ├── tool_calls          # Tool usage records
-        ├── facts               # Extracted facts + embeddings
+        ├── passages, …         # Passage index: the words of every ~200 characters
+        ├── facts               # Extracted facts
         ├── fact_revisions      # Change history
         ├── ontology_domains    # Domain hierarchy
         ├── ontology_categories # Category classification
         ├── ontology_relations  # Typed fact relations
-        ├── vec_exchanges       # Vector index (384-dim)
-        └── vec_facts           # Vector index (384-dim)
+        ├── vec_exchanges       # Vectors of the turns (384-dim)
+        └── vec_facts, …        # Vectors of the facts (384-dim)
 ```
 
 `conversation-index/sync/` is the cross-device sync folder (facts and the knowledge graph as JSONL files, written when a session ends and imported when one starts): whoever can write to it can decide sentences that are later injected into your prompts as your own past decisions, so do not share that folder with a device, account or cloud location you do not trust.
@@ -504,9 +530,9 @@ npm run build       # tsc + the MCP server bundle — commit the regenerated dis
 npm test
 ```
 
-`npm test` does not build. Its first step (`pretest`, `scripts/check-dist-fresh.mjs`) fails with "dist is stale — run `npm run build` first" when `dist/` is not a build of the current sources, and writes nothing. Compiled files are compared byte for byte. The bundle `dist/mcp-server.js` inlines third-party packages whose versions differ from one `npm install` to the next (there is no lock file), so it is judged by the stamp `npm run build` writes on its last line — a digest of the sources, bundle arguments and dependency ranges it was built from — not by its bytes.
+`npm test` does not build. Its first step (`pretest`, `scripts/check-dist-fresh.mjs`) builds into a temp folder, compares every file with `dist/` byte for byte, and fails with "dist/ is stale — run `npm run build`" when one differs. It writes nothing. The bundle `dist/mcp-server.js` holds modules of this repository only, so its bytes do not depend on which versions of the packages are installed.
 
-Build the `dist/` you commit in a checkout that has its own `node_modules`. Where `node_modules` is a symlink to another directory (a git worktree sharing the main checkout's install), the bundle names every inlined module by a path outside the project and so carries that machine's directory names: the build warns, and `npm test` refuses that bundle. `npx vitest run` still runs the tests on it.
+The tests say what always has to be so and try to break it: with random input (`PROPERTY_SEED=<n>` and `PROPERTY_RUNS=<n>` try others, and more of them), with every case of a small range, with every order in which a few processes can meet, and with proofs over all values. `node scripts/mutants.mjs` puts the bugs of the past back one at a time and expects a test to notice each. What is guarded by which test, and which conditions the code relies on: [docs/verification/](docs/verification/).
 
 ## License
 

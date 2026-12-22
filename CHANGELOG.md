@@ -5,6 +5,74 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-23
+
+대화 검색이 **답이 든 구간을 찾아 그 줄을 보여 주게** 바꾸고, 도구 11개와 명령·환경변수가 하는 일을 그대로 둔 채 코드를 절반으로 줄인 릴리스다. 훅 등록은 열에서 다섯으로 합쳤고 DB 에는 표를 더하기만 했다. 지난 버그와 코드가 말없이 기대던 조건을 모아 하나씩 시험으로 옮겼다([docs/verification/](docs/verification/)).
+
+**업그레이드 뒤 할 일은 없다.** 처음 여는 프로세스가 DB 를 한 번 올리고(문답 2,200건·사실 36,800건인 DB 에서 1.3초), 다음 세션 시작 때 구간 색인을 채우는 작업자가 뒤에서 돈다(같은 DB 에서 12초). 첫 동기화는 보관된 대화를 한 번 다 읽고 전에는 보관하지 않던 깊은 하위 에이전트 대화를 가져온다(대화 1,330개·4.5GB 에서 71초, 그다음부터 0.2초). 1.10.0 이하와 같은 DB 를 함께 써도 된다. 임베딩 모델은 이제 플러그인 폴더가 아니라 `conversation-index/models/` 에 두므로 처음 한 번 약 130MB 를 내려받는다. 의존성이 바뀌어 이번 판은 옛 설치 폴더로 복사(live-apply)되지 않는다. `/plugin update` 로 받는다.
+
+### 검색
+
+- 문답을 200자 안팎의 구간으로 나눠 낱말로 찾고, 문답마다 있는 벡터와 함께 점수 하나로 순위를 매긴다. 한국어 낱말은 조사가 붙어도, 붙여 써도 찾는다. 결과에는 답이 든 구간과 그 줄 번호가 나온다. 실제 색인에서 만든 질의 282건의 수치는 [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md) 에 있다.
+- 한 세션에서 한 말이 몇 초 안에 다른 세션에서 찾힌다. 서버가 프롬프트를 받은 세션의 대화 파일을 따라 읽어 글부터 색인하고, 벡터는 조용해진 뒤 채운다(`MEMORY_BANK_LIVE_INDEX=0` 이면 끈다).
+- 여러 개념을 함께 찾을 때 낱말 일치와 의미 일치를 한 순위로 섞는다.
+- 색인 파일이 없으면 빈 답 대신 오류로 답하고, 빈 파일을 만들지 않는다.
+- `read` 는 큰 대화의 뒷부분을 앞에서부터 읽지 않고 바로 연다.
+
+### 사실
+
+- 추출할 때 긴 메시지의 앞 1,000자 대신 앞 500자와 끝 1,500자를 모델에 준다. 결정과 결과는 답의 끝에 적힌다. 세션마다 저장되는 사실이 늘고, 저장 뒤의 관계 판정 호출도 그만큼 는다.
+- 사실 도구와 `ask_avatar` 도 자동 추천처럼 저장소 가족의 사실을 본다. 하위 폴더와 저장소 안 worktree 에서 같은 저장소의 사실이 보인다.
+- 다른 프로젝트의 사실이 질문에 더 가까워도 자기 프로젝트의 사실을 놓치지 않는다. `ask_avatar`·관계 판정·관련 지식이 모든 프로젝트를 섞은 가까운 50개에서만 골랐다.
+- 대체된 사실에는 `[SUPERSEDED]` 를, `trace_fact` 에는 말한 날짜를 적는다. `ask_avatar` 가 근거로 드는 것은 답이 인용한 사실뿐이다. `explore_graph` 는 보여 주지 않은 것이 몇 개인지 말한다.
+- 분류를 새로 해도 `updated_at` 이 바뀌지 않는다. 전에는 옛 사실이 최근 것으로 올라왔다.
+- 다른 기기에서 고친 문장에 옛 문장으로 판정한 관계를 붙이지 않는다. 가져오기 결과에 `endpoint-reworded` 로 센다.
+- `memory-bank tag` 는 모르는 인자와 값 없는 옵션을 거절한다. 전에는 `--set` 만 적으면 모든 태그가 지워지고, `--remove a --dry-run` 이 실제로 지웠다.
+
+### 속도와 자원
+
+- 임베딩 모델을 transformers.js 없이 띄운다. 준비에 드는 CPU 가 8분의 1로 줄고 메모리는 약 500MB 덜 쓴다. 저장된 벡터와 비트까지 같은 벡터가 나온다. 추론은 스레드 하나로 한다.
+- 세션을 시작할 때 도는 비동기 훅들이 하나(`scripts/session-start.js`)가 됐고, 할 일이 있는 작업자만 띄운다. 바뀌지 않은 `sync/` 파일은 하루 동안 다시 읽지 않는다.
+- 자란 대화는 늘어난 바이트만 보관하고 마지막 턴부터 이어 읽는다. DB 를 여는 일은 다른 프로세스의 쓰기를 기다리지 않는다. 표 전체를 세는 값은 DB 가 바뀔 때까지 기억한다.
+- 세션 끝의 내보내기는 추출 작업자가 추출 뒤에 한다. 그 세션의 사실이 다음 세션이 끝날 때까지 기다리지 않는다.
+- 작업별로 1.10.0 과 번갈아 잰 표는 [docs/bench/2026-12-23-speed.md](docs/bench/2026-12-23-speed.md) 에 있다.
+
+### 대시보드
+
+- 첫 화면에서 연결이 하나라도 있으면 프로젝트가 하나도 보이지 않던 것, 노드 상세와 목록 창이 열리지 않던 것을 고쳤다.
+- 사실 검색이 사실에서 찾고, 프로젝트 상세에 그 프로젝트의 사실이 나온다. 검색어의 `%`·`_` 는 글자로 읽는다. 검색 결과에서 연 대화에서 돌아가면 그 목록으로 간다. 좁은 화면에서 넘치거나 잘리지 않는다.
+- npm 으로 설치한 경우 첫 화면이 404 이던 것을 고쳤다. `/show-dashboard` 는 업데이트 뒤에 옛 서버를 열지 않는다.
+
+### 그 밖에 고친 것
+
+고친 버그 601건과 각각을 막는 시험은 [docs/verification/bugs.md](docs/verification/bugs.md) 에 있다. 이번에 새로 찾은 것 가운데 눈에 띄는 것:
+
+- 요약·추출·통합·동기화가 어느 순간에 끊겨도 다음 실행이 빠진 것을 채운다. 몇 단계 깊은 하위 에이전트 대화도 보관한다.
+- 옛 버전 작업자를 정리하면서 새 코드로 바뀐 폴더의 작업자까지 끝내던 것, 자동 설치가 겹쳐 `npm install` 두 개가 돌던 것, 윈도우에서 자동 설치가 실패하던 것을 고쳤다.
+- 시계가 앞섰던 때 남은 도장이나 잠금이 정비를 영원히 막던 것을 고쳤다.
+- 다른 기기로 내보내는 두 실행이 겹치면 두 시점이 섞이던 것을 알리고 오류로 끝낸다.
+
+### 바뀐 동작
+
+- 명령의 끝 코드는 그 일의 것이다. 실패한 명령이 0 으로 끝나지 않는다. 정비 명령은 모르는 인자를 거절한다.
+- `logs/maintenance.jsonl` 의 줄에 `failures` 가 생기고, `sync-import.jsonl` 은 가져오기 한 번에 한 줄이다.
+- `MEMORY_BANK_SESSION_START_SPAWN=0` 이 떼어 놓고 띄우는 모든 프로그램에 듣는다.
+- `agent-sources.json` 의 `sourceDir` 은 절대 경로여야 한다. 아닌 항목은 빼고 알린다.
+- 추출에서 기본으로 빼는 폴더는 이 플러그인의 체크아웃이다. 다른 폴더는 `BACKFILL_EXCLUDE_PROJECTS` 로 정한다.
+- 이미 색인된 대화에 나중에 단 제외 표식은 앞으로의 색인·요약·추출만 막는다. 있던 것은 사용자가 시키는 명령만 지운다. `index --rebuild` 는 그런 대화의 행을 되살릴 수 없는 것으로 세어 `--allow-index-loss` 없이는 지우지 않고, 지울 때는 백업한다. 전에는 말없이 지웠다.
+- 길이 상한이 없던 도구 인자에 다른 도구와 같은 상한을 둔다. `trace_fact`·`explore_graph`·`cross_project_insights` 의 질문은 10,000자, 프로젝트는 500자, `coding_agent`·`domain`·`category` 는 200자, `read` 의 경로는 4,096자다. JSON 이 아닌 답이 100,000자를 넘으면 거기서 자르고 잘랐다고 적는다. 태그로 찾거나 뗄 때는 64자보다 긴 태그도 받는다.
+- DB 에 구간 색인(`passage_owners`·`passages`·`passage_texts`·`passages_fts`), `archive_progress`, `owed_relations` 가 생긴다. 옛 판은 이 표들을 쓰지 않는다([docs/SCHEMA.md](docs/SCHEMA.md)).
+- 실수 벡터를 정수로 바꾸는 `scripts/migrate-vec-facts-int8.mjs` 의 척도를 600 에서 430 으로 낮췄다. 두 바이트의 차가 181 을 넘으면 sqlite-vec 의 거리가 틀린다. 이미 600 으로 바꾼 표는 그대로 읽는다. 재 본 벡터 74,843개에서는 600 이어도 차가 156 을 넘지 않는다.
+
+### 없앤 것
+
+쓰이지 않던 것만 없앴다. 다른 프로그램이 이름으로 부르는 것은 남기고 시험으로 고정했다.
+
+- 등록되지 않은 훅 `scripts/capture-decision.js`·`hooks/capture-decision.sh`, 한 번 쓰고 끝난 `scripts/migrate-normalize-facts.mjs`, `scripts/stamp-bundle.mjs`, `scripts/install-commands.sh`, `scripts/scrub-fixtures.sh`, 확장자 없는 실행 파일 네 개(명령 이름은 그대로다).
+- 지난 성능 작업에서 한 번씩 쓴 벤치 15개: `bench/analyze-*.mjs`, `bench/verify-*.mjs`, `bench/profile.mjs`, `bench/regen-queries.mjs`, `bench/setup-bench-db.mjs`.
+- `dist/` 의 공개 함수 가운데 부르는 곳이 없던 것: `getActiveFacts`, `getFactsByProject`, `getTopFactsByCount`, `getNewFactsSince`, `getAllNewFactsSince`, `countFactsDatedAfter`, `searchAllFacts`, `searchSimilarFacts`, `searchSimilarFactsSameScope`, `deleteFact`, `consolidateFacts`, `slugifyPath`, `listCategories` 등.
+- 벤치의 `--add-revisions`, `ui/replacement-os.cjs`·`ui/server-guards.cjs`(하던 일은 `ui/hue-os.mjs`·`ui/access.mjs` 가 한다).
+
 ## [1.10.0] - 2026-12-14
 
 - 대화 보관·재색인 중 중단되거나 같은 시각에 대화가 추가돼도 다시 처리한다. 보조 에이전트 대화와 압축 보관본도 검색 대상에 포함한다.

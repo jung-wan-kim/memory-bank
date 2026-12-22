@@ -2,12 +2,12 @@
 
 ## Facts and session processing
 
-The conversation tables below can be rebuilt from the local archive. Preserve the fact layer and its processing state when rebuilding. The following fields are added on demand, so a database that has never used a feature can lack its column.
+The conversation tables below can be rebuilt from the local archive. Preserve the fact layer and its processing state when rebuilding. These fields need more than their name to be read right:
 
 | Location | Meaning and upgrade behavior |
 | --- | --- |
 | `extraction_log.extracted` | A nonnegative number counts extracted facts. Negative values identify a seeded session (`-1`), a permanent failure (`-2`), a live claim (`-3`), a retryable internal failure (`-4`) or an explicit exclusion (`-5`). An exclusion revokes a pending claim and survives a restart. It does not erase previously stored conversations or decisions. |
-| `extraction_log.seen_versions` | JSON groups the SHA-256 digests of the exchange ID, question and answer into `done` and `deferred`. An older completion with a matching row count establishes its first baseline without calling a model again. Earlier text changes cannot be inferred from that count. |
+| `extraction_log.seen_exchanges`, `seen_last`, `seen_versions` | Added by the first extraction, so a database that never had one lacks them. `seen_versions`: JSON groups the SHA-256 digests of the exchange ID, question and answer into `done` and `deferred`. An older completion with a matching row count establishes its first baseline without calling a model again. Earlier text changes cannot be inferred from that count. |
 | `facts.source_exchange_ids` | Newly extracted facts refer to the exchanges in the batch presented to the model. The batch identifies possible evidence. It does not prove that every exchange supports that statement. Older facts can refer to an entire session. |
 | `facts.created_at`, `facts.content_at` and `facts.statement_window` | Creation time keeps the ingestion cursor stable. The statement window records the surviving version's source interval at merge time. It can predate insertion. Legacy content times are a fallback when no source time can be resolved. Overlapping or partially resolved source evidence defers automatic replacement. |
 | `facts.consolidated_count` | A cumulative weight used for ranking. It can increase on duplicate merges and revisions. Only the user can give a sentence the `verified` label. |
@@ -58,6 +58,29 @@ The words of the turns (FTS5, `porter unicode61`, `detail=column`). The text its
 | `exchanges_fts_built` | `1` when every turn is in the text index, else `0`: the search goes another way until `scripts/backfill-fts.mjs` has built it. |
 | `idx_facts_active_dropped_at` | When this version last dropped an index that 1.7.x makes at every open, in milliseconds. |
 
+### `facts`, `fact_revisions` and `fact_origins`
+
+One row of `facts` for each sentence that was learned, active (`is_active = 1`) or not: a fact that is merged away or switched off stays, and so does its history.
+
+| Columns of `facts` | Meaning |
+| --- | --- |
+| `fact`, `fact_kr` | The sentence, and the same in Korean when there is one. |
+| `category` | `decision`, `preference`, `pattern`, `knowledge` or `constraint`; older rows can have another word. |
+| `scope_type`, `scope_project` | `global`, or `project` with the path of its folder. A slug that an older version wrote is turned into the path when the database is opened. |
+| `source_exchange_ids` | JSON list of the turns it was drawn from. `memory-doc:…` names a line of a memory document. |
+| `created_at`, `updated_at` | When it was stored, and when its sentence, its sources or its state last changed. A classification or a vector changes neither. |
+| `content_at`, `statement_window` | When the sentence was said: a moment, or the first and the last one possible (`from/to`). Empty when only the turns can tell. The trigger `facts_reworded_au` empties both when a program changes the sentence and says nothing about them. |
+| `embedding`, `embedding_version` | The vector as floats, and which model made it and those in `vec_facts` and `vec_facts_kr`. |
+| `ontology_category_id`, `ontology_attempts`, `ontology_last_attempt_at` | Its category, or how often one was asked for in vain. |
+| `consolidation_attempts` | How often the provider refused a comparison of it. |
+| `coding_agent`, `consolidated_count`, `tags`, `review_history` | See above; the agent of the conversation. |
+
+A row of `fact_revisions` says which sentence (`previous_fact`) became which (`new_fact`), when and why. `fact_origins` names the facts that came from another device, whose turns are not here and never were.
+
+### Ontology
+
+`ontology_domains` and `ontology_categories` (of a domain) are names the model has given; `name_key` is the name without case, spacing and punctuation, by which a category is found again. It is empty on rows of older versions until somebody looks for one. `ontology_relations` holds what was judged of two sentences: `source_fact_id` `relation_type` `target_fact_id`. When a sentence changes, what was judged by it goes, and the fact is judged again. `owed_relations` (`fact_id`, `since`) is made when it is first needed: the facts whose neighbours have still to be judged, because the process ended or the model could not be reached. The ontology backfill takes up those that have waited for an hour.
+
 ### `exchange_repoints`
 
 Rows of `exchanges` that were replaced (`from_id`) and the row that took their place (`to_id`). Facts and revisions that name the old one as their source are changed after the write (`repointQueuedExchangeSources` in `src/index-exchanges.ts`): at once when facts had been taken from the session (`session_id`), and for every pair once more when it is a day old (`queued_at`). Then the pair goes.
@@ -98,20 +121,22 @@ Any of the tables can be dropped or emptied at any time: they are filled again f
 
 ### `archive_progress`
 
-Where the next indexing run of a grown conversation begins (`src/archive-progress.ts`).
+What the index says about each archived conversation: which state of its source it holds in full, and where the next run begins when the conversation has grown (`src/archive-progress.ts`).
 
 ```sql
 CREATE TABLE archive_progress (
   archive_path TEXT PRIMARY KEY,
-  version INTEGER NOT NULL,
-  line INTEGER NOT NULL,           -- the last turn the previous run saw begins here
-  offset INTEGER NOT NULL,         -- bytes before that line
-  anchor BLOB NOT NULL,            -- digest of the first 4 KB and of the 64 KB before the place
-  turns INTEGER NOT NULL           -- turns indexed before the place
+  source TEXT,                     -- which file the source was (device, inode, size, times) when all its turns were in the index; NULL when some are not
+  archived TEXT,                   -- what the archived file was then
+  version INTEGER NOT NULL,        -- RECORD_VERSION; with another one the record does not count
+  line INTEGER NOT NULL,           -- the last turn that was seen begins at this line
+  offset INTEGER NOT NULL,         -- bytes before it
+  summary_failures INTEGER NOT NULL,
+  summary_retry_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 ```
 
-The place is used only while the anchor and the number of indexed turns still hold; otherwise the file is read from its first line. A missing row means the same.
+A record is true or it is not there. It is written after the turns, in a transaction that looks whether they are all there, and the trigger `archive_progress_ad` takes back what it says when any program deletes a turn. A conversation without a true record is read again from its first line, so rows can be deleted at any time.
 
 ## Indexes
 
