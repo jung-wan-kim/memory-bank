@@ -99,8 +99,15 @@ In Claude Code:
 
 ## Update
 
+In Claude Code:
 ```
-/plugin update memory-bank
+/plugin marketplace update memory-bank-dev
+```
+
+Or in a terminal, then restart Claude Code:
+```bash
+claude plugin marketplace update memory-bank-dev
+claude plugin update memory-bank@memory-bank-dev
 ```
 
 ## Quick Start

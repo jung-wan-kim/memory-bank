@@ -71,6 +71,9 @@ describe('the manifests', () => {
     const commands = fs.readdirSync(path.join(REPO, 'commands')).map((name) => `commands/${name}`);
     for (const file of commands) expect(read(file)).toMatch(new RegExp(`^---\\nname: ${path.basename(file, '.md')}\\ndescription: \\S`));
     for (const file of manifests().plugin.agents as string[]) expect(read(file)).toMatch(/^---\ndescription: \S/);
+    const { plugin: { name, repository }, market } = manifests(); // Claude Code has no `/plugin update`: it opens a list and leaves the version as it is
+    const toType = [`/plugin marketplace add ${repository}`, `/plugin install ${name}`, `/plugin marketplace update ${market.name}`, `claude plugin marketplace update ${market.name}`, `claude plugin update ${name}@${market.name}`];
+    for (const file of ['README.md', 'README-KR.md']) expect(read(file).match(/^(?:\/|claude )plugin .*/gm), file).toEqual(toType);
   });
   const { plugin } = manifests();
   forAll('are refused with any field more, less or of another type, and when a version was left behind', [

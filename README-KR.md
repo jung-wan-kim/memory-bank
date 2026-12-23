@@ -54,8 +54,15 @@ Claude Code에서:
 
 ## 업데이트
 
+Claude Code에서:
 ```
-/plugin update memory-bank
+/plugin marketplace update memory-bank-dev
+```
+
+터미널에서(끝나면 Claude Code를 다시 시작):
+```bash
+claude plugin marketplace update memory-bank-dev
+claude plugin update memory-bank@memory-bank-dev
 ```
 
 ## 빠른 시작
