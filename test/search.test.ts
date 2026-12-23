@@ -12,9 +12,7 @@ import { isNoiseExchange, OBSERVER_PROMPT_PREFIX } from '../src/noise.js';
 import { isUnspaced, PASSAGE_VERSION, passagesOfTurn, passageTerms, passageWords, splitPassages, termsOfWord } from '../src/passages.js';
 import { analyzeQuery, ENTRY_BUDGET, lookupTerms, matchTurn, MIN_LOOKUP_TERMS, outlineTurns, wordsHeld } from '../src/passage-search.js';
 import {
-  closestToConcepts, formatResults, fuse, getKnowledgeContext, getSearchDb, knnK, KNOWLEDGE_FACT_CHARS, multiConceptResultsToJson, nextK,
-  NOISE_EXCHANGE_SQL, SEARCH_JSON_MESSAGE_CHARS, searchConversationsDetailed, searchMultipleConcepts, searchNotes, searchResultsToJson,
-  type SearchHit, type SearchOptions,
+  closestToConcepts, fuse, getSearchDb, knnK, nextK, NOISE_EXCHANGE_SQL, searchConversationsDetailed, searchMultipleConcepts, searchNotes, type SearchOptions,
 } from '../src/search.js';
 import { foldTerm, heldIn, needlesOf, WORD_BREAK } from '../src/text-match.js';
 import { l2DistanceToSimilarity, nearest, putVector, storedVector, VEC0_KNN_K_MAX } from '../src/vectors.js';
@@ -243,6 +241,10 @@ const anyOptions = fc.record({
   before: fc.constantFrom(undefined, undefined, '2026-03-05', '2026-03-06'), include_noise: fc.boolean(),
   coding_agent: fc.constantFrom(undefined, undefined, 'claude-code', 'codex', 'nobody', "codex' OR '1'='1"),
 });
+/** Two turns that say the same, and an older snapshot of the first that ends inside its last word. */
+const CUT_OFF = ([['MCP', 1, 4], ['MCP서버를', 1, 8], ['MCP서버를', 11, 18]] as const).map(([assistant, line, end], n): Row => ({
+  id: `row-${n}`, file: '/archive/-w-plain/0.jsonl', line, end, project: '-w-plain', timestamp: day(0), agent: 'codex', user: 'MCP서버를', assistant, sidechain: false, angle: null, cut: true,
+}));
 forAll('each search answers what reading every turn finds, in that order', [
   anyRows, anyQuery, anyOptions, fc.constantFrom('built', 'built', 'not built', 'broken'), fc.nat(60),
 ], async (rows, query, options, state, leftovers) => {
@@ -266,7 +268,7 @@ forAll('each search answers what reading every turn finds, in that order', [
     expect(/turns with some of them follow/.test(notes)).toBe(mode === 'text' && !isScanned && expected.some((row) => !wordsOf(query).every((word) => hasWord(row, word))));
     expect(notes).not.toContain('incomplete');
   }
-}, { runs: 200, timeout: 120_000 });
+}, { runs: 200, timeout: 120_000, examples: [[CUT_OFF, 'mcp', { limit: 1 }, 'built', 0]] });
 
 const permutations = <T>(items: readonly T[]): T[][] =>
   (items.length === 0 ? [[]] : items.flatMap((item, i) => permutations(items.filter((_, other) => other !== i)).map((rest) => [item, ...rest])));
@@ -515,4 +517,4 @@ forAll('a search sees the index as it is at one moment, whatever another process
   expect(isSame(between, before) || isSame(between, await answer())).toBe(true);
   other.close();
   if (change === 'floats') getSearchDb().exec('DROP TABLE vec_exchanges; CREATE VIRTUAL TABLE vec_exchanges USING vec0(id TEXT PRIMARY KEY, embedding int8[384])');
-}, { runs: 60, timeout: 120_000 });
+}, { runs: 300, timeout: 120_000 });

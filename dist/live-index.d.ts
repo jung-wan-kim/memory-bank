@@ -6,26 +6,24 @@ export interface LiveIndexOptions {
     /** Start a sync that writes no summaries. */
     startSync: () => void;
     log: (line: string) => void;
-    /** How often it looks, and after how long without a change it forgets a session: the next prompt names it again. */
+    /**
+     * How long after a change it looks again; in a long silence it looks less often, up to a tenth of that. And after how
+     * long without a change it forgets a session: the next prompt names it again.
+     */
     lookMs?: number;
     forgetMs?: number;
-    /** Agents write a line at a time, and each line changes what is indexed of the turn it belongs to. */
-    text?: {
-        quietMs: number;
-        longestMs: number;
-    };
+    /** A sync is started when nothing was taken over for `quietMs`, or `longestMs` after the first that it has to do. */
     rest?: {
         quietMs: number;
         longestMs: number;
     };
 }
 export interface LiveIndex {
-    /** The session that writes this transcript goes on. */
+    /** The session that writes this transcript has a new prompt. */
     follow(transcript: string): void;
     stop(): void;
 }
 export declare function startLiveIndex({ sources, db, startSync, log, lookMs, forgetMs, // configurable-ok
-text, // configurable-ok
 rest, }: LiveIndexOptions): LiveIndex;
 /** For a server: of the agents on this machine, unless MEMORY_BANK_LIVE_INDEX=0 leaves it all to the syncs. */
 export declare function startLiveIndexOfServer(): LiveIndex | undefined;

@@ -9,7 +9,7 @@ import { whileUnchanged } from './unchanged.js';
  *   3.5 x keyword     BM25 of its best passage, as a share of the most this query could score
  *   1.5 x window      share of the query's terms in one passage and the ones next to it
  *   1.4 x word        share of the query's words that are in one passage as they were written
- *   0.9 x project     how fully the query names the turn's project ("fde-maker push blocked")
+ *   0.9 x project     how fully the query names the turn's project ("memory-bank push blocked")
  *   4.0 x similarity  cosine of the query and the turn's vector
  * The first four are shares (0 to 1) of what the query asks for, not of the best hit: when no turn has the words they
  * are all near 0 and the similarity decides. The weights were fitted (docs/bench/2026-12-22-passages.md).

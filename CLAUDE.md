@@ -24,7 +24,7 @@ node scripts/mutants.mjs [<file>] [--only <id>] [--jobs <n>]   # Puts known mist
 ### Data Flow
 
 1. **Sync** (`src/sync.ts`): copies the transcripts from `~/.claude/projects/` (and of other agents) to `~/.config/superpowers/conversation-archive/`, then indexes what is new: first the text, which is found by its words from then on, then the vectors, then the summaries
-2. **Live index** (`src/live-index.ts`): the server follows the transcripts of the sessions whose prompts it hears, so what is said in one is found in the others within seconds
+2. **Live index** (`src/live-index.ts`): the server follows the transcripts of the sessions whose prompts it hears, so what is said in one is found in the others within seconds. It looks every 2 s, in a long silence every 20 s at most. A question and a finished answer are read at the next look, a turn that goes on when it has taken twice as long as at the last reading. Vectors, sub-agents and what is over 8 MB are left to a sync, started after 15 quiet minutes or two hours
 3. **Search** (`src/search.ts`, `src/passage-search.ts`): vector search, text search (whole turns), or — the default, `both` — one score over the passage index and the turn vectors
 4. **Fact extraction** (`src/fact-extractor.ts`): an LLM (Haiku) takes decisions, preferences and patterns from the turns when a session ends
 5. **Consolidation** (`src/consolidator.ts`): each new fact is compared with its nearest one; the model says whether they are the same, contradict each other, or one is the other grown

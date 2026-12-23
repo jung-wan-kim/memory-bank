@@ -71,6 +71,4 @@ afterEach(() => { vi.useRealTimers(); });
 // A file whose tests never wait for anything would hear what vitest says only at its end, and vitest gives up after a minute.
 beforeEach(() => new Promise<void>((resolve) => { setImmediate(resolve); }));
 
-afterAll(() => {
-  fs.rmSync(root, { recursive: true, force: true });
-});
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));

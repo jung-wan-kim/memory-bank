@@ -283,7 +283,8 @@ describe('the archive and the index', () => {
       expect(embedded.length - vectors, 'only what is new is embedded').toBe(rowsOf('exchanges').length - rows);
       if (isAppended) expect(turns, 'read from the last turn on').toBeLessThan(3);
     }
-  }, { runs: 60 });
+  // Two agents have the same conversation, and each of them was looked at on its own.
+  }, { runs: 60, examples: [[[{ what: 'is another one', place: 4, how: 'later' }, { what: 'is copied to the other agent', place: 4, how: '' }, { what: 'each file', place: 0, how: '' }], '', 'sync']] });
 });
 
 /** What programs leave in the archive that are killed while they write there: versions up to 1.10, this one, and one that wrote a summary. */

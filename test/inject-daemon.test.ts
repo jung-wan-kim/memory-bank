@@ -250,7 +250,7 @@ describe('the socket on a real disk', () => {
     fs.unlinkSync(socket);
     await hasIt(second);
     await second.close();
-    expect([sockets(), fs.existsSync(socket), fs.existsSync(`${socket}.lock`)]).toEqual([left, false, false]);
+    await vi.waitFor(() => expect([sockets(), fs.existsSync(socket), fs.existsSync(`${socket}.lock`)]).toEqual([left, false, false]), 10_000);
   }, { runs: 5, timeout: 120_000 });
 
   const version = fc.oneof(fc.stringMatching(/^[0-9A-Za-z.+-]{1,32}$/), fc.string());

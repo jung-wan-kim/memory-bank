@@ -437,15 +437,20 @@ it('a database that is up to date opens at once while another process writes, an
   db.close();
 });
 
-it('a database can be made by several processes at once, or in memory by each its own, and nothing that runs the model is loaded for it', async () => {
-  const [{ dbFile }, cwd] = [machine(), tempDir('memory')];
+it('a database can be made by several processes at once, opened with every journal that SQLite has, or be in memory, and nothing that runs the model is loaded for it', async () => {
+  const [{ dbFile }, cwd, folder] = [machine(), tempDir('memory'), tempDir('journals')];
+  const held = ['delete', 'truncate', 'persist', 'memory', 'off', 'wal'].map((journal) => {
+    const db = new Database(path.join(folder, journal));
+    db.pragma(`journal_mode = ${journal}`);
+    return db.exec('CREATE TABLE of_somebody (x)');
+  });
   const make = `const { initDatabase } = await import(${JSON.stringify(path.join(REPO, 'dist/db.js'))}); while (Date.now() < ${Date.now() + 1500});
-    initDatabase().close(); console.log('made', process.report.getReport().sharedObjects.filter((file) => /onnx/.test(file)).length);`;
+    const db = initDatabase(); console.log(db.pragma('journal_mode', { simple: true }), process.report.getReport().sharedObjects.filter((file) => /onnx/.test(file)).length); db.close();`;
   const run = (file: string): Promise<string> => new Promise((done) => {
     const env = { ...process.env, MEMORY_BANK_DB_PATH: file };
     execFile(process.execPath, ['--input-type=module', '-e', make], { env, cwd, timeout: 20_000 }, (_, out, err) => done(out + err));
   });
-  expect(await Promise.all([...Array(6).fill(dbFile), ':memory:'].map(run))).toEqual(Array(7).fill('made 0\n'));
+  expect(await Promise.all([...Array(6).fill(dbFile), ...held.map((db) => db.name), ':memory:'].map(run))).toEqual([...Array(12).fill('wal 0\n'), 'memory 0\n']);
   expect(fs.readdirSync(cwd)).toEqual([]);
   isWhole(initDatabase());
 });

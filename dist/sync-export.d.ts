@@ -22,5 +22,5 @@ export declare function ownExportStillInDb(db: Database.Database, folder: string
  * meta.json last.
  */
 export declare function exportForSync(): SyncExport;
-/** One line for a log: what went, what was written, and what stays here and why (kinds and numbers, never which). */
-export declare function describeExport({ facts, domains, relations, written, withheld, withheldByReason }: SyncExport): string;
+/** One line for a log, at every session end: what went, what was written, and how much stays here. */
+export declare const describeExport: ({ facts, domains, relations, written, withheld }: SyncExport) => string;

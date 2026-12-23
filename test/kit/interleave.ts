@@ -16,7 +16,6 @@
  * `cryptoModule`, as far as the code needs them; give the processes `sharedDb()` as their database and `explore` the
  * database they start from.
  */
-import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { vi } from 'vitest';
@@ -251,9 +250,7 @@ const virtualNet = {
 };
 export const netModule = { default: virtualNet, ...virtualNet };
 /** That process takes connections on its socket again, after its queue was full: nothing else about the file changes. */
-export const takesConnections = (file: string, pid: number): void => {
-  step(() => { state.files.set(file, { ...state.files.get(file)!, text: `socket ${pid}` }); });
-};
+export const takesConnections = (file: string, pid: number): void => step(() => { state.files.set(file, { ...state.files.get(file)!, text: `socket ${pid}` }); });
 /** The process is killed here. */
 export const die = (): void => { step(() => { remember('dead'); state.dead = state.dead.map((d, i) => d || i === self); }); };
 

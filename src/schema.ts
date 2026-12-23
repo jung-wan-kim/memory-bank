@@ -25,9 +25,7 @@ const TABLES: Record<string, Record<string, string>> = {
     id: 'TEXT PRIMARY KEY', exchange_id: 'TEXT NOT NULL REFERENCES exchanges(id)', tool_name: 'TEXT NOT NULL',
     tool_input: 'TEXT', tool_result: 'TEXT', is_error: 'BOOLEAN DEFAULT 0', timestamp: 'TEXT NOT NULL',
   },
-  exchange_repoints: {
-    from_id: 'TEXT PRIMARY KEY', to_id: 'TEXT NOT NULL', session_id: 'TEXT', queued_at: 'INTEGER NOT NULL',
-  },
+  exchange_repoints: { from_id: 'TEXT PRIMARY KEY', to_id: 'TEXT NOT NULL', session_id: 'TEXT', queued_at: 'INTEGER NOT NULL' },
   fts_meta: { key: 'TEXT PRIMARY KEY', value: 'TEXT' },
   facts: {
     id: 'TEXT PRIMARY KEY', fact: 'TEXT NOT NULL', category: 'TEXT',
@@ -44,9 +42,7 @@ const TABLES: Record<string, Record<string, string>> = {
     id: 'TEXT PRIMARY KEY', fact_id: 'TEXT NOT NULL REFERENCES facts(id)', previous_fact: 'TEXT NOT NULL',
     new_fact: 'TEXT NOT NULL', reason: 'TEXT', source_exchange_id: 'TEXT', created_at: 'TEXT NOT NULL',
   },
-  ontology_domains: {
-    id: 'TEXT PRIMARY KEY', name: 'TEXT NOT NULL', description: 'TEXT', created_at: "TEXT NOT NULL DEFAULT (datetime('now'))",
-  },
+  ontology_domains: { id: 'TEXT PRIMARY KEY', name: 'TEXT NOT NULL', description: 'TEXT', created_at: "TEXT NOT NULL DEFAULT (datetime('now'))" },
   ontology_categories: {
     id: 'TEXT PRIMARY KEY', domain_id: 'TEXT NOT NULL REFERENCES ontology_domains(id)', name: 'TEXT NOT NULL',
     description: 'TEXT', created_at: "TEXT NOT NULL DEFAULT (datetime('now'))", name_key: 'TEXT',

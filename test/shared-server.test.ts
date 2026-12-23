@@ -507,11 +507,22 @@ describe('what a session tells a server, and what it does not', () => {
     }, { runs: 500, examples: small });
 
   const anyDist = fc.dictionary(fc.constantFrom('a.js', 'b.js', 'a.d.ts', 'notes'), fc.constantFrom('', 'x', '\0', '\0b.js\0', 'x\0b.js\0'));
-  forAll('code is the same when every compiled file is, and only then', [anyDist, anyDist], (one, two) => {
+  forAll('code is the same when every compiled file is, and only then, also when it is changed in its place and its time put back; what is the same is not read again', [anyDist, anyDist], (one, two) => {
+    const folder = tempDir('dist');
+    const changedAt = (file: string): bigint | undefined => fs.statSync(file, { bigint: true, throwIfNoEntry: false })?.ctimeNs;
     const [first, second] = [one, two].map((files) => {
-      const folder = tempDir('dist');
-      for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(folder, name), text);
-      return { print: distFingerprint(folder), code: Object.entries(files).filter(([name]) => name.endsWith('.js')).sort() };
+      for (const name of fs.readdirSync(folder)) if (!(name in files)) fs.rmSync(path.join(folder, name));
+      for (const [name, text] of Object.entries(files)) {
+        const file = path.join(folder, name);
+        const before = changedAt(file);
+        do fs.writeFileSync(file, text); while (changedAt(file) === before); // a clock can be slow
+        fs.utimesSync(file, 1, 1);
+      }
+      const print = distFingerprint(folder);
+      const reads = vi.spyOn(fs, 'readFileSync');
+      expect([distFingerprint(folder), reads.mock.calls]).toEqual([print, []]);
+      reads.mockRestore();
+      return { print, code: Object.entries(files).filter(([name]) => name.endsWith('.js')).sort() };
     });
     expect(first.print === second.print).toBe(JSON.stringify(first.code) === JSON.stringify(second.code));
   }, { runs: 300 });

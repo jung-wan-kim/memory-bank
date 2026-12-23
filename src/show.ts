@@ -186,9 +186,7 @@ export async function readConversationRange(filePath: string, opts: Conversation
   }
   const firstLine = startLine ?? 1;
   const inRange = (line: number): boolean => endLine === undefined || line <= endLine;
-  const range = await readArchiveLineRange(filePath, {
-    startLine, endLine, lookahead: TOOL_RESULT_LOOKAHEAD_LINES, maxChars: READ_MAX_RAW_CHARS,
-  });
+  const range = await readArchiveLineRange(filePath, { startLine, endLine, lookahead: TOOL_RESULT_LOOKAHEAD_LINES, maxChars: READ_MAX_RAW_CHARS });
   const lastLine = range.lines.filter(({ line }) => inRange(line)).at(-1)?.line;
   if (lastLine === undefined) {
     throw new Error(`Line range ${firstLine}-${endLine ?? 'end'} is outside the file: it has ${range.totalLines} lines`);
@@ -290,9 +288,7 @@ const conversationMarkdown = new Marked({
 });
 
 /** Headings, bold, italics, code, fences, lists, quotes and links: a text with two of them is taken for Markdown. */
-const MARKDOWN_SIGNS = [
-  /^#{1,6}\s/m, /\*\*[^*]+\*\*/, /\*[^*]+\*/, /`[^`]+`/, /```/, /^\s*[-*+]\s/m, /^\s*\d+\.\s/m, /^\s*>\s/m, /\[.+\]\(.+\)/,
-];
+const MARKDOWN_SIGNS = [/^#{1,6}\s/m, /\*\*[^*]+\*\*/, /\*[^*]+\*/, /`[^`]+`/, /```/, /^\s*[-*+]\s/m, /^\s*\d+\.\s/m, /^\s*>\s/m, /\[.+\]\(.+\)/];
 
 const htmlValue = ({ text, block }: Value): string => (block === undefined ? escapeHtml(text) : `<pre>${escapeHtml(text)}</pre>`);
 

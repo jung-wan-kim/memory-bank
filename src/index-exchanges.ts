@@ -119,9 +119,11 @@ export function repointQueuedExchangeSources(db: Database.Database): number {
   // A row that was indexed again under its old id is named rightly.
   const replacedBy = new Map(pairs.filter((pair) => !pair.back).map((pair) => [pair.old, pair.by]));
   const moved = (sources: unknown[]): unknown[] => [...new Set(sources.map((id) => replacedBy.get(id as string) ?? id))];
-  const factSources = db.prepare(`SELECT id, source_exchange_ids AS sources FROM facts WHERE source_exchange_ids <> '[]'`);
-  const names = ({ sources }: { sources: string }): boolean => listOf(sources).some((id) => replacedBy.has(id as string));
-  const facts = [...factSources.iterate() as Iterable<{ id: string; sources: string }>].filter(names).map((fact) => fact.id);
+  const names = (sources: string): boolean => listOf(sources).some((id) => replacedBy.has(id as string));
+  // Facts that were taken together have the same sources: there are ten times fewer lists than facts.
+  const lists = [...new Set(db.prepare('SELECT source_exchange_ids FROM facts WHERE source_exchange_ids IS NOT NULL').pluck().all() as string[])].filter(names);
+  const facts = lists.length === 0 ? []
+    : db.prepare('SELECT id FROM facts WHERE source_exchange_ids IN (SELECT value FROM json_each(?))').pluck().all(JSON.stringify(lists)) as string[];
   const revisionSource = db.prepare('SELECT id, source_exchange_id AS source FROM fact_revisions WHERE source_exchange_id IS NOT NULL');
   const revisions = (revisionSource.all() as Array<{ id: string; source: string }>).filter(({ source }) => replacedBy.has(source));
 
@@ -130,7 +132,7 @@ export function repointQueuedExchangeSources(db: Database.Database): number {
     const write = db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ?');
     for (const id of facts) {
       const sources = read.get(id) as string | undefined; // again: it may have changed since
-      if (sources && names({ sources })) write.run(JSON.stringify(moved(listOf(sources))), id);
+      if (sources && names(sources)) write.run(JSON.stringify(moved(listOf(sources))), id);
     }
     const writeRevision = db.prepare('UPDATE fact_revisions SET source_exchange_id = ? WHERE id = ? AND source_exchange_id = ?');
     for (const { id, source } of revisions) writeRevision.run(replacedBy.get(source), id, source);

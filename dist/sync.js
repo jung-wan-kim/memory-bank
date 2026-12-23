@@ -99,7 +99,7 @@ async function copyNew(sources, archive, records, { sessionId, only }, run) {
                     return; // two agents name the same folder
                 looked.add(state);
                 let file = records.sources.get(state);
-                if (file && records.files.get(file) === archivedIdentity(file)) {
+                if (file && !taken.has(file) && records.files.get(file) === archivedIdentity(file)) {
                     run.skipped++;
                 }
                 else {

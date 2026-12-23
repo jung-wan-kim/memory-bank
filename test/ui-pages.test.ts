@@ -216,12 +216,15 @@ describe('the login of the chat', () => {
 });
 
 const PAGES = ['docs/graph-3d.html', 'ui/dashboard.html', 'ui/hue-os.html', 'ui/hue-os-login.html', 'ui/relations/index.html'];
-it('no page keeps anything in the browser', () => {
-  for (const file of [...PAGES, 'ui/relations/app.js']) expect(pageOf(file), file).not.toMatch(/\b(?:local|session)Storage\s*[.[]/);
-});
+it('no page keeps anything in the browser', () => expect([...PAGES, 'ui/relations/app.js'].filter((file) => /\b(?:local|session)Storage\s*[.[]/.test(pageOf(file)))).toEqual([]));
 /** Nothing here can lay a page out. What a browser showed at 81 widths comes from these rules. */
-it('the rules are there that keep a page within a small screen, and what is tapped on it high enough for a finger', () => {
+it('the rules are there that keep every page within a small screen, and every button of the filters on it high enough for a finger', () => {
   for (const file of PAGES) expect(pageOf(file), file).toMatch(/\*\s*\{[^}]*box-sizing:\s*border-box/);
   expect(pageOf('ui/hue-os-login.html')).toMatch(/#notConfigured code\{[^}]*overflow-wrap:anywhere/);
-  for (const rule of [/#controls,#activeFilters\{[^}]*flex-wrap:wrap/, /\.kpill,\.reltog,\.toggle,\.fchip-pill,\.fchip-clear\{min-height:28px\}/]) expect(pageOf(PAGES[4])).toMatch(rule);
+  const [page, script] = [pageOf(PAGES[4]), pageOf('ui/relations/app.js')];
+  expect(page).toMatch(/#controls,#activeFilters\{[^}]*flex-wrap:wrap/);
+  // Those that are always there, and those that are made of what is picked.
+  const filters = /<div id="controls">.*?<div id="activeFilters">/s.exec(page)![0] + /function chips\(\).*?\n\}/s.exec(script)![0];
+  const buttons = [...filters.matchAll(/(?:<button class="|button\(')([\w-]+)/g)].map(([, name]) => `.${name}`);
+  expect([...new Set(buttons)].sort()).toEqual(/([^\s{}]+)\{min-height:28px\}/.exec(page)![1].split(',').sort());
 });

@@ -116,7 +116,7 @@ forAll('any range is read to its end by following what each answer says, and sho
       at = whole.indexOf(text, at) + text.length;
       expect(at, `${text} of line ${starts[i]}`).toBeGreaterThanOrEqual(text.length);
     }
-    const isNear = (n: number): boolean => n === 0 || !endLine || lines.findIndex(({ text }, k) => k > i && text.includes(`"tool_use_id":"t${i}"`)) < endLine;
+    const isNear = (n: number): boolean => n === 0 || !endLine || starts[lines.findIndex(({ text }, k) => k > i && text.includes(`"tool_use_id":"t${i}"`))] <= endLine + 8;
     own.blocks.filter((_, n) => isNear(n)).forEach((text) => {
       const kept = text.slice(0, 2000).replace(/[\ud800-\udbff]$/, '');
       const shown = full || text.length <= 2000 ? text : `${kept}\n…[+${text.length - kept.length} chars not shown — read again with full: true]`;

@@ -3,12 +3,11 @@
 git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새로 찾은 버그다. 버그마다 무엇이 잘못됐는지, 어느 시험이 막는지, 그 버그를 되살리는 변경(`test/mutants/`)의 이름을 적는다.
 되살리는 변경을 넣으면 그 시험이 실패한다. `node scripts/mutants.mjs` 가 모두 확인하고, `node scripts/mutants.mjs store --only <이름>` 이 하나를 확인한다.
 
-버그 645건 가운데 코드 경로가 지금도 있는 것은 606건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 188, 무작위 입력 385, 사례 4건이다. 되살리는 변경은 모두 1133개다(숨은 조건의 것까지).
+버그 651건 가운데 코드 경로가 지금도 있는 것은 612건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 193, 무작위 입력 390건이다. 되살리는 변경은 모두 1,147개다(숨은 조건의 것까지).
 
 - 모든 끼어들기: 프로세스 몇 개의 걸음이 섞이는 모든 순서를 실제 코드로 돌린다. 범위는 시험에 적힌 프로세스 수와 걸음까지다.
-- 전수: 시험에 적힌 범위의 모든 경우를 돌린다.
+- 전수: 시험에 적힌 범위의 모든 경우를 돌린다. 화면 배치 두 건(B4-030, BX-065)은 시험이 배치를 계산하지 못하므로 모든 화면과 모든 필터 단추에 그 규칙이 있는지를 본다. 배치 자체는 브라우저에서 폭 81가지로 모든 화면을 재어 넘침과 겹침이 없음을 보았다.
 - 무작위 입력: 정한 씨앗에서 시작하는 많은 입력으로 성질을 확인한다(`PROPERTY_SEED`, `PROPERTY_RUNS`). 증명은 아니다.
-- 사례: 적힌 장면만 본다. 화면 배치 두 건(B4-030, BX-065)은 시험이 그 규칙이 있는지만 본다. 배치 자체는 고친 뒤 브라우저에서 폭 81가지로 모든 화면을 재어 넘침과 겹침이 없음을 보았다. B5-076 은 서버 로그의 문구라 바꿔 넣을 입력이 없고, BX-079 는 기록 방식을 바꿀 수 없는 DB 라는 한 가지 상태다.
 
 | 번호 | 커밋 | 잘못됐던 것 | 종류 | 막는 시험 | 되살리는 변경 |
 |---|---|---|---|---|---|
@@ -357,7 +356,7 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | B4-027 | ca21c68 | memory-bank search 가 모르는 옵션을 검색어로 삼았다 | 무작위 입력 | `search-output.test.ts` the arguments of a search mean the same in any order, and what is no option is an error and never a word to search for | search#unknown-option-is-a-word<br>search#any-limit |
 | B4-028 | 0090751 | 대시보드가 특정 사용자 홈 경로만 줄여 보여 줬다 | 무작위 입력 | `ui-pages.test.ts` shows what the index holds as it is, asks for what was clicked by its own name, and leads back to where it came from | ui#home-of-one-user |
 | B4-029 | 0090751 | /show-dashboard 의 종료 안내가 포트를 쥔 아무 프로세스나 끝냈다 | 무작위 입력 | `release.test.ts` has commands that do the same on every computer: none names a home folder, reads credentials, or ends what happens to hold a port | release#port-is-freed-by-force |
-| B4-030 | 9410aa4 | Hue OS 미설정 안내 화면이 375px 에서 가로로 넘쳤다 | 사례 | `ui-pages.test.ts` the rules are there that keep a page within a small screen, and what is tapped on it high enough for a finger | ui#padding-makes-the-notice-wider |
+| B4-030 | 9410aa4 | Hue OS 미설정 안내 화면이 375px 에서 가로로 넘쳤다 | 전수 | `ui-pages.test.ts` the rules are there that keep every page within a small screen, and every button of the filters on it high enough for a finger | ui#padding-makes-the-notice-wider |
 | B4-031 | b73fb65 | 대시보드 첫 화면이 큰 DB 에서 돌아오지 않았다 | 무작위 입력 | `ui-index.test.ts` are those of the plain statements, the largest first, with a folder of each project | ui#turns-joined-with-each-other<br>ui#numbers-of-several-moments<br>ui#pairs-counted-once |
 | B4-032 | 301c937 | 추출 프롬프트의 예시 문장이 그대로 사실로 저장됐다 | 무작위 입력 | `text-rules.test.ts` or that every session begins with is no new fact, but may stay one; with more in it, it is one | facts#examples-are-facts |
 | B4-033 | 301c937 | 세션 환경만 말하는 상용구가 사실로 쌓였다 | 무작위 입력 | `text-rules.test.ts` or that every session begins with is no new fact, but may stay one; with more in it, it is one | facts#where-the-project-is |
@@ -493,7 +492,7 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | B5-073 | 6f809f3 | 서버가 없는 동안 온 호출을 다음 시도까지 붙잡아 두었다 | 무작위 입력 | `shared-server.test.ts` whatever servers do, each call is answered once and run once at most, and servers are asked, pinged, ended and started only when it is time | server#calls-wait-although-nobody-is-there |
 | B5-074 | 6f809f3 | 기동 잠금을 쥔 채 죽은 중계 때문에 다음 시작이 늦어졌다 | 모든 끼어들기 | `pid-lock.test.ts` held by an older build that is about to write its pid: nobody gets it and it stays as it is | locks#a-dead-owner-holds-it<br>server#orphan-lock-stays |
 | B5-075 | d286c79 | LLM 설정을 일부만 넘긴 채 ask_avatar 를 계속했다 | 무작위 입력 | `mcp-tools.test.ts` each gets the answers of its own project or the one it names, with its own account or none, whatever the others ask at the same time | server#missing-settings-are-no-reason-to-stop |
-| B5-076 | 85e1cd4 | 서버 로그가 관측하지 않은 이유를 단정했다 | 사례 | `shared-server-e2e.test.ts` a server clears the start lock of a relay that was killed, not that of a living one, and says who answers the prompt hooks | server#the-log-guesses-who-has-the-socket |
+| B5-076 | 85e1cd4 | 서버 로그가 관측하지 않은 이유를 단정했다 | 전수 | `shared-server-e2e.test.ts` a server clears the start lock of a relay that was killed, not that of a living one, and says whether it answers the prompt hooks, never who does | server#the-log-guesses-who-has-the-socket |
 | B5-077 | e0f7aeb | 벡터가 빠진 활성 사실을 재임베딩 워커가 찾지 못했다 | 무작위 입력 | `exchange-store.test.ts` a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else | store#fact-without-a-vector-unseen |
 | B5-078 | e0f7aeb | 보조 에이전트 대화(<세션>/subagents/*.jsonl)가 보관·색인되지 않았다 | 무작위 입력 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing | archive#sub-agents-left-out<br>archive#project-is-the-nearest-folder |
 | B5-079 | e0f7aeb | 다른 에이전트의 원본 폴더에 있는 대화를 read 가 거부했다 | 전수 | `mcp-tools.test.ts` every arrangement of a conversation and its packed form: files, links and which is newer | server#other-agents-are-outside |
@@ -598,7 +597,7 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-062 | a55e9b9 | 설정해 둔 다른 에이전트의 대화 폴더를 동기화하지 않았다 | 전수 | `sync.test.ts` indexing one session finds the file with its whole id, says what came of it and leaves the environment as it was | archive#only-the-first-agent<br>archive#only-the-first-agent-is-searched |
 | BX-063 | 9e0a8cf | 죽은 중계의 pid 를 다른 프로그램이 물려받으면 첫 연결이 46초 늦었다 | 모든 끼어들기 | `pid-lock.test.ts` held by an older build that is about to write its pid: nobody gets it and it stays as it is | locks#pid-reuse-not-seen<br>server#any-program-with-that-pid-has-the-start-lock |
 | BX-064 | 783eda1 | 압축 보관본과 시각이 같은 자란 대화를 최신으로 보고 건너뛰었다 | 전수 | `archive.test.ts` of a conversation of which it has an empty file: what is there stays, what goes on is taken over, another one gets another name | archive#the-same-time-is-the-same-content |
-| BX-065 | 9fefd07 | 좁은 화면에서 관계 필터의 글씨와 단추가 잘려 누를 수 없었다 | 사례 | `ui-pages.test.ts` the rules are there that keep a page within a small screen, and what is tapped on it high enough for a finger | ui#filters-too-low-for-a-finger |
+| BX-065 | 9fefd07 | 좁은 화면에서 관계 필터의 글씨와 단추가 잘려 누를 수 없었다 | 전수 | `ui-pages.test.ts` the rules are there that keep every page within a small screen, and every button of the filters on it high enough for a finger | ui#filters-too-low-for-a-finger |
 | BX-066 | 2d663f5 | U+2028·U+2029 가 든 메시지가 색인과 read 에서 말없이 빠졌다 | 무작위 입력 | `archive.test.ts` are the questions with an answer, the same ones from whichever turn on it is read | archive#a-separator-ends-a-line |
 | BX-067 | 2d663f5 | 사실 문장에 코드 울타리가 있으면 그 묶음의 사실을 모두 잃었다 | 무작위 입력 | `llm.test.ts` is found between any words; a list is taken out of an object unless that says something without it | extract#a-block-ends-at-the-first-fence |
 | BX-068 | 2d663f5 | 추출기가 긴 답의 앞 1,000자만 보아 결론을 놓쳤다 | 무작위 입력 | `extraction.test.ts` a long message from both ends, a short one whole, and never half a character | extract#only-the-beginning-is-shown |
@@ -609,7 +608,7 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-073 | 3e4b4ec | 분류 프롬프트에 분류 이름을 전부 실어 호출마다 약 95,000토큰을 썼다 | 무작위 입력 | `ontology.test.ts` is asked about as it is written, with its project by name only and the nearest categories, one of each name: the one with most facts | graph#all-categories-shown |
 | BX-074 | ea599db | 소켓 이름 자리에 심링크가 있으면 링크가 가리키는 곳에 소켓을 만들었다 | 전수 | `shared-server-e2e.test.ts` whatever else has the name of the socket is left alone, nothing is made where it points, and the session is told | server#a-link-that-has-the-name-is-followed |
 | BX-075 | ea599db | 이름을 묶지 못한 공용 서버가 종료 코드 0 으로 끝나 중계가 끝없이 기다렸다 | 전수 | `shared-server.test.ts` whose servers do not come up ends within the time of one start with the code that says what can help, an old one only if something can | server#an-end-without-a-word-is-another-server |
-| BX-079 | 210815a | 쓰기 앞선 기록을 켤 수 없는 데이터베이스를 열면 끝나지 않았다 | 사례 | `exchange-store.test.ts` a database can be made by several processes at once, or in memory by each its own, and nothing that runs the model is loaded for it | store#waits-for-what-cannot-be<br>store#a-file-for-a-database-in-memory |
+| BX-079 | 210815a | 쓰기 앞선 기록을 켤 수 없는 데이터베이스를 열면 끝나지 않았다 | 전수 | `exchange-store.test.ts` a database can be made by several processes at once, opened with every journal that SQLite has, or be in memory, and nothing that runs the model is loaded for it | store#waits-for-what-cannot-be<br>store#a-file-for-a-database-in-memory |
 | BX-080 | 210815a | 벡터가 없는 턴이 하나라도 있으면 되풀이 질문을 하나도 찾지 못했다 | 무작위 입력 | `consolidate-runner.test.ts` the turns with the most similar questions are found among those of the project, however near others are | graph#a-turn-without-a-vector-hides-all |
 | BX-081 | 210815a | 다른 기기에서 고친 문장에 옛 문장으로 판정한 관계가 다시 붙었다 | 무작위 입력 | `sync-exchange.test.ts` a sentence changed on one is changed on the other, the later change wins, what was switched off stays off, and a relation is about the sentences it was judged by | exchange#relation-of-another-wording |
 | BX-082 |  | 분리 실행을 끈 환경에서 `sync --background` 가 띄우지 않고 띄웠다고 적었다 | 전수 | `sync.test.ts` in the background it leaves out what is due only later: less than the interval since a sync that came to its end | archive#says-it-started-what-it-did-not |
@@ -618,6 +617,12 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-085 |  | 여러 번 이어서 대체된 사실이 프롬프트에 가장 가까워도 블록에서 통째로 빠졌다 | 무작위 입력 | `inject-core.test.ts` none without one that corrects it, at once; the near ones, then neighbours of the first three - with a margin, those above it -, as many as fit | inject#left-out-for-its-history |
 | BX-086 |  | 같은 검색의 순서가 앞서 무엇을 검색했는지에 따라 달라졌다 | 무작위 입력 | `search.test.ts` in a large index no turn that passes the filter is missed, and the few that are read are the best ones | search#what-was-looked-up-before |
 | BX-087 |  | 대소문자만 다른 두 사실을 모델에 묻지 않고 합쳤다 | 무작위 입력 | `consolidate-merge.test.ts` is not needed for the same sentence, letter by letter: in other letters it may be a correction | graph#other-letters-are-the-same |
+| BX-088 |  | 오래 이어지는 턴을 2초 조용할 때마다 처음부터 다시 읽고, 벡터를 채우는 동기화를 27일에 1,768번 띄우게 돼 있었다 | 무작위 입력 | `live-index.test.ts` a question and the end of an answer are read at the next look, all else before the turn has taken twice as long, and a turn of any length a few times; a sync comes after a long pause or two hours | live-index#read-at-every-look<br>live-index#a-sync-at-every-pause |
+| BX-089 |  | 크기를 볼 수 없는 대화 파일 하나가 공용 서버를 끝냈다 | 무작위 입력 | `live-index.test.ts` what is said is found while the session goes on, and with the sync it asks for the index is what one sync makes of it all | live-index#one-broken-file-ends-the-look |
+| BX-090 |  | 비밀값처럼 보여 내보내기에서 뺀 사실이 있다는 것을, 내보내기 함수를 부르는 바깥 스크립트에 알리지 않았다 | 전수 | `sync-exchange.test.ts` says what went and what stayed behind, leaves nothing that others can read, and never stops the session | exchange#left-out-without-a-word |
+| BX-091 |  | 조건에 걸리던 대화가 검색 도중 없어지면 결과가 없는 답에 끝까지 찾지 못했다는 안내가 붙을 수 있었다 | 무작위 입력 | `search.test.ts` a search sees the index as it is at one moment, whatever another process writes meanwhile | search#tells-of-a-search-in-an-index-that-was-emptied-meanwhile |
+| BX-092 |  | 같은 대화가 두 에이전트의 폴더에 같은 이름으로 있으면, 모두 동기화한 뒤의 실행이 한쪽을 다시 보관했다 | 무작위 입력 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing | archive#one-file-for-the-same-conversation-of-two-agents |
+| BX-093 |  | 옛 버전이 남긴, 낱말 가운데서 잘린 기록이 있으면 낱말 검색이 그 잘린 낱말로 턴을 찾아 순서가 달라졌다 | 무작위 입력 | `search.test.ts` each search answers what reading every turn finds, in that order | search#a-word-that-was-cut-off-is-found |
 
 ## 이제 없는 코드의 버그 39건
 

@@ -342,9 +342,7 @@ describe('a call', () => {
 describe('read opens files of the conversation folders and no other', () => {
   /** What each of the two forms of a conversation can be. */
   const KINDS = ['absent', 'a file', 'a link inside', 'a link to a trap', 'a link outside'] as const;
-  const write = (file: string, words: string): void => {
-    putFile(file, file.endsWith('.zst') ? zlib.zstdCompressSync(Buffer.from(turn('q', words))) : turn('q', words));
-  };
+  const write = (file: string, words: string): void => putFile(file, file.endsWith('.zst') ? zlib.zstdCompressSync(Buffer.from(turn('q', words))) : turn('q', words));
   const outside = (): string => path.join(home.dir, 'outside');
 
   it('every arrangement of a conversation and its packed form: files, links and which is newer', async () => {

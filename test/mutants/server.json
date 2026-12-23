@@ -759,5 +759,23 @@
     "source": "src/relay.ts",
     "from": "if (code === EXIT_NAME_TAKEN) return 'later';",
     "to": "if (code === EXIT_NAME_TAKEN || code === 0) return 'later';"
+  },
+  {
+    "id": "a-file-changed-in-its-place-is-the-same",
+    "bugs": [],
+    "test": "test/shared-server.test.ts",
+    "name": "code is the same when every compiled file is, and only then",
+    "source": "src/shared-identity.ts",
+    "from": "[file, ino, size, mtimeNs, ctimeNs]",
+    "to": "[file, size, mtimeNs]"
+  },
+  {
+    "id": "reads-its-code-every-minute",
+    "bugs": [],
+    "test": "test/shared-server.test.ts",
+    "name": "what is the same is not read again",
+    "source": "src/shared-identity.ts",
+    "from": "if (!digests.has(state)) digests.set",
+    "to": "digests.set"
   }
 ]

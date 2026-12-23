@@ -232,7 +232,7 @@ describe('a compressed file', () => {
     fc.oneof(fc.constantFrom(...SETTINGS), fc.integer().map(String), fc.string()), fc.nat(2 ** 40),
   ], (value, packed) => {
     process.env.MEMORY_BANK_MAX_DECOMPRESSED_BYTES = value;
-    const isSetting = /^\s*(\+?\d+|1e5)\s*$/.test(value) && Number(value) >= 1 && Number(value) <= 256 * 2 ** 20;
+    const isSetting = Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 256 * 2 ** 20;
     expect(unpackedLimit(packed)).toBe(isSetting ? Number(value) : Math.max(256 * 2 ** 20, packed * 100));
   }, { runs: 1000 });
 });

@@ -10,7 +10,6 @@ import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { adoptOldPosition, leaveOldPosition, moveConsolidationTo, pendingFacts } from '../src/consolidate-health.js';
 import { consolidateAllPending, MAX_HAIKU_CALLS, MAX_REFUSALS, type ConsolidationRun } from '../src/consolidator.js';
-import { initDatabase } from '../src/db.js';
 import { EmptyLlmResponseError, LlmRefusalError } from '../src/llm-error-class.js';
 import { putVector } from '../src/vectors.js';
 import { during } from './kit/embeddings.js';

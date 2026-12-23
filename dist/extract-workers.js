@@ -20,12 +20,8 @@ const SKIPPED = {
     no_new_exchanges: { label: 'SKIPPED', note: '지난 추출 뒤 새 대화 없음, 다시 추출하지 않음' },
     not_indexed: { label: 'SKIPPED', note: '색인된 대화 0건, 완료 마커를 쓰지 않음: 색인된 뒤 backfill 이 처리' },
     claim_not_acquired: { label: 'SKIPPED', note: '다른 러너가 처리 중이거나 먼저 끝냄', counts: 'handoff' },
-    claim_error: {
-        label: 'ERROR', note: '선점 보류, 마커·재시도 예산은 그대로 · 런타임/DB 점검 필요', counts: 'transient', needsAttention: true,
-    },
-    retries_exhausted: {
-        label: 'ERROR', note: '실패하거나 도중에 죽은 시도가 상한에 닿아 영구 제외 · 런타임/DB 점검 필요', counts: 'budget', needsAttention: true,
-    },
+    claim_error: { label: 'ERROR', note: '선점 보류, 마커·재시도 예산은 그대로 · 런타임/DB 점검 필요', counts: 'transient', needsAttention: true },
+    retries_exhausted: { label: 'ERROR', note: '실패하거나 도중에 죽은 시도가 상한에 닿아 영구 제외 · 런타임/DB 점검 필요', counts: 'budget', needsAttention: true },
 };
 const FAILED = {
     handoff: { label: 'HANDOFF', note: '다른 러너가 인수 — 실패 아님', counts: 'handoff' },

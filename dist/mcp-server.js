@@ -289,8 +289,15 @@ var spawnEnvFor = (env, serverEnv) => ({ ...serverEnv, ...variablesOf("passthrou
 var sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 function distFingerprint(distDir) {
   const names = fs5.readdirSync(distDir).filter((name) => name.endsWith(".js")).sort();
-  return sha256(JSON.stringify(names.map((name) => [name, sha256(fs5.readFileSync(path6.join(distDir, name)))])));
+  return sha256(JSON.stringify(names.map((name) => [name, digestOf(path6.join(distDir, name))])));
 }
+function digestOf(file) {
+  const { ino, size, mtimeNs, ctimeNs } = fs5.statSync(file, { bigint: true });
+  const state = [file, ino, size, mtimeNs, ctimeNs].join();
+  if (!digests.has(state)) digests.set(state, sha256(fs5.readFileSync(file)));
+  return digests.get(state);
+}
+var digests = /* @__PURE__ */ new Map();
 function sharedServerIdentity({ version, fingerprint, serverEnv }) {
   const env = Object.keys(serverEnv).sort().map((name) => [name, serverEnv[name]]);
   return sha256(JSON.stringify({ v: version, f: fingerprint, env }));

@@ -25,7 +25,7 @@ import { addRevision, addRow, change, insertRaw, list, mostly, onDisk, type Row 
 import { addFact, addTurn, factLayer, one as get } from './kit/rows.js';
 import { breathe, diesAt, joinedAt, longestLock } from './kit/steps.js';
 import { line, SESSION } from './kit/transcript.js';
-import { machine, runNode, type Machine } from './kit/world.js';
+import { runNode, type Machine } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
 vi.setConfig({ testTimeout: 180_000 }); // on a busy machine: every run has a database on the disk

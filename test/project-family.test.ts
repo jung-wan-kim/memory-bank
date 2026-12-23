@@ -132,6 +132,7 @@ const spelled = (name: string, spell: (name: string) => string): string =>
   (fs.statSync(name, { throwIfNoEntry: false })?.isDirectory() ? spell(name) : name);
 
 beforeEach(clearRepoRootCache);
+const readFile = fs.readFileSync;
 
 describe('the folders of one repository', () => {
   const usersHome = fc.option(fc.nat(9), { freq: 3 });
@@ -142,7 +143,6 @@ describe('the folders of one repository', () => {
     const world = build(seeds);
     const { names } = world;
     const waits: string[] = [];
-    const readFile = fs.readFileSync;
     vi.spyOn(fs, 'readFileSync').mockImplementation(((file: string, how: 'utf8') => {
       if (fs.lstatSync(file).isFile()) return readFile(file, how);
       waits.push(file); // on a pipe, until somebody writes into it

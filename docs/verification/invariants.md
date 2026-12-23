@@ -1,14 +1,14 @@
 # 숨은 조건과 결론
 
-코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈다. 그 뒤 리눅스에서 시험을 돌려 두 개를 더 찾았으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
+코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈다. 그 밖에 고치는 동안 14개, 리눅스에서 시험을 돌려 두 개, 27일치 실제 대화의 시각대로 돌려 보아 두 개, 무작위 시험을 다른 씨앗과 더 많은 입력으로 돌려 세 개를 찾았다. 다른 방법으로 볼 때마다 나왔으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
 
-조건 390개의 결론:
+조건 409개의 결론:
 
 | 결론 | z3: 모든 값 | 모든 끼어들기 | 전수 | 무작위 입력 | 사례 | 코드 구조로 논증 | 합 |
 |---|---|---|---|---|---|---|---|
-| 깨져 있어서 고쳤다 | 5 | 35 | 75 | 175 | 17 | 7 | 314 |
-| 성립한다 | 1 | 9 | 27 |  |  | 16 | 53 |
-| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 22 | 23 |
+| 깨져 있어서 고쳤다 | 5 | 35 | 77 | 188 | 17 | 7 | 329 |
+| 성립한다 | 1 | 11 | 27 | 1 |  | 16 | 56 |
+| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 23 | 24 |
 
 "z3" 는 모든 값에 대한 증명이다. "모든 끼어들기" 와 "전수" 는 적힌 범위 안의 모든 경우를 실제 코드로 돌렸다는 뜻이다. "무작위 입력" 은 고친 뒤에 반례가 나오지 않았다는 뜻이고 증명이 아니다. "코드 구조로 논증" 은 사람이 읽고 따진 것이라 기계가 확인하지 않았다.
 
@@ -407,7 +407,7 @@
 | I-text-91 | explore_graph 가 적는 'N found' 는 그 씨앗 아래에 나열한 수와 '…and M more' 의 M 을 더한 값이다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `facts.test.ts` of what is around the facts nearest to a question is every fact once, some of each short, and how many there are |
 | I-text-92 | stats 와 analyze 가 세는 요약 없는 대화는 같은 집합이다. | 깨져 있어서 고쳤다 | 코드 구조로 논증 | 두 명령이 `totalsOf` 하나로 센다 |  |
 
-## 고치는 동안 찾은 조건 14개
+## 고치는 동안 찾은 조건 19개
 
 | 번호 | 조건 | 결론 | 방법 | 범위와 까닭 | 시험 |
 |---|---|---|---|---|---|
@@ -418,10 +418,15 @@
 | N-05 | 형식이 바뀌는 순간에도 검색은 실패하지 않는다. | 성립한다 | 모든 끼어들기 | 이행과 검색의 모든 순서 | `vectors.test.ts` a table that gets another format holds every vector as it is by then, whatever others do and whoever dies |
 | N-06 | 새 DB 를 여러 프로세스가 동시에 만들어도 WAL 전환이 실패하지 않는다. | 깨져 있어서 고쳤다 | 전수 | 반례: 다른 프로세스가 쓰는 중이면 busy_timeout 과 상관없이 1ms 만에 "database is locked" 다(같은 순간 180번 열기 가운데 10번). 다시 시도한다 | `exchange-store.test.ts` a database that is up to date opens at once while another process writes, and what older versions put back waits |
 | N-07 | 구버전과 새 버전이 같은 DB 를 번갈아 열고 써도 스키마가 오가며 바뀌지 않고, 구버전이 쓴 턴도 모든 색인에 들어간다. | 성립한다 | 무작위 입력 | 저장소 안의 시험이 없다. 실제 크기의 사본에서 1.10.0 빌드와 1.7.6 빌드로 각각 세 바퀴. 1.7.6 의 deleteExchange 는 도구 호출이 있는 턴에서 외래키 오류로 실패하는데 1.7.6 만으로도 같다 |  |
-| N-08 | 기다리는 모든 반복은 끝난다. | 깨져 있어서 고쳤다 | 전수 | src 의 끝이 열린 반복문을 모두 읽었고, 끝나지 않는 것은 하나였다. 파일·메모리와 동시에 여는 프로세스로 돌린다. 반례: 쓰기 앞선 기록으로 바꿀 수 없는 데이터베이스에서 여는 일이 끝나지 않았다 | `exchange-store.test.ts` a database can be made by several processes at once, or in memory by each its own, and nothing that runs the model is loaded for it |
+| N-08 | 기다리는 모든 반복은 끝난다. | 깨져 있어서 고쳤다 | 전수 | src 의 끝이 열린 반복문을 모두 읽었고, 끝나지 않는 것은 하나였다. 파일·메모리와 동시에 여는 프로세스로 돌린다. 반례: 쓰기 앞선 기록으로 바꿀 수 없는 데이터베이스에서 여는 일이 끝나지 않았다 | `exchange-store.test.ts` a database can be made by several processes at once, opened with every journal that SQLite has, or be in memory, and nothing that runs the model is loaded for it |
 | N-09 | 벡터 표에 번호 목록으로 묻는 질의의 목록에는 표에 있는 번호만 있다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 표에 없는 번호가 하나라도 있으면 답이 모두 비어 나온다(sqlite-vec 0.1.9 에서 실행으로 확인) | `consolidate-runner.test.ts` the turns with the most similar questions are found among those of the project, however near others are |
 | N-10 | 가져온 관계는 그 관계를 판정한 문장에 대한 것이다. 바로잡음(SUPERSEDES)만 예외다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 가져온 뒤 고친 사실에 옛 문장으로 판정한 관계가 붙었다 | `sync-exchange.test.ts` a sentence changed on one is changed on the other, the later change wins, what was switched off stays off, and a relation is about the sentences it was judged by |
 | N-11 | 다른 실행이 보관만 하고 죽어도 그 대화는 다음 동기화가 색인한다. 그때 돌던 실행이 끝난 뒤여도, 원본이 없어진 뒤여도 그렇다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 끝난 실행이 '모두 색인됨' 표시를 다시 써서 하루 동안 찾지 못했다. 표시를 없애고 매번 보관본을 기록과 맞춰 본다 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing |
 | N-12 | 보관 파일 이름 하나는 한 대화만 가리킨다. 그래서 색인에 적힌 줄은 늘 그 파일의 그 글이다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 보관 파일을 사람이 지운 자리에 다른 에이전트의 같은 이름 대화가 들어가면 옛 대화의 행이 남는다. 대화 파일 이름은 세션 번호라 겹치지 않으므로 그대로 둔다. `index --rebuild` 가 색인을 새로 만든다 |  |
 | N-13 | 검색의 답은 색인과 질의로만 정해진다. 앞서 무엇을 물었는지는 답을 바꾸지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 결과가 모자라 흔한 낱말까지 찾아본 뒤에 같은 질의를 다시 하면 처음부터 그 상태로 시작해 순서가 달라졌다. 기억하는 것은 읽은 자료뿐이고 어디까지 찾았는지는 검색마다 새로 시작한다 | `search.test.ts` in a large index no turn that passes the filter is missed, and the few that are read are the best ones |
 | N-14 | 프롬프트에 가장 가까운 사실은 문턱을 넘으면 언제나 실린다. 그 뒤로 몇 번 고쳐졌든 그렇다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 네 번 넘게 이어서 대체된 사실은 교정까지 다 실을 자리가 없다고 통째로 빠졌다. 처음과 마지막만 싣는다 | `inject-core.test.ts` none without one that corrects it, at once; the near ones, then neighbours of the first three - with a margin, those above it -, as many as fit |
+| N-15 | 따라 읽는 턴이 아무리 길어도 다시 읽는 양의 합은 그 턴의 몇 배를 넘지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 이 기계의 27일치 대화에서 조용한 틈마다 턴을 처음부터 다시 읽어 163GB 를 읽게 돼 있었다. 읽은 뒤에는 그때까지 턴이 걸린 만큼 기다린다. 질문과 끝난 답은 기다리지 않는다 | `live-index.test.ts` a question and the end of an answer are read at the next look, all else before the turn has taken twice as long, and a turn of any length a few times; a sync comes after a long pause or two hours |
+| N-16 | 볼 수 없는 대화 파일이 있어도 서버는 끝나지 않고 다른 대화를 계속 따라간다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 자기 자신을 가리키는 링크의 크기를 묻자 타이머 안에서 난 오류가 서버를 끝냈다 | `live-index.test.ts` what is said is found while the session goes on, and with the sync it asks for the index is what one sync makes of it all |
+| N-17 | 검색의 결과와 거기 붙는 안내는 한 시점의 색인에 대한 것이다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 걸리는 턴이 있는지를 임베딩 앞에서 한 번만 보았다. 그 사이에 다른 프로세스가 색인을 비우면 빈 색인의 답과 안내가 달랐다. 본 검색과 같은 시점에서 다시 본다. 기본 씨앗에서는 나오지 않았고 다른 씨앗으로 돌려 찾았다 | `search.test.ts` a search sees the index as it is at one moment, whatever another process writes meanwhile |
+| N-18 | 한 번 다 동기화한 뒤에는 새 소식이 없으면 아무것도 쓰지 않는다. 한 실행에서 보관 파일 하나는 원본 하나만 갖는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 두 에이전트의 폴더에 같은 이름의 같은 대화가 있고 하나씩 따로 읽힌 적이 있으면, 두 원본이 한 파일을 나눠 갖고 다음 실행이 한쪽을 새 이름으로 다시 복사했다. 입력을 8배로 늘려 돌려 찾았다 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing |
+| N-19 | 검색은 턴마다 가장 온전한 기록만 본다. 옛 버전이 남긴 짧은 기록은 답을 바꾸지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 낱말 가운데서 잘린 기록이 색인에 남아 있으면 온전한 글에는 없는 낱말로 그 턴이 앞에 나왔다. 실제 색인에는 그런 기록이 없었다. 입력을 8배로 늘려 돌려 찾았다 | `search.test.ts` each search answers what reading every turn finds, in that order |

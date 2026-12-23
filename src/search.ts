@@ -95,8 +95,8 @@ function rowFilterOf(options: SearchOptions): RowFilter {
 }
 
 /** Without a row the caller's filter lets through there is nothing to search, and no search that was cut short. */
-const somethingPasses = ({ clause, params }: RowFilter): boolean =>
-  look((db) => statement(db, `SELECT 1 FROM exchanges AS e WHERE 1${clause} LIMIT 1`).get(...params) !== undefined);
+const somethingPasses = (db: Database.Database, { clause, params }: RowFilter): boolean =>
+  statement(db, `SELECT 1 FROM exchanges AS e WHERE 1${clause} LIMIT 1`).get(...params) !== undefined;
 
 function checkDays({ after, before }: SearchOptions): void {
   for (const [name, day] of [['--after', after], ['--before', before]]) {
@@ -279,7 +279,9 @@ function wholeTurns(
   // The agent is tested on its own index, not on the row: there it stands behind the messages.
   const clause = filter.clause.replace('e.coding_agent = ?', `EXISTS (
     SELECT 1 FROM exchanges AS a INDEXED BY idx_coding_agent WHERE a.coding_agent = ? AND a.rowid = e.rowid)`);
-  const turnAt = statement(db, `SELECT ${TURN} FROM exchanges AS e WHERE e.rowid = ?${clause}${filter.exclude}`).pluck();
+  // An older snapshot that was left in the index can end in the middle of a word: it is not what the turn says.
+  const turnAt = statement(db, `SELECT ${TURN} FROM exchanges AS e WHERE e.rowid = ?${clause}${filter.exclude}
+    AND NOT EXISTS (SELECT 1 FROM exchanges AS f WHERE f.archive_path = e.archive_path AND f.line_start = e.line_start AND f.line_end > e.line_end)`).pluck();
   const turns = new Set<string>();
   for (const row of rows) {
     if (turns.size === want) break;
@@ -371,7 +373,7 @@ export async function searchConversations(query: string, options: SearchOptions 
 export async function searchConversationsDetailed(query: string, options: SearchOptions = {}): Promise<{ results: SearchHit[]; meta: SearchMeta }> {
   const { limit = 10, mode = 'both' } = options;
   const filter = rowFilterOf(options);
-  if (!somethingPasses(filter)) return { results: [], meta: {} };
+  if (!somethingPasses(getSearchDb(), filter)) return { results: [], meta: {} };
   const embedding = mode === 'text' ? [] : await generateEmbedding(query, 'query');
   return look((db) => {
     const q = analyzeQuery(db, query);
@@ -381,7 +383,7 @@ export async function searchConversationsDetailed(query: string, options: Search
     };
     const { taken, meta } = mode === 'vector' ? nearestTurns()
       : mode === 'text' ? searchText(db, q, limit, filter) : searchBoth(db, q, embedding, limit, filter);
-    return { results: hitsOf(db, q, taken, limit), meta };
+    return { results: hitsOf(db, q, taken, limit), meta: somethingPasses(db, filter) ? meta : {} };
   });
 }
 
@@ -539,7 +541,7 @@ export function fuse<T extends { turn: string }>(keyword: readonly T[], semantic
 export async function searchMultipleConcepts(concepts: string[], options: Omit<SearchOptions, 'mode'> = {}): Promise<MultiConceptResult[]> {
   const { limit = 10 } = options;
   const filter = rowFilterOf(options);
-  if (concepts.length === 0 || !somethingPasses(filter)) return [];
+  if (concepts.length === 0 || !somethingPasses(getSearchDb(), filter)) return [];
   const embeddings = await embedAll(concepts);
   return look((db) => {
     const q = analyzeQuery(db, concepts.join(' '));
@@ -565,7 +567,7 @@ export async function closestToConcepts(
   const { limit = 10 } = options;
   const filter = rowFilterOf(options);
   const listed = new Set(found.map(({ exchange }) => exchange.archivePath));
-  if (listed.size >= limit || concepts.length === 0 || !somethingPasses(filter)) return [];
+  if (listed.size >= limit || concepts.length === 0 || !somethingPasses(getSearchDb(), filter)) return [];
   const embedding = middleOf(await embedAll(concepts));
   return look((db) => {
     const q = analyzeQuery(db, concepts.join(' '));

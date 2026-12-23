@@ -14,7 +14,6 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { getIndexDir, privateDir } from '../dist/paths.js';
 import { ensureSchema } from '../dist/schema.js';
-import { hasTable } from '../dist/sql.js';
 import { convertVecTable, vecTableFill } from '../dist/vec-compact.js';
 import { findOldCode, VEC_SCALE_MIN_VERSION } from '../dist/vec-migrate-guard.js';
 import { embeddingToVecBlob, FACT_VEC_INT8_SCALE, FACT_VEC_TABLES, floatsOf, getVecQuant } from '../dist/vectors.js';

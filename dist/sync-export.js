@@ -172,6 +172,12 @@ export function exportForSync() {
                 console.error('sync-export: could not record this export locally (the next import will read the files in full):', messageOf(error));
             }
         }
+        if (!isSame && withheld.count > 0) {
+            // Whoever calls is told when the export changed, not at every session end: kinds and numbers, never which.
+            const kinds = Object.entries(withheld.by_reason).map(([reason, n]) => `${reason} ${n}`).join(', ');
+            console.error(`sync-export: left out ${withheld.count} active fact(s) an import refuses (${kinds})${kinds.includes('secret-')
+                ? ' — the credential-shaped ones are still active here: node scripts/redact-secret-facts.mjs lists them, --apply deactivates them' : ''}`);
+        }
         return {
             facts: meta.facts_count, domains: meta.domains_count, categories: meta.categories_count, relations: meta.relations_count,
             written, withheld: withheld.count, withheldByReason: withheld.by_reason,
@@ -181,13 +187,6 @@ export function exportForSync() {
         db.close();
     }
 }
-/** One line for a log: what went, what was written, and what stays here and why (kinds and numbers, never which). */
-export function describeExport({ facts, domains, relations, written, withheld, withheldByReason }) {
-    const went = written.length > 0 ? `${facts} facts, ${domains} domains, ${relations} relations (wrote ${written.join(', ')})` : `unchanged (${facts} facts)`;
-    if (withheld === 0)
-        return went;
-    const kinds = Object.entries(withheldByReason).map(([reason, n]) => `${reason} ${n}`).join(', ');
-    const what = kinds.includes('secret-')
-        ? ' — the credential-shaped ones are still active here: node scripts/redact-secret-facts.mjs lists them, --apply deactivates them' : '';
-    return `${went}; left out ${withheld} active fact(s) an import refuses (${kinds})${what}`;
-}
+/** One line for a log, at every session end: what went, what was written, and how much stays here. */
+export const describeExport = ({ facts, domains, relations, written, withheld }) => (written.length > 0 ? `${facts} facts, ${domains} domains, ${relations} relations (wrote ${written.join(', ')})` : `unchanged (${facts} facts) — nothing written`)
+    + (withheld > 0 ? `; left out ${withheld} active fact(s) an import refuses (by reason: withheld_facts in sync/meta.json)` : '');

@@ -2,10 +2,12 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { commandLineOf } from '../src/proc.js';
 import { sharedMode } from '../src/shared-mode.js';
+import { injectSocketPathIn } from '../src/version-guard.js';
 import { configDir, endAll, filesOf, installPlugin, serverLog, serversOf, Session, sessionEnv, shortDir } from './kit/sessions.js';
 
 // monotonicity-ok: a server that is killed, hangs, is updated or rebuilt had a test each; now one session lives through all of
@@ -63,9 +65,13 @@ describe('sessions and their shared server, as processes', () => {
     expect(new Set(one.messages.map((m) => m.id)).size).toBe(one.messages.length);
   }, 600_000);
 
-  it('a server clears the start lock of a relay that was killed, not that of a living one, and says who answers the prompt hooks', async () => {
+  it('a server clears the start lock of a relay that was killed, not that of a living one, and says whether it answers the prompt hooks, never who does', async () => {
     const config = configDir();
-    const one = await session(config).begin();
+    plugin.setVersion('1.0.0');
+    // The socket of the hooks is held by a program that is none of ours, then by nobody, so by this server, which another one finds there.
+    const stranger = net.createServer().listen(injectSocketPathIn(path.join(config, 'conversation-index'), '1.0.0')!);
+    const said = (): string[] => serverLog(config).match(/prompt injection: .*/g) ?? [];
+    const one = await session(config, { MEMORY_BANK_INJECT_RECLAIM_MS: '100' }).begin();
     const lock = filesOf(config, '.sock')[0].replace(/sock$/, 'lock');
     // Nobody has its pid any more, or a program that began after the lock was made. The clock was ahead once.
     for (const [pid, hours] of [[spawnSync(process.execPath, ['-e', '']).pid, 3], [process.pid, -24]]) {
@@ -74,13 +80,14 @@ describe('sessions and their shared server, as processes', () => {
       await until(() => expect(fs.existsSync(lock)).toBe(false));
     }
     fs.writeFileSync(lock, `${process.pid}`);
-    await until(() => expect(serverLog(config)).toContain('prompt injection: this server answers the hooks of this index dir'));
+    const [no, yes] = ['this server does not hold the inject socket of this index dir — when', 'this server answers the hooks of this index dir'].map((words) => expect.stringContaining(`injection: ${words}`));
+    await until(() => expect(said()).toEqual([no]));
+    stranger.close();
+    await until(() => expect(said()).toEqual([no, yes]));
     expect(fs.readFileSync(lock, 'utf8')).toBe(`${process.pid}`);
-    // Another server of this index dir says once that it does not answer them, and nothing about who does.
     const other = await session(config, { MEMORY_BANK_FACT_MODEL: 'another' }).begin();
-    await until(() => expect(serverLog(config)).toContain('prompt injection: this server does not hold the inject socket of this index dir'));
     await Promise.all([works(one), works(other)]);
-    expect(serverLog(config).match(/prompt injection:/g)).toHaveLength(2);
+    await until(() => expect(said()).toEqual([no, yes, said()[0]]));
   }, 600_000);
 
   it('answers while another process has the write lock, also to the other sessions', async () => {

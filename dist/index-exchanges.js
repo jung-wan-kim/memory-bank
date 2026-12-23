@@ -103,9 +103,11 @@ export function repointQueuedExchangeSources(db) {
     // A row that was indexed again under its old id is named rightly.
     const replacedBy = new Map(pairs.filter((pair) => !pair.back).map((pair) => [pair.old, pair.by]));
     const moved = (sources) => [...new Set(sources.map((id) => replacedBy.get(id) ?? id))];
-    const factSources = db.prepare(`SELECT id, source_exchange_ids AS sources FROM facts WHERE source_exchange_ids <> '[]'`);
-    const names = ({ sources }) => listOf(sources).some((id) => replacedBy.has(id));
-    const facts = [...factSources.iterate()].filter(names).map((fact) => fact.id);
+    const names = (sources) => listOf(sources).some((id) => replacedBy.has(id));
+    // Facts that were taken together have the same sources: there are ten times fewer lists than facts.
+    const lists = [...new Set(db.prepare('SELECT source_exchange_ids FROM facts WHERE source_exchange_ids IS NOT NULL').pluck().all())].filter(names);
+    const facts = lists.length === 0 ? []
+        : db.prepare('SELECT id FROM facts WHERE source_exchange_ids IN (SELECT value FROM json_each(?))').pluck().all(JSON.stringify(lists));
     const revisionSource = db.prepare('SELECT id, source_exchange_id AS source FROM fact_revisions WHERE source_exchange_id IS NOT NULL');
     const revisions = revisionSource.all().filter(({ source }) => replacedBy.has(source));
     return db.transaction(() => {
@@ -113,7 +115,7 @@ export function repointQueuedExchangeSources(db) {
         const write = db.prepare('UPDATE facts SET source_exchange_ids = ? WHERE id = ?');
         for (const id of facts) {
             const sources = read.get(id); // again: it may have changed since
-            if (sources && names({ sources }))
+            if (sources && names(sources))
                 write.run(JSON.stringify(moved(listOf(sources))), id);
         }
         const writeRevision = db.prepare('UPDATE fact_revisions SET source_exchange_id = ? WHERE id = ? AND source_exchange_id = ?');

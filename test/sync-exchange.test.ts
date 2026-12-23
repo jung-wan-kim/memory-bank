@@ -598,10 +598,12 @@ describe('what a session starts for it', () => {
       for (let i = 0; i < good; i++) insert(db, 'facts', fact(`g${i}`, `Rule ${i}`));
       for (let i = 0; i < refused; i++) insert(db, 'facts', fact(`t${i}`, `The bot is ${TOKEN}`));
       db.close();
-      const left = refused ? '; left out 1 active fact(s) an import refuses (secret-telegram-bot-token 1) — the credential-shaped ones' : '';
-      for (const went of [`${good} facts, 0 domains, 0 relations (wrote ${wrote})`, `unchanged (${good} facts)`]) {
-        const { status, out } = runNode('scripts/fact-extract-worker.js');
-        expect([status, out.split('sync-export: ')[1]]).toEqual([0, left ? expect.stringContaining(went + left) : `${went}\n`]);
+      const left = refused ? '; left out 1 active fact(s) an import refuses (by reason: withheld_facts in sync/meta.json)' : '';
+      for (const went of [`${good} facts, 0 domains, 0 relations (wrote ${wrote})`, `unchanged (${good} facts) — nothing written`]) {
+        const { status, out, err } = runNode('scripts/fact-extract-worker.js');
+        expect([status, out.split('sync-export: ')[1]]).toEqual([0, `${went}${left}\n`]);
+        const isTold = err.includes('sync-export: left out 1 active fact(s) an import refuses (secret-telegram-bot-token 1) — the credential-shaped ones');
+        expect(isTold).toBe(refused > 0 && !went.startsWith('unchanged'));
       }
       for (const name of ['sync', 'state']) expect(openTo(path.join(a.index, name)), name).toEqual([]);
 
@@ -645,7 +647,6 @@ describe('when others work at the same moment, or the process dies', () => {
     await explore({ processes: [{ pid: 1, run }], files, db, atEnd: (view) => { left = { files: view.files, db: view.db((d) => d.serialize()) }; } });
     return left!;
   }
-  const idsIn = (text: string | null, column = 'id'): string[] => (text ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line)[column]);
 
   it('an export is of one moment, a file is whole at every moment, and the next export puts right what two of them left', async () => {
     const start = emptyDb();

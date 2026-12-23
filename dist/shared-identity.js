@@ -58,8 +58,17 @@ const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 /** Which code is in a dist folder: a checkout and an installed copy have the same version number, and so do two builds. */
 export function distFingerprint(distDir) {
     const names = fs.readdirSync(distDir).filter((name) => name.endsWith('.js')).sort();
-    return sha256(JSON.stringify(names.map((name) => [name, sha256(fs.readFileSync(path.join(distDir, name)))])));
+    return sha256(JSON.stringify(names.map((name) => [name, digestOf(path.join(distDir, name))])));
 }
+/** A server asks every minute whether its code is still the same: a file whose state is the same is not read again. */
+function digestOf(file) {
+    const { ino, size, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
+    const state = [file, ino, size, mtimeNs, ctimeNs].join();
+    if (!digests.has(state))
+        digests.set(state, sha256(fs.readFileSync(file)));
+    return digests.get(state);
+}
+const digests = new Map();
 /** Equal for sessions that may share a server, and only for them. */
 export function sharedServerIdentity({ version, fingerprint, serverEnv }) {
     const env = Object.keys(serverEnv).sort().map((name) => [name, serverEnv[name]]);

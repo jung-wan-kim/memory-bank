@@ -18,7 +18,7 @@ import { buildPollutionWhere } from '../src/pollution-predicate.js';
 import { exchangeProjectKeys } from '../src/project-canon.js';
 import { NOISE_EXCHANGE_SQL } from '../src/search.js';
 import { forAll } from './kit/property.js';
-import { anyText, line, turn } from './kit/transcript.js';
+import { anyText, line } from './kit/transcript.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
 /** A text that marks such a turn, and texts that only look like it. */
