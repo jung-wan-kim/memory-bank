@@ -32,7 +32,7 @@ import { parseConversation } from '../src/parser.js';
 import { parseForIndex } from '../src/session-exclusion.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { everyList, forAll } from './kit/property.js';
-import { anyLine, endsIn, line, SESSION, turn } from './kit/transcript.js';
+import { anyLine, endsIn, line, queued, SESSION, turn } from './kit/transcript.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
 vi.setConfig({ testTimeout: 240_000, hookTimeout: 240_000 }); // on a busy machine: a test that is cut off goes on, and into the next one
@@ -88,19 +88,21 @@ function turnsOf(text: string, undated: string): object[] {
     next += 1 + endsIn(raw.replace(/\r$/, ''));
     let entry;
     try { entry = JSON.parse(raw); } catch { return []; }
-    if (!['user', 'assistant'].includes(entry?.type) || !entry.message) return [];
-    const { role, content } = entry.message;
+    const isQueued = entry?.type === 'attachment' && entry.attachment?.commandMode === 'prompt';
+    if (!isQueued && (!['user', 'assistant'].includes(entry?.type) || !entry.message)) return [];
+    const { role, content } = isQueued ? { role: 'user', content: entry.attachment.prompt } : entry.message;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content as Array<Record<string, any>>;
     const said = blocks.filter((b) => b.type === 'text' && b.text).map((b) => b.text).join('\n');
     const tools = blocks.filter((b) => role === 'assistant' && b.type === 'tool_use');
-    return said.trim() || tools.length > 0 ? [{ number, role, said, tools, entry }] : [];
+    return said.trim() || tools.length > 0 ? [{ number, role, said, tools, entry, isQueued }] : [];
   });
   const starts = messages.flatMap((m, i) => (m.role === 'user' ? [i] : []));
   return starts.flatMap((from, n) => {
     const [question, ...rest] = messages.slice(from, starts[n + 1]);
     const answers = rest.filter((m) => m.said.trim());
-    if (answers.length === 0) return [];
-    const [lineStart, lineEnd] = [question.number, rest.at(-1)!.number];
+    // One that came while the agent was at work counts without an answer too, and so does the one before it: the answer to both comes behind it.
+    if (answers.length === 0 && !question.isQueued && !messages[starts[n + 1]]?.isQueued) return [];
+    const [lineStart, lineEnd] = [question.number, (rest.at(-1) ?? question).number];
     const id = createHash('md5').update(`${ARCHIVED}:${lineStart}-${lineEnd}`).digest('hex');
     const tools = rest.flatMap(({ entry, tools: used }) => used.map(({ name, input }) => ({ name, input, timestamp: entry.timestamp ?? undated })));
     /** The last message that says it is right. */
@@ -131,7 +133,7 @@ const anyRecord = fc.tuple(anyLine, fc.record({
 const realOne = (name: string): string => fs.readFileSync(path.join(REPO, `test/fixtures/${name}-conversation.jsonl`), 'utf8');
 
 describe('the turns of a transcript', () => {
-  forAll('are the questions with an answer, the same ones from whichever turn on it is read', [
+  forAll('are the questions with an answer and those that came while the agent was at work, the same ones from whichever turn on it is read', [
     fc.array(anyRecord, { maxLength: 25 }), fc.nat(40),
   ], async (lines, cut) => {
     const text = lines.join('').slice(0, -cut || undefined); // the last line may still be written
@@ -158,6 +160,8 @@ describe('the turns of a transcript', () => {
     'another record': [(text) => `${JSON.stringify({ type: 'summary', summary: text })}\n`, false],
     'two blocks of a question': [(text) => line('user', [{ type: 'text', text: text.slice(0, 9) }, { type: 'text', text: text.slice(9) }]), false],
     'a line that is cut off': [(text) => line('user', text).slice(0, -5) + '\n', false],
+    'a message that came while the agent was at work': [(text) => queued(`please ${text} now`), true],
+    'a notice of a background task': [(text) => queued(text, 'task-notification'), false],
     'a question, with its letters escaped': [(text) => line('user', text).replace('INDEX', '\\u0049NDEX'), true],
   };
   const anyMarker = fc.record({ place: fc.constantFrom(...Object.keys(places)), marker: fc.constantFrom(...EXCLUSION_MARKERS), isWhole: fc.boolean() });

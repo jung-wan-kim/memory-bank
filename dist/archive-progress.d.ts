@@ -14,7 +14,7 @@ import type { ConversationExchange } from './types.js';
  * Raise it when other turns are taken from the same bytes, be it by the parser or by the rules for what is left out
  * (test/noise.test.ts knows when). Then no record counts, and every conversation is read again.
  */
-export declare const RECORD_VERSION = 2;
+export declare const RECORD_VERSION = 3;
 /** What a trigger of `exchanges` does when a turn is deleted (schema.ts). */
 export declare const FORGET_PROGRESS = "\n  UPDATE archive_progress SET source = NULL, version = CASE WHEN old.line_start < line THEN 0 ELSE version END\n  WHERE archive_path = old.archive_path;";
 export declare function ensureArchiveProgressTable(db: Database.Database): void;

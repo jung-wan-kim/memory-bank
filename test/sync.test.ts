@@ -67,7 +67,7 @@ import { summarizeConversations } from '../src/summaries.js';
 import { conversationSources, syncConversations } from '../src/sync.js';
 import { during, embedded } from './kit/embeddings.js';
 import { forAll } from './kit/property.js';
-import { line, turn } from './kit/transcript.js';
+import { line, queued, turn } from './kit/transcript.js';
 import { jsonLines, machine, putFile, REPO, type Machine } from './kit/world.js';
 
 vi.setConfig({ testTimeout: 240_000, hookTimeout: 240_000 }); // on a busy machine: a test that is cut off goes on, and into the next one
@@ -141,6 +141,7 @@ let made = 0;
 const CHANGES: Record<string, (t: Transcript) => void> = {
   'grows': ({ lines }) => { made++; lines.push(...turn(`${QUESTIONS[made % 5]} ${made}`, `answer ${made}`).split(/(?<=\n)/)); },
   'has half a line more': (t) => { CHANGES.grows(t); t.cut = 20; },
+  'is told more while the agent is at work': ({ lines }) => { lines.push(queued(`and also ${++made}`)); },
   // It is longer then, and what was the last answer is not there any more.
   'gets another end': (t) => { t.lines.splice(-1, 1, line('assistant', `another answer ${++made}`), line('assistant', 'and one more')); },
   // The first record is long, as in real ones: it says which conversation it is.
@@ -285,6 +286,24 @@ describe('the archive and the index', () => {
     }
   // Two agents have the same conversation, and each of them was looked at on its own.
   }, { runs: 60, examples: [[[{ what: 'is another one', place: 4, how: 'later' }, { what: 'is copied to the other agent', place: 4, how: '' }, { what: 'each file', place: 0, how: '' }], '', 'sync']] });
+});
+
+it('an index of a version that did not see what is said while the agent is at work gets it with the next sync', async () => {
+  newMachine();
+  const [{ file }] = newTranscripts();
+  put(file, line('user', 'review the draft') + line('assistant', 'I read it.') + queued('leave the cover out') + line('assistant', 'It is out.'));
+  await syncConversations(conversationSources());
+  const turns = () => query('SELECT line_start, line_end, user_message, assistant_message FROM exchanges ORDER BY line_start');
+  const [review, cover] = [{ line_start: 1, user_message: 'review the draft' }, { line_start: 3, line_end: 4, user_message: 'leave the cover out', assistant_message: 'It is out.' }];
+  expect(turns()).toEqual([{ ...review, line_end: 2, assistant_message: 'I read it.' }, cover]);
+
+  const db = new Database(m.dbFile);
+  const source = db.prepare('SELECT source FROM archive_progress').pluck().get();
+  db.exec(`DELETE FROM exchanges WHERE line_start = 3; UPDATE exchanges SET line_end = 4, assistant_message = 'I read it.' || char(10, 10) || 'It is out.'`);
+  db.prepare('UPDATE archive_progress SET version = 2, source = ?').run(source);
+  db.close();
+  await syncConversations(conversationSources());
+  expect(turns()).toEqual([{ ...review, line_end: 4, assistant_message: 'I read it.\n\nIt is out.' }, cover]); // what is there of a turn is not made less
 });
 
 /** What programs leave in the archive that are killed while they write there: versions up to 1.10, this one, and one that wrote a summary. */

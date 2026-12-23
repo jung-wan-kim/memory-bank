@@ -8,6 +8,9 @@ type Content = string | Array<Record<string, unknown>>;
 /** One message as a line of the file. */
 export const line = (role: Role, content: Content, extra: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ type: role, sessionId: SESSION, timestamp: '2026-10-01T00:00:00.000Z', message: { role, content }, ...extra })}\n`;
+/** A message that was sent while the agent was at work, as Claude Code writes it down. Of another `mode` than this it is a notice that nobody said. */
+export const queued = (prompt: Content, mode = 'prompt', extra: Record<string, unknown> = {}): string =>
+  `${JSON.stringify({ type: 'attachment', sessionId: SESSION, timestamp: '2026-10-01T00:00:00.000Z', attachment: { type: 'queued_command', prompt, commandMode: mode }, ...extra })}\n`;
 /** How many line ends the readline of this Node sees in the text of a line: U+2028 and U+2029 are some since Node 24. */
 export const endsIn = (text: string): number => text.match(Number.parseInt(process.versions.node) < 24 ? /\r/g : /[\r\u2028\u2029]/g)?.length ?? 0;
 /** A question and its answers. */
@@ -31,10 +34,11 @@ const block = fc.oneof(
 );
 const content = fc.oneof(anyText, fc.array(block, { maxLength: 4 }));
 /** What a transcript holds besides messages: other kinds of records, broken and empty lines. */
-const other = fc.constantFrom('\n', '{"type":"summary","summary":"s"}\n', '{"type":"user"}\n', '{"type":"assistant","message":null}\n', '{broken\n', 'null\n', '[]\n');
+const other = fc.constantFrom('\n', '{"type":"summary","summary":"s"}\n', '{"type":"user"}\n', '{"type":"assistant","message":null}\n', '{"type":"attachment"}\n', '{broken\n', 'null\n', '[]\n');
 export const anyLine: fc.Arbitrary<string> = fc.oneof(
   { weight: 4, arbitrary: content.map((c) => line('user', c)) },
   { weight: 6, arbitrary: content.map((c) => line('assistant', c)) },
+  { weight: 2, arbitrary: fc.tuple(content, fc.constantFrom('prompt', 'prompt', 'prompt', 'task-notification')).map(([c, mode]) => queued(c, mode)) },
   { weight: 2, arbitrary: other },
   { weight: 1, arbitrary: content.map((c) => line('assistant', c).replace('\n', '\r\n')) },
 );
