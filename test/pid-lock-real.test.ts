@@ -58,11 +58,11 @@ describe('the lock on a real disk', () => {
     expect(isFree).toEqual([true, false]);
   });
   it('that a process has which ended, and whose parent never asks for it, is free', async () => {
-    const parent = spawn('sh', ['-c', ': & echo $!; exec sleep 60']);
+    const parent = spawn('sh', ['-c', 'sleep 1 & echo $!; exec sleep 60']); // the shell would collect one that ends before it is replaced
     onTestFinished(() => { parent.kill(); });
     const lock = path.join(tempDir('lock'), 'l');
     fs.writeFileSync(lock, String((await once(parent.stdout, 'data'))[0]));
-    await vi.waitFor(() => expect(takeLock(lock).acquired).toBe(true));
+    await vi.waitFor(() => expect(takeLock(lock).acquired).toBe(true), { timeout: 10_000 });
   });
 
   it.each([false, true])('eight processes that find the same dead lock hold it one after the other (directory: %s)', async (directory) => {

@@ -685,7 +685,7 @@ describe('the answer of search_ontology', () => {
       offset = /`category_offset: (\d+)`/.exec(out)?.[1];
     }
     expect(shown.sort()).toEqual(all.filter((c) => contains(c.domain, wanted) && c.facts! > 0).map(({ id }) => id).sort());
-  }, { runs: 60 });
+  }, { runs: 200 });
 });
 
 it('a session of these workers is known by the beginning of its prompt: one beginning for each prompt, one prompt for each beginning', () => {

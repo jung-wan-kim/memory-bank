@@ -254,11 +254,11 @@ const V = EMBEDDING_VERSION;
 const isStale = (version: number): boolean => version < V || (version > V && version > 999); // one of a later release stays
 const anyRow = fc.record({
   text: fc.constantFrom('one', 'two', '하나 둘', `${WORKER_PROMPT_PREFIXES[0]} x`), kr: fc.constantFrom(null, '', '사실 하나'),
-  version: fc.constantFrom(0, V - 1, V, V + 1, 999, 1000, 700_000), vector: fc.boolean(), krVector: fc.boolean(), exact: fc.boolean(), active: fc.boolean(), half: fc.boolean(),
+  version: fc.constantFrom(0, V - 1, V, V + 1, 999, 1000, 700_000), vector: fc.nat(3).map(Boolean), krVector: fc.boolean(), exact: fc.nat(3).map(Boolean), active: fc.nat(3).map(Boolean), half: fc.boolean(),
 });
 /** What another process does while the model works on the `at`-th text: to the row it is of, or to another one. */
 const anyChange = fc.option(fc.record({
-  at: fc.nat(4), row: fc.option(fc.nat(5), { nil: undefined }), how: fc.constantFrom(...(['text', 'gone', 'later'] as const)),
+  at: fc.nat(4), row: fc.option(fc.nat(5), { nil: undefined, freq: 2 }), how: fc.constantFrom(...(['text', 'text', 'gone', 'later'] as const)),
 }), { nil: undefined, freq: 4 });
 interface Row { embedding_version: number; embedding: Buffer | null; is_active: number; [text: string]: unknown }
 
@@ -321,7 +321,7 @@ forAll('a run gives every turn and every active fact that needs one the vector o
   expect(new Map(ids.map((id) => [id, vectorsOf(id)]))).toEqual(goals);
   if (isTurns) expect(one(db, 'SELECT count(*) FROM exchanges WHERE last_indexed <> 5')).toBe(0);
   expect(log.filter((sql) => /^BEGIN(?! IMMEDIATE)/.test(sql))).toEqual([]);
-}, { runs: 200 });
+}, { runs: 600 });
 
 forAll('a prompt of a worker is known by its beginning, whatever characters are in it', [
   fc.string({ unit: 'grapheme', minLength: 1, maxLength: 5 }), fc.string({ unit: 'grapheme', maxLength: 5 }), fc.boolean(),
