@@ -1,0 +1,37 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; }
+    #s8-name { position: absolute; left: 112px; top: 128px; font-size: 248px; font-weight: 1000; letter-spacing: -0.05em; line-height: 1.1; white-space: nowrap; color: #0D0D0D; }
+    #s8-cmd { position: absolute; left: 0; top: 706px; width: 1200px; height: 118px; background: #0D0D0D; color: #fff; font: 400 52px/118px D2Mono; padding-left: 124px; white-space: pre; }
+    .s8-k { display: inline-block; width: 236px; font: 800 44px/118px Wanted; letter-spacing: -0.03em; vertical-align: top; }
+  </style>
+  <div id="root" data-composition-id="s8" data-width="1920" data-height="1080">
+    <canvas id="s8-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s8-n" class="clip" data-start="0.4" data-duration="5.6" data-track-index="2"><p id="s8-name">memory-bank</p></div>
+    <div id="s8-l" class="clip" data-start="1" data-duration="5" data-track-index="3"><p id="s8-l1" class="lead" style="left: 124px; top: 414px; font-size: 92px">물으면, 그 줄이 나온다</p></div>
+    <div id="s8-p" class="clip" data-start="1.5" data-duration="4.5" data-track-index="6"><p id="s8-p1" class="note" style="left: 126px; top: 556px; font-size: 60px; font-weight: 700; letter-spacing: -0.03em; color: #0D0D0D">Claude Code와 나눈 대화를 찾아 주는 플러그인</p></div>
+    <div id="s8-v" class="clip" data-start="1" data-duration="5" data-track-index="7"><p id="s8-v1" class="lead" style="left: auto; right: 116px; top: 414px; font-size: 92px">1.11.0</p></div>
+    <div id="s8-c" class="clip" data-start="2" data-duration="4" data-track-index="4"><div id="s8-cmd"><span class="s8-k">쓰고 있으면</span>/plugin update memory-bank</div></div>
+    <div id="s8-u" class="clip" data-start="2.5" data-duration="3.5" data-track-index="5"><p id="s8-u1" class="note" style="left: 124px; top: 852px; font-size: 54px; color: #0D0D0D"><span class="s8-k" style="line-height: 70px">처음이면</span>github.com/jung-wan-kim/memory-bank</p></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp } = FILM;
+      FILM.scene('s8', 6, (ctx, t) => {
+        const near = FILM.wallNear(), e = E.io3(prog(t, 0, .38));
+        if (e < 1) FILM.wall(ctx, FILM.zoom(0, near.pt, near.s, 1, [960, 540], [960, 540]), { mark: 1 });
+        const h = 1640 / FILM.heroAt.w * 22 * 1.32; ctx.fillStyle = C.Y; ctx.fillRect(lerp(130, 0, e), lerp(540 - h / 2 - 8, 0, e), lerp(1660, W, e), lerp(h, H, e)); // 자국이 화면을 채운다
+        if (e < .5) { ctx.globalAlpha = 1 - prog(e, 0, .5); ctx.fillStyle = C.K; ctx.font = FILM.disp(22 * 1640 / FILM.heroAt.w, 800); ctx.textAlign = 'center'; ctx.fillText(FILM.D.hero, 960, 540 + 8 * 1640 / FILM.heroAt.w); ctx.textAlign = 'left'; ctx.globalAlpha = 1; }
+        const i = E.out5(prog(t, 2.6, 3.2)), cap = E.in3(prog(t, 3.72, 4)), nud = t > 4 ? Math.sin((t - 4) * 42) * 10 * Math.exp(-(t - 4) * 14) : 0; // 펜이 눕고 뚜껑을 닫는다
+        if (t > 2.6) FILM.pen(ctx, lerp(2300, 1296, i) + nud, 765, .82, .0, cap > 0 ? cap : t > 3.6 ? 0 : null, .8, true);
+      }, (tl) => {
+        tl.fromTo('#s8-name', { clipPath: 'inset(-10% 100% -10% 0%)' }, { clipPath: 'inset(-10% -2% -10% 0%)', duration: .42, ease: 'power3.inOut' }, .4);
+        tl.fromTo('#s8-l1', { opacity: 0, filter: 'blur(8px)' }, { opacity: 1, filter: 'blur(0px)', duration: .16, ease: 'none' }, 1);
+        tl.fromTo('#s8-v1', { opacity: 0, filter: 'blur(8px)' }, { opacity: 1, filter: 'blur(0px)', duration: .16, ease: 'none' }, 1);
+        tl.fromTo('#s8-p1', { opacity: 0 }, { opacity: 1, duration: .16, ease: 'none' }, 1.5);
+        tl.fromTo('#s8-cmd', { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: .22, ease: 'power4.out' }, 2);
+        tl.fromTo('#s8-u1', { opacity: 0 }, { opacity: 1, duration: .16, ease: 'none' }, 2.5);
+      });
+    })();
+  </script>
+</template>

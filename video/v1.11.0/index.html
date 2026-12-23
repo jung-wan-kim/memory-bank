@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>memory-bank 1.11.0 — 그 한 줄</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face { font-family: Wanted; src: url("assets/fonts/WantedSans.woff2") format("woff2"); font-weight: 400 1000; }
+      @font-face { font-family: D2Mono; src: url("assets/fonts/D2Coding.woff2") format("woff2"); }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #D9DADB; }
+      #main { position: relative; width: 1920px; height: 1080px; overflow: hidden; font-family: Wanted; color: #0D0D0D; }
+      .cv { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; display: block; }
+      .strip { position: absolute; left: 0; width: 1920px; }
+      .strip .in { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 120px; background: #0D0D0D; color: #fff; white-space: nowrap; }
+      .strip b { font-weight: 900; letter-spacing: -0.045em; line-height: 1; }
+      .strip span { font-weight: 700; letter-spacing: -0.02em; color: #D9DADB; }
+      .lead { position: absolute; left: 100px; font-size: 88px; font-weight: 900; letter-spacing: -0.045em; line-height: 1.15; white-space: nowrap; }
+      .note { position: absolute; font-size: 36px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; color: #4A4B4C; white-space: nowrap; }
+      .tag { position: absolute; right: 120px; top: 49px; font-size: 52px; font-weight: 900; letter-spacing: -0.02em; line-height: 1; padding: 10px 22px 12px; background: #0D0D0D; color: #fff; }
+    </style>
+    <script src="assets/data.js"></script>
+    <script src="assets/film.js"></script>
+  </head>
+  <body>
+    <div id="main" data-composition-id="main" data-start="0" data-duration="60" data-width="1920" data-height="1080">
+      <div id="s1" data-composition-id="s1" data-composition-src="compositions/s1.html" data-start="0" data-duration="6" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s2" data-composition-id="s2" data-composition-src="compositions/s2.html" data-start="6" data-duration="6" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s3" data-composition-id="s3" data-composition-src="compositions/s3.html" data-start="12" data-duration="8" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s4" data-composition-id="s4" data-composition-src="compositions/s4.html" data-start="20" data-duration="14" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s5" data-composition-id="s5" data-composition-src="compositions/s5.html" data-start="34" data-duration="8" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s6" data-composition-id="s6" data-composition-src="compositions/s6.html" data-start="42" data-duration="8" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s7" data-composition-id="s7" data-composition-src="compositions/s7.html" data-start="50" data-duration="4" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s8" data-composition-id="s8" data-composition-src="compositions/s8.html" data-start="54" data-duration="6" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <!--AUDIO-->
+      <audio id="music" src="assets/audio/music.mp3" data-start="0" data-duration="60" data-track-index="20" data-volume="0.58"></audio>
+      <audio id="fx00-marker1" src="assets/audio/marker1.mp3" data-start="0.000" data-duration="0.992" data-media-start="0.007" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx01-pullback" src="assets/audio/pullback.mp3" data-start="1.848" data-duration="1.151" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx02-stripB" src="assets/audio/stripB.mp3" data-start="3.676" data-duration="0.133" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx03-tick" src="assets/audio/tick.mp3" data-start="4.513" data-duration="0.480" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx04-keys" src="assets/audio/keys.mp3" data-start="6.080" data-duration="0.740" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx05-whip" src="assets/audio/whip.mp3" data-start="7.083" data-duration="0.181" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx06-stripD" src="assets/audio/stripD.mp3" data-start="7.784" data-duration="0.229" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx07-tick" src="assets/audio/tick.mp3" data-start="8.043" data-duration="0.480" data-track-index="21" data-volume="0.85"></audio>
+      <audio id="fx08-tick" src="assets/audio/tick.mp3" data-start="8.493" data-duration="0.480" data-track-index="22" data-volume="0.85"></audio>
+      <audio id="fx09-dive2" src="assets/audio/dive2.mp3" data-start="9.635" data-duration="0.513" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx10-tick" src="assets/audio/tick.mp3" data-start="10.223" data-duration="0.480" data-track-index="21" data-volume="0.9"></audio>
+      <audio id="fx11-tick" src="assets/audio/tick.mp3" data-start="10.353" data-duration="0.480" data-track-index="22" data-volume="0.9"></audio>
+      <audio id="fx12-tick" src="assets/audio/tick.mp3" data-start="10.483" data-duration="0.480" data-track-index="23" data-volume="0.9"></audio>
+      <audio id="fx13-tick" src="assets/audio/tick.mp3" data-start="10.613" data-duration="0.480" data-track-index="24" data-volume="1"></audio>
+      <audio id="fx14-riser" src="assets/audio/riser.mp3" data-start="11.430" data-duration="1.068" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx15-impact" src="assets/audio/impact.mp3" data-start="12.011" data-duration="0.720" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx16-cards" src="assets/audio/cards.mp3" data-start="11.627" data-duration="1.124" data-track-index="23" data-volume="1"></audio>
+      <audio id="fx17-dive2" src="assets/audio/dive2.mp3" data-start="14.235" data-duration="0.513" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx18-marker3" src="assets/audio/marker3.mp3" data-start="14.844" data-duration="1.200" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx19-stripB" src="assets/audio/stripB.mp3" data-start="15.556" data-duration="0.133" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx20-whip" src="assets/audio/whip.mp3" data-start="17.163" data-duration="0.181" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx21-tick" src="assets/audio/tick.mp3" data-start="17.443" data-duration="0.480" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx22-thud" src="assets/audio/thud.mp3" data-start="17.683" data-duration="0.448" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx23-marker1" src="assets/audio/marker1.mp3" data-start="18.393" data-duration="0.999" data-track-index="21" data-volume="0.75"></audio>
+      <audio id="fx24-whip" src="assets/audio/whip.mp3" data-start="20.023" data-duration="0.181" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx25-whirr" src="assets/audio/whirr.mp3" data-start="20.500" data-duration="1.950" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx26-tapeB" src="assets/audio/tapeB.mp3" data-start="22.930" data-duration="0.284" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx27-stripD" src="assets/audio/stripD.mp3" data-start="23.174" data-duration="0.229" data-track-index="22" data-volume="0.7"></audio>
+      <audio id="fx28-grains" src="assets/audio/grains.mp3" data-start="23.271" data-duration="2.000" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx29-tick" src="assets/audio/tick.mp3" data-start="25.213" data-duration="0.480" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx30-stripD" src="assets/audio/stripD.mp3" data-start="26.004" data-duration="0.229" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx31-tapeA" src="assets/audio/tapeA.mp3" data-start="26.749" data-duration="0.413" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx32-tapeB" src="assets/audio/tapeB.mp3" data-start="27.225" data-duration="0.284" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx33-tapeA" src="assets/audio/tapeA.mp3" data-start="27.499" data-duration="0.413" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx34-tapeB" src="assets/audio/tapeB.mp3" data-start="27.975" data-duration="0.284" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx35-tapeC" src="assets/audio/tapeC.mp3" data-start="28.408" data-duration="0.474" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx36-whip" src="assets/audio/whip.mp3" data-start="29.913" data-duration="0.181" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx37-strain" src="assets/audio/strain.mp3" data-start="30.352" data-duration="0.961" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx38-block" src="assets/audio/block.mp3" data-start="31.128" data-duration="0.265" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx39-tick" src="assets/audio/tick.mp3" data-start="31.443" data-duration="0.480" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx40-strain" src="assets/audio/strain.mp3" data-start="31.982" data-duration="0.961" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx41-block" src="assets/audio/block.mp3" data-start="32.618" data-duration="0.265" data-track-index="22" data-volume="0.55"></audio>
+      <audio id="fx42-dive2" src="assets/audio/dive2.mp3" data-start="33.555" data-duration="0.513" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx43-grains" src="assets/audio/grains.mp3" data-start="34.071" data-duration="2.660" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx44-stripB" src="assets/audio/stripB.mp3" data-start="37.036" data-duration="0.133" data-track-index="21" data-volume="0.9"></audio>
+      <audio id="fx45-cutter" src="assets/audio/cutter.mp3" data-start="37.693" data-duration="0.731" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx46-thud" src="assets/audio/thud.mp3" data-start="38.683" data-duration="0.448" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx47-marker1" src="assets/audio/marker1.mp3" data-start="39.033" data-duration="0.999" data-track-index="22" data-volume="0.8"></audio>
+      <audio id="fx48-tick" src="assets/audio/tick.mp3" data-start="39.613" data-duration="0.480" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx49-cards" src="assets/audio/cards.mp3" data-start="39.607" data-duration="1.124" data-track-index="23" data-volume="0.6"></audio>
+      <audio id="fx50-swarm" src="assets/audio/swarm.mp3" data-start="42.150" data-duration="3.950" data-track-index="21" data-volume="1" data-fade-out="1.5"></audio>
+      <audio id="fx51-stripB" src="assets/audio/stripB.mp3" data-start="42.576" data-duration="0.133" data-track-index="22" data-volume="0.8"></audio>
+      <audio id="fx52-pins" src="assets/audio/pins.mp3" data-start="44.300" data-duration="1.840" data-track-index="22" data-volume="1"></audio>
+      <audio id="fx53-block" src="assets/audio/block.mp3" data-start="46.348" data-duration="0.265" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx54-stripD" src="assets/audio/stripD.mp3" data-start="46.524" data-duration="0.229" data-track-index="22" data-volume="0.7"></audio>
+      <audio id="fx55-stripD" src="assets/audio/stripD.mp3" data-start="48.124" data-duration="0.229" data-track-index="21" data-volume="0.9"></audio>
+      <audio id="fx56-cards" src="assets/audio/cards.mp3" data-start="47.457" data-duration="1.124" data-track-index="22" data-volume="0.75"></audio>
+      <audio id="fx57-marker3" src="assets/audio/marker3.mp3" data-start="48.834" data-duration="1.200" data-track-index="21" data-volume="0.8"></audio>
+      <audio id="fx58-cards" src="assets/audio/cards.mp3" data-start="49.307" data-duration="1.124" data-track-index="22" data-volume="0.7"></audio>
+      <audio id="fx59-stripB" src="assets/audio/stripB.mp3" data-start="50.076" data-duration="0.133" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx60-dive2" src="assets/audio/dive2.mp3" data-start="51.715" data-duration="0.513" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx61-divein" src="assets/audio/divein.mp3" data-start="51.315" data-duration="0.908" data-track-index="22" data-volume="0.8"></audio>
+      <audio id="fx62-marker1" src="assets/audio/marker1.mp3" data-start="52.453" data-duration="0.999" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx63-flood" src="assets/audio/flood.mp3" data-start="53.908" data-duration="1.016" data-track-index="21" data-volume="1"></audio>
+      <audio id="fx64-impact" src="assets/audio/impact.mp3" data-start="54.041" data-duration="0.720" data-track-index="22" data-volume="0.6"></audio>
+      <audio id="fx65-stripD" src="assets/audio/stripD.mp3" data-start="56.024" data-duration="0.229" data-track-index="21" data-volume="0.9"></audio>
+      <audio id="fx66-whip" src="assets/audio/whip.mp3" data-start="56.763" data-duration="0.181" data-track-index="21" data-volume="0.7"></audio>
+      <audio id="fx67-cap" src="assets/audio/cap.mp3" data-start="57.858" data-duration="0.301" data-track-index="21" data-volume="1"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

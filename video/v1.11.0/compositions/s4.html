@@ -1,0 +1,61 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s4" data-width="1920" data-height="1080">
+    <canvas id="s4-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s4-q" class="clip" data-start="0" data-duration="5.95" data-track-index="2"><div id="s4-q-in">
+      <p id="s4-q1" class="lead" style="left: 120px; top: 92px; font-size: 100px">새로 한 말을 색인하는 시간</p>
+      </div></div>
+    <div id="s4-c" class="clip" data-start="0" data-duration="3.1" data-track-index="4"><p id="s4-c1" class="note" style="left: 124px; top: 232px; font-size: 54px">370MB 대화에서 잰 중앙값</p></div>
+    <div id="s4-d" class="clip" data-start="3.1" data-duration="2.85" data-track-index="4"><p id="s4-d1" class="note" style="left: 124px; top: 232px; font-size: 54px">몇 초 뒤 다른 세션에서 찾힌다. 1.10.0은 다음 세션부터 찾혔다</p></div>
+    <div id="s4-f" class="clip" data-start="3.15" data-duration="2.8" data-track-index="3"><p id="s4-f1" class="lead" style="left: 120px; top: 906px; font-size: 84px">옛 버전이 한 번 하는 동안</p></div>
+    <div id="s4-l" class="clip" data-start="6" data-duration="3.86" data-track-index="2"><p class="lead" style="left: 60px; top: 40px; font-size: 80px">100배 넘게 빨라진 일 다섯 가지</p></div>
+    <div id="s4-w" class="clip" data-start="11.4" data-duration="2.2" data-track-index="2"><p id="s4-w1" class="lead" style="left: 120px; top: 168px; font-size: 92px">새 질문을 찾는 시간은 거의 그대로다</p></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp, num } = FILM;
+      const ROW = [['같은 태그 다시 붙이기', '38ms', 389], ['새로 한 말 색인하기', '1,951ms', 272, '최대'], ['같은 통계 다시 보기', '213ms', 197], ['같은 도메인 다시 보기', '41ms', 150], ['같은 분류표 다시 보기', '181ms', 119]];
+      const T = { go: .5, snap: 3, fill: 3.25, full: 3.25 + 272 * .0072, rows: 6, last: 10 }, SNAP = (i) => 7 + i * .375;
+      const split = (ctx, edge, y, h, draw) => { // 막대 위의 글자는 희게, 밖의 글자는 검게
+        ctx.save(); ctx.beginPath(); ctx.rect(edge, y - 20, W, h + 40); ctx.clip(); draw(C.K); ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(0, y - 20, edge, h + 40); ctx.clip(); draw(C.P); ctx.restore();
+      };
+      const racer = (ctx, t) => {
+        const X0 = 120, FW = W - X0, y = 400, h = 380, grow = Math.max(0, Math.min(t - T.go, 1.951)), old = t < T.snap, snap = E.in2(prog(t, T.snap, T.snap + .1)), w = lerp(FW * grow / 1.951, FW * 7.2 / 1951, snap), done = snap >= 1;
+        if (!old) { ctx.fillStyle = 'rgba(13,13,13,.09)'; ctx.fillRect(X0, y, FW, h); }
+        ctx.fillStyle = old ? C.K : C.Y; ctx.fillRect(X0, y - (done ? 24 : 0), w, h + (done ? 48 : 0)); if (done) { ctx.fillStyle = C.K; ctx.fillRect(X0 + w, y - 24, 4, h + 48); }
+        const runs = Math.min(272, Math.floor((t - T.fill) / .0072)); if (runs > 0) { ctx.fillStyle = C.Y; for (let i = 0; i < runs; i++) ctx.fillRect(X0 + i * FW / 272, y, 4.6, h); }
+        if (t > T.fill) { const pop = 1 + .12 * (t >= T.full ? Math.exp(-(t - T.full) * 9) : 0); ctx.save(); ctx.translate(1040, 1000); ctx.scale(pop, pop); ctx.fillStyle = C.K; ctx.font = FILM.disp(190, 1000); ctx.fillText(`${Math.max(1, runs)}번`, 0, 0); ctx.restore(); }
+        split(ctx, old ? X0 + w : 0, y, h, (c) => { ctx.fillStyle = c; ctx.font = FILM.disp(60, 800); ctx.fillText(old ? '1.10.0' : '1.11.0', 170, y + 88); if (old && t < T.go) return; ctx.font = FILM.disp(250, 1000); ctx.fillText(old ? `${num(grow * 1000)}ms` : '7.2ms', 160, y + 318); });
+      };
+      const rows = (ctx, t, dy) => ROW.forEach(([name, a, x, most], i) => {
+        const y = 170 + i * 180 + dy, h = 164, p = E.in3(prog(t, SNAP(i) - .1, SNAP(i))), X0 = 60, w = lerp(W - X0, (W - X0) / x, p), done = p >= 1, hit = E.expo(prog(t, SNAP(i), SNAP(i) + .22)), i0 = E.out5(prog(t, T.rows + i * .03, T.rows + .22 + i * .03)); if (y > H || y + h < 0) return;
+        ctx.fillStyle = p > 0 ? C.Y : C.K; ctx.fillRect(X0, y, w * i0, h); if (done) { ctx.fillStyle = C.K; ctx.fillRect(X0 + w, y, 4, h); }
+        split(ctx, p > 0 ? 0 : X0 + w * i0, y, h, (c) => { ctx.fillStyle = c; ctx.font = FILM.disp(80, 800); ctx.textAlign = 'left'; ctx.fillText(name, 106, y + 111); });
+        ctx.textAlign = 'right';
+        if (p <= 0) { ctx.save(); ctx.beginPath(); ctx.rect(X0, y, w * i0, h); ctx.clip(); ctx.fillStyle = C.P; ctx.font = FILM.disp(80, 800); ctx.fillText(a, 1860, y + 111); ctx.restore(); }
+        else if (done) { ctx.fillStyle = C.K; ctx.save(); ctx.translate(1860, y + 136); ctx.scale(lerp(1.32, 1, hit), lerp(1.32, 1, hit)); ctx.font = FILM.disp(154, 1000); ctx.fillText(`${x}배`, 0, 0); if (most) { const w = ctx.measureText(`${x}배`).width; ctx.font = FILM.disp(66, 800); ctx.fillText(most, -w - 22, -4); } ctx.restore(); }
+        ctx.textAlign = 'left';
+      });
+      FILM.scene('s4', 14, (ctx, t) => {
+        ctx.fillStyle = C.G; ctx.fillRect(0, 0, W, H);
+        if (t < T.rows) { ctx.save(); ctx.translate(W * (1 - E.out5(prog(t, -.07, .32))), 0); racer(ctx, t); ctx.restore(); return; }
+        if (t < T.last + .1) { const at = (q) => E.io3(prog(q, 9.84, 10.02)), k = at(t); FILM.blur(ctx, t, k > 0 && k < 1 ? 16 : 1, .024, (c, q) => { const kk = at(q); c.fillStyle = C.G; c.fillRect(0, 0, W, H); rows(c, q, -H * kk); c.fillStyle = C.K; c.fillRect(0, 380 + H * (1 - kk), W, 330); }); if (k < 1) return; }
+        // 여섯째: 새 질문 검색은 44ms 가 40ms 가 됐을 뿐이다. 두 번 밀지만 두 번째에는 줄지 않는다
+        const u = t - T.last, open = E.io3(prog(u, 3.55, 3.95)), y = lerp(380, 0, open), h = lerp(330, H, open), push = (a, b, d) => (u < b ? prog(u, a, b) * d * (1 + .45 * Math.sin(t * 92)) : 0);
+        const spring = u >= 2.75 ? 26 * Math.exp(-(u - 2.75) * 13) * Math.cos((u - 2.75) * 46) : 0, w = lerp(W, W * 40 / 44, u >= 1 ? E.back(prog(u, 1, 1.22), 2.6) : 0) - push(.56, 1, 30) - push(2.15, 2.75, 26) - spring;
+        ctx.fillStyle = C.G; ctx.fillRect(0, 0, W, H); ctx.fillStyle = C.K; ctx.fillRect(0, y, lerp(w, W, open), h); if (open > .5) return;
+        ctx.globalAlpha = 1 - prog(open, 0, .4); ctx.fillStyle = C.P; ctx.font = FILM.disp(118, 900); ctx.fillText('새 질문 검색', 120, 588); ctx.textAlign = 'right'; ctx.fillText(u < 1.02 ? '44ms' : '40ms', Math.min(w, W) - 70, 588); ctx.textAlign = 'left';
+        if (u > 1.25) { ctx.fillStyle = C.K; ctx.font = FILM.disp(250, 1000); ctx.fillText('1.1배', 108, 966); }
+        ctx.globalAlpha = 1;
+      }, (tl) => {
+        const u0 = E.out5(.07 / .39); // 막대와 같은 움직임으로 함께 들어온다
+        tl.fromTo('#s4-q-in', { x: 1920 * (1 - u0) }, { x: 0, duration: .32, ease: (p) => (E.out5((.07 + .32 * p) / .39) - u0) / (1 - u0) }, 0);
+        tl.fromTo('#s4-c1', { x: 1920 * (1 - u0) }, { x: 0, duration: .32, ease: (p) => (E.out5((.07 + .32 * p) / .39) - u0) / (1 - u0) }, 0);
+        tl.fromTo('#s4-d1', { opacity: 0 }, { opacity: 1, duration: .12, ease: 'none' }, 3.1);
+        tl.fromTo('#s4-f1', { clipPath: 'inset(-10% 100% -10% 0%)' }, { clipPath: 'inset(-10% 0% -10% 0%)', duration: .2, ease: 'power3.out' }, 3.15);
+        tl.fromTo('#s4-w1', { opacity: 0, filter: 'blur(8px)' }, { opacity: 1, filter: 'blur(0px)', duration: .16, ease: 'none' }, 11.4);
+        tl.to('#s4-w1', { opacity: 0, duration: .1, ease: 'none' }, 13.48);
+      });
+    })();
+  </script>
+</template>

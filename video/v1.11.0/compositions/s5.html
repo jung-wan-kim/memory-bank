@@ -1,0 +1,42 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s5" data-width="1920" data-height="1080">
+    <canvas id="s5-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s5-same" class="clip" data-start="5" data-duration="3" data-track-index="2">
+      <p id="s5-s1" class="lead" style="left: 1042px; top: 652px; font-size: 78px">쓰던 도구 11개는 그대로</p>
+    </div>
+    <div id="s5-how" class="clip" data-start="5.6" data-duration="2.4" data-track-index="3"><p id="s5-h1" class="note" style="left: 1046px; top: 792px; font-size: 54px">두 버전에 같은 입력 311개를 넣었다<br />뜻하지 않은 차이 0건</p></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp, num } = FILM, X = 960;
+      FILM.scene('s5', 8, (ctx, t) => {
+        const K = FILM.code, col = Math.floor(FILM.D.code.start / K.rows), row = FILM.D.code.start % K.rows, s1 = FILM.codeFar, pt = [col * K.cw + 20, row * K.lh];
+        const p1 = [pt[0] * s1, pt[1] * s1], cut = 4;
+        const camAt = (q) => FILM.zoom(E.io2(prog(q, .2, 3.05)), pt, 40, s1, [860, 520], p1);
+        const label = (c, ink, n, v) => { c.fillStyle = ink; c.font = FILM.disp(52, 800); c.fillText(v, 1046, 372); c.font = FILM.disp(180, 1000); c.fillText(`${n}줄`, 1036, 548); };
+        const moving = t > .2 && t < 3.05;
+        FILM.blur(ctx, t, moving ? 7 : 1, .022, (c, q) => { // 코드 한 줄에서 67,750줄 전부로
+          c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = C.K; c.fillRect(0, 0, W, H);
+          const ink = { ink: '#EDEEEF' }; if (q < cut) FILM.codeWall(c, 'old', camAt(q), ink); else { const k = prog(q, cut, cut + .3); if (k < 1) FILM.codeWall(c, 'old', camAt(9), { ...ink, to: 31, alpha: 1 - k }); FILM.codeWall(c, 'neu', camAt(9), { ...ink, to: 31, alpha: k }); }
+          c.setTransform(1, 0, 0, 1, 0, 0);
+        });
+        const seen = (() => { const m = camAt(t), over = (c, half, end) => Math.max(0, Math.min(end, c + half) - Math.max(0, c - half)); return t >= 3.05 ? 67750 : Math.min(67750, Math.round(over(m.cx, W / 2 / m.s, 62 * K.cw) / K.cw * over(m.cy, H / 2 / m.s, K.rows * K.lh) / K.lh)); })();
+        const panel = (c) => { c.fillStyle = C.K; c.fillRect(996, 296, 864, 306); label(c, C.P, num(seen), '1.10.0의 코드'); };
+        if (t < cut) { if (t > .16) { ctx.globalAlpha = prog(t, .16, .3); panel(ctx); ctx.globalAlpha = 1; } return; }
+        // 자른다. 오른쪽 절반이 떨어진다
+        ctx.fillStyle = C.G; ctx.fillRect(X, 0, X, H); FILM.half(ctx, t);
+        const d = Math.max(0, t - cut - .07), y = .5 * 5600 * d * d;
+        if (y < H * 1.5) {
+          ctx.save(); ctx.translate(X, y); ctx.rotate(Math.min(.09, d * d * .32)); ctx.beginPath(); ctx.rect(0, 0, X, H); ctx.clip(); ctx.fillStyle = C.K; ctx.fillRect(0, 0, X, H); ctx.translate(-X, 0);
+          const cam = camAt(9), m = ctx.getTransform(); fallen ||= (() => { const o = document.createElement('canvas'); o.width = W; o.height = H; FILM.codeWall(o.getContext('2d'), 'old', cam, { ink: '#EDEEEF', from: 31 }); return o; })(); ctx.setTransform(m); ctx.drawImage(fallen, 0, 0); panel(ctx); ctx.restore();
+        }
+        const f = prog(t, cut, cut + .06), g = 1 - prog(t, cut + .1, cut + .3); if (g > 0) { ctx.fillStyle = C.Y; ctx.globalAlpha = g; ctx.fillRect(X - 6, 0, 12, H * f); ctx.globalAlpha = 1; }
+      }, (tl) => {
+        tl.fromTo('#s5-s1', { opacity: 0, filter: 'blur(8px)' }, { opacity: 1, filter: 'blur(0px)', duration: .16, ease: 'none' }, 5);
+        tl.fromTo('#s5-h1', { opacity: 0 }, { opacity: 1, duration: .16, ease: 'none' }, 5.6);
+      });
+      let fallen = null;
+    })();
+  </script>
+</template>

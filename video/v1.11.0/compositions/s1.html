@@ -1,0 +1,27 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s1" data-width="1920" data-height="1080">
+    <canvas id="s1-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s1-ask" class="clip strip" data-start="3.6" data-duration="2.4" data-track-index="2" style="top: 405px; height: 270px">
+      <div id="s1-ask-in" class="in"><b style="font-size: 156px">그 말, 어디서 했더라?</b><span id="s1-n" style="font-size: 62px; line-height: 1.28; text-align: right">AI와 나눈<br />문답 2,214건</span></div>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const { prog, E, lerp } = FILM;
+      FILM.scene('s1', 6, (ctx, t) => {
+        const near = FILM.wallNear(), far = FILM.wallFar();
+        const at = (q) => { const u = E.io2(prog(q, 1.3, 3.45)); return [u, FILM.zoom(u, near.pt, near.s, far.s, [960, 540], far.at)]; };
+        const mark = lerp(.3, 1, E.out3(prog(t, 0, .45))), moving = t > 1.3 && t < 3.45;
+        FILM.blur(ctx, t, moving ? 9 : 1, .022, (c, q) => {
+          const [u, cam] = at(q); FILM.wall(c, cam, { mark, glow: prog(u, .55, .8) * (1 - prog(q, 3.05, 3.5)), dim: lerp(1, .62, u) });
+        });
+        const e = E.in3(prog(t, .55, 1.15)); // 다 긋고 펜이 빠진다
+        if (e < 1) FILM.pen(ctx, 140 + 1640 * mark + e * 420, 552 + e * 640, 1.25, .62, null, 1 + e);
+      }, (tl) => {
+        tl.fromTo('#s1-ask-in', { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: .2, ease: 'power4.out' }, 3.6);
+        tl.fromTo('#s1-n', { opacity: 0 }, { opacity: 1, duration: .12, ease: 'none' }, 4.5);
+      });
+    })();
+  </script>
+</template>

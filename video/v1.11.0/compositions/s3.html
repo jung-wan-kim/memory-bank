@@ -1,0 +1,69 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s3" data-width="1920" data-height="1080">
+    <canvas id="s3-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s3-a" class="clip" data-start="0" data-duration="2.1" data-track-index="2">
+      <p class="lead" style="top: 126px; font-size: 64px">1.11.0</p><p class="lead" style="top: 236px">100번 물으면</p><p class="lead" style="top: 772px">답이 보인다</p>
+      <p class="note" style="left: 102px; top: 926px; font-size: 54px">질의 282건으로 잰 비율</p>
+    </div>
+    <div id="s3-ver" class="clip tag" data-start="2.9" data-duration="2.2" data-track-index="2">1.11.0</div>
+    <div id="s3-yes" class="clip strip" data-start="3.48" data-duration="1.74" data-track-index="3" style="top: 866px; height: 214px">
+      <div id="s3-yes-in" class="in"><b style="font-size: 96px">답이 든 그 줄을 보여 준다</b></div>
+    </div>
+    <div id="s3-t" class="clip" data-start="5.3" data-duration="2.7" data-track-index="2"><p id="s3-t1" class="lead" style="left: 800px; top: 96px; font-size: 84px">정답 하나당 AI가 읽는 글</p></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp } = FILM, UNIT = 36, TALL = UNIT * 345676 / 12864;
+      const S = { x: 812, y: 1010 - UNIT, w: 560 }, B = { x: 120, w: 560, y: 1010 - TALL };
+      FILM.scene('s3', 8, (ctx, t) => {
+        const g = FILM.grid, h = FILM.gridHero, end = FILM.gridEnd(), hr = FILM.heroIn('out11');
+        if (t < 2.55) { // 78장이 뒤집혀 노래진다. 그중 하나로 뛰어든다
+          const front = (i) => .05 + (i % 10) * .062 + Math.floor(i / 10) * .012;
+          FILM.blur(ctx, t, t > 2 ? 10 : 1, .02, (c, q) => {
+            const u = E.in2(prog(q, 2, 2.55)), cam = FILM.zoom(u, h, end.s, 1.02, end.at, [960, 540]);
+            c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = C.G; c.fillRect(0, 0, W, H);
+            for (let i = 0; i < 100; i++) {
+              const X = (i % 10) * g.cw, Y = Math.floor(i / 10) * g.ch, x = (X - cam.cx) * cam.s + W / 2, y = (Y - cam.cy) * cam.s + H / 2; if (x > W || y > H || x + W * cam.s < 0 || y + H * cam.s < 0) continue;
+              const f = prog(q, front(i), front(i) + .2), lit = FILM.lit78.has(i), k = lit && !FILM.lit4.has(i) ? Math.abs(Math.cos(Math.PI * f)) : 1, yes = lit && (f > .5 || FILM.lit4.has(i));
+              c.setTransform(cam.s * k, 0, 0, cam.s, x + W * cam.s * (1 - k) / 2, y);
+              if (yes) { c.fillStyle = C.Y; c.fillRect(0, 0, W, H); c.globalAlpha = 1 - prog(u, .3, .9); c.fillStyle = C.K; c.fillRect(180, 400, 1560, 240); c.globalAlpha = 1; }
+              else FILM.sheet(c, 'out10', { paper: f > 0 ? C.P : '#2C2D2E', letters: 0, bars: 1, barInk: f > 0 ? '#B9BBBD' : '#6B6D6F' });
+            }
+            c.setTransform(1, 0, 0, 1, 0, 0);
+          });
+          if (t < 1.05) FILM.pen(ctx, lerp(620, 2100, E.io2(prog(t, 0, .85))), lerp(300, 640, prog(t, 0, .85)), 1.15, .62, null, 1.2);
+          if (t < 2.1) { ctx.globalAlpha = 1 - prog(t, 2, 2.1); const n = String(Math.round(lerp(4, 78, E.out3(prog(t, .03, .78))))); ctx.fillStyle = C.K; ctx.font = FILM.disp(356, 1000); ctx.fillText(n, 96, 648); const w = ctx.measureText(n).width; ctx.font = FILM.disp(104, 900); ctx.fillText('번', 96 + w + 10, 648); ctx.globalAlpha = 1; }
+          return;
+        }
+        if (t < 5.42) { // 노란 화면이 그 줄의 머리로 줄어들고, 펜이 그 줄을 긋는다. 그리고 가까이 간다
+          const e = E.io3(prog(t, 2.55, 2.86)), pull = E.io2(prog(t, 2.86, 3.26)), z = E.io3(prog(t, 3.3, 3.95)), s = lerp(1, 1.55, z), cx = hr.x + hr.w / 2, cy = hr.y + hr.h / 2, bar = E.out5(prog(t, 2.72, 3)) * (1 - prog(t, 5.1, 5.2)), dy = 130;
+          const px = lerp(cx, 960, z), py = lerp(cy + dy, 562, z), o = E.io3(prog(t, 5.1, 5.42));
+          ctx.fillStyle = C.G; ctx.fillRect(0, 0, W, H); ctx.save();
+          if (o > 0) { const x0 = lerp(0, S.x, o), y0 = lerp(0, S.y, o), w = lerp(W, S.w, o), hh = lerp(H, UNIT, o); ctx.beginPath(); ctx.rect(x0, y0, w, hh); ctx.clip(); ctx.translate(x0, y0); ctx.scale(w / W, hh / H); }
+          ctx.save(); ctx.fillStyle = C.P; ctx.fillRect(0, 0, W, H); ctx.translate(px, py); ctx.scale(s, s); ctx.translate(-cx, -cy);
+          ctx.fillStyle = C.P; ctx.fillRect(0, 0, W, H);
+          if (e < 1) { ctx.fillStyle = C.Y; ctx.fillRect(lerp(0, hr.x, e), lerp(-dy, hr.y, e), lerp(W, hr.w * .04, e), lerp(H, hr.h, e)); } else FILM.stroke(ctx, hr.x, hr.y, hr.w, hr.h, Math.max(.04, pull));
+          FILM.sheet(ctx, 'out11', { paper: 'rgba(0,0,0,0)', letters: prog(t, 2.62, 2.85) * (1 - prog(o, .2, .6)), bars: prog(o, .3, .8), barInk: C.K }); ctx.restore(); ctx.restore();
+          if (bar > 0) { ctx.save(); ctx.translate(0, -170 * (1 - bar)); ctx.fillStyle = C.K; ctx.fillRect(0, 0, W, 170); ctx.fillStyle = C.P; ctx.font = FILM.mono(44); let x = 120; for (const ch of 'memory-bank search "금요일 배포 해도 되나?"') { ctx.fillText(ch, x, 104); x += (ch.charCodeAt(0) > 0x2E7F ? 1 : .5) * 44; } ctx.restore(); }
+          if (t > 2.66 && t < 3.85) { const a = E.out3(prog(t, 2.66, 2.88)), b = E.in3(prog(t, 3.3, 3.85)), tx = px + (hr.x + hr.w * Math.max(.04, pull) - cx) * s, ty = py + (hr.y + hr.h * .55 - cy) * s; FILM.pen(ctx, tx + 620 * (1 - a) + 520 * b, ty + 620 * (1 - a) + 640 * b, 1.1, .62, null, 1 + (1 - a) + b); }
+          return;
+        }
+        // 정답 하나에 읽던 글: 높이의 비가 실제 글자 수의 비다
+        ctx.fillStyle = C.G; ctx.fillRect(0, 0, W, H);
+        const lines = (x, y0, w, y1, dy, yel) => { for (let y = y1 - 9, i = 0; y >= y0 - .5; y -= 9, i++) { const r = FILM.rng(i * 7 + 3)(); ctx.fillStyle = i === yel ? C.Y : C.K; ctx.fillRect(x, y + dy, i === yel ? w : w * (.72 + .28 * r), 6); } };
+        const d = prog(t, 5.5, 5.72), fall = -H * (1 - E.in2(d)), sq = t > 5.72 ? Math.sin((t - 5.72) * 38) * 7 * Math.exp(-(t - 5.72) * 13) : 0;
+        ctx.fillStyle = 'rgba(13,13,13,.14)'; ctx.fillRect(0, 1010, W, 6);
+        if (d > 0) lines(B.x, B.y, B.w, 1010, fall + sq, -1);
+        lines(S.x, S.y, S.w, 1010, d >= 1 ? -Math.abs(Math.sin((t - 5.72) * 20)) * 16 * Math.exp(-(t - 5.72) * 9) : 0, 2);
+        ctx.fillStyle = C.K; ctx.font = FILM.disp(188, 1000); const a = E.expo(prog(t, 5.42, 5.6)); ctx.globalAlpha = a; ctx.fillText('12,864자', 800, 930); ctx.font = FILM.disp(48, 800); ctx.fillText('1.11.0', 808, 752); ctx.globalAlpha = 1;
+        if (t > 5.74) { ctx.fillStyle = C.M; ctx.font = FILM.disp(48, 800); ctx.fillText('1.10.0', 808, 316); ctx.fillStyle = C.K; ctx.font = FILM.disp(188, 1000); ctx.fillText('345,676자', 800, 494); }
+        if (t > 6.5) { const p = E.out3(prog(t, 6.5, 6.8)); ctx.font = FILM.disp(84, 900); const s = '27분의 1', w = ctx.measureText(s).width; FILM.stroke(ctx, 1440, 566, w, 104, p, 3); ctx.save(); ctx.beginPath(); ctx.rect(1420, 540, (w + 60) * p, 160); ctx.clip(); ctx.fillStyle = C.K; ctx.fillText(s, 1440, 648); ctx.restore(); }
+      }, (tl) => {
+        tl.fromTo('#s3-yes-in', { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: .2, ease: 'power4.out' }, 3.48);
+        tl.to('#s3-yes-in', { clipPath: 'inset(0% 0% 0% 100%)', duration: .12, ease: 'power3.in' }, 5.1);
+        tl.fromTo('#s3-t1', { opacity: 0, filter: 'blur(8px)' }, { opacity: 1, filter: 'blur(0px)', duration: .16, ease: 'none' }, 5.3);
+      });
+    })();
+  </script>
+</template>

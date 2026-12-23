@@ -6,6 +6,10 @@
 
 ## What's New in v1.11.0
 
+[![The same question asked of 1.10.0, which finds the conversation but not the answer, and of 1.11.0, which shows the line with the answer](docs/release-1.11.0.gif)](video/v1.11.0/out/memory-bank-1.11.0.mp4)
+
+The same question, asked of 1.10.0 and of 1.11.0. The [one-minute film](video/v1.11.0/out/memory-bank-1.11.0.mp4) (in Korean, with sound) goes on to speed, code and bugs. Where each of its numbers comes from: [video/v1.11.0/SPEC.md](video/v1.11.0/SPEC.md)
+
 - **Search answers with the passage and its line.** Every turn is cut into ~200-character passages that are searched by their words (Korean words with any particle), and one score combines them with the vector of the turn. On 282 queries made from a real index the right turn comes first in 61% (was 29%), and the answer itself is in the text of the reply in 78% (was 4%): [docs/bench/2026-12-22-passages.md](docs/bench/2026-12-22-passages.md)
 - **What one session says is found by the others seconds later.** The shared server follows the transcript of every session that sends a prompt and indexes its words in about 7 ms per turn, 110-272 times faster than the sync that did it before. A question is read within two seconds, and so is a finished answer, or within 20 after a long silence; the turn of an agent that works on is read again when it has taken twice as long. The vectors follow when it has been quiet for 15 minutes
 - **Less to wait for and to run.** Seven programs at session start became two (CPU 855 -> 181 ms), the embedding model loads in a fifth of the time and with 500 MB less memory. Operation by operation, with what did not get faster: [docs/bench/2026-12-23-speed.md](docs/bench/2026-12-23-speed.md)

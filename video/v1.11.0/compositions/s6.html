@@ -1,0 +1,56 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s6" data-width="1920" data-height="1080">
+    <canvas id="s6-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s6-x" class="clip" data-start="0" data-duration="0.34" data-track-index="4"><div id="s6-x1"><p class="lead" style="left: 1042px; top: 652px; font-size: 78px">쓰던 도구 11개는 그대로</p><p class="note" style="left: 1046px; top: 792px; font-size: 54px">두 버전에 같은 입력 311개를 넣었다<br />뜻하지 않은 차이 0건</p></div></div>
+    <div id="s6-a" class="clip strip" data-start="0.5" data-duration="4.24" data-track-index="2" style="top: 0; height: 200px"><div id="s6-a-in" class="in"><b style="font-size: 100px">일부러 버그를 1,153번 넣어 봤다</b></div></div>
+    <div id="s6-b" class="clip strip" data-start="4.5" data-duration="1.84" data-track-index="4" style="top: 0; height: 200px"><div id="s6-b-in" class="in"><b style="font-size: 100px">1,153번 모두 테스트가 잡았다</b></div></div>
+    <div id="s6-c" class="clip strip" data-start="6.1" data-duration="1.9" data-track-index="3" style="top: 0; height: 200px"><div id="s6-c-in" class="in"><b style="font-size: 100px">코드가 잘못 믿던 조건 331개도 고쳤다</b></div></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp } = FILM, N = 1153, COLS = 48, ROWS = 24, G = { x: 28, y: 226, w: 38, h: 34.4 };
+      const r = FILM.rng(77), bugs = Array.from({ length: N }, (_, i) => ({ sx: r() * 940, sy: r() * H, bx: r() * W, by: 240 + r() * 800, a: [r() * 7, r() * 7, r() * 7, r() * 7], f: [.7 + r() * 1.3, .9 + r() * 1.6, .7 + r() * 1.3, .9 + r() * 1.6], d: r() * .55, z: .8 + r() * .5 }));
+      const roam = (b, t) => [b.bx + 90 * Math.sin(b.f[0] * t * 2 + b.a[0]) + 46 * Math.sin(b.f[1] * t * 4.1 + b.a[1]), b.by + 70 * Math.sin(b.f[2] * t * 2 + b.a[2]) + 40 * Math.sin(b.f[3] * t * 4.1 + b.a[3])];
+      { // 칸은 훑을 때 가까운 벌레에게 준다
+        const s = bugs.slice(0, N - 1).map((b) => [b, ...roam(b, 3.2)]).sort((p, q) => p[1] - q[1]);
+        for (let c = 0; c < COLS; c++) s.slice(c * ROWS, (c + 1) * ROWS).sort((p, q) => p[2] - q[2]).forEach(([b], k) => { b.c = c; b.r = k; });
+        const last = bugs[N - 1]; last.c = COLS; last.r = 17; last.last = 1;
+      }
+      const scan = (t) => lerp(-60, 1900, prog(t, 2.3, 4.1)), cell = (b) => [G.x + (b.c + .5) * G.w, G.y + (b.r + .5) * G.h];
+      const hitAt = (b) => (b.last ? 4.5 : 2.3 + 1.8 * (cell(b)[0] + 60) / 1960);
+      const lastPos = (t) => { const e = E.io2(prog(t, 2.9, 3.9)); return [lerp(300, 1500, e) + 210 * Math.sin(t * 5.2), 640 + 230 * Math.sin(t * 3.9 + 1)]; };
+      const bug = (ctx, x, y, a, z, t, k) => { // 다리 여섯. k 는 다리가 움직이는 정도
+        ctx.save(); ctx.translate(x, y); ctx.rotate(a); ctx.scale(z, z); ctx.strokeStyle = C.K; ctx.lineWidth = 2.2; ctx.beginPath();
+        for (let i = -1; i <= 1; i++) { const s = Math.sin(t * 46 + i * 2.1) * 3 * k; ctx.moveTo(i * 5 - s * .4, -3); ctx.lineTo(i * 7 + s, -11); ctx.moveTo(i * 5 + s * .4, 3); ctx.lineTo(i * 7 - s, 11); }
+        ctx.stroke(); ctx.fillStyle = C.K; ctx.beginPath(); ctx.ellipse(0, 0, 9, 5.4, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.arc(10, 0, 3.6, 0, 7); ctx.fill(); ctx.restore();
+      };
+      FILM.scene('s6', 8, (ctx, t) => {
+        ctx.fillStyle = C.G; ctx.fillRect(0, 0, W, H);
+        const out = E.in3(prog(t, .02, .36)); if (t < .34) FILM.half(ctx, 9, 1000 * E.in2(prog(t, 0, .32)));
+        for (const b of bugs) {
+          const h = hitAt(b), p = E.out5(prog(t, h, h + .16)), [cx, cy] = cell(b), go = E.out3(prog(t, .12 + b.d, 1.1 + b.d)); if (go <= 0) continue;
+          const where = (q) => { const [x, y] = b.last ? lastPos(q) : roam(b, q), g = E.out3(prog(q, .12 + b.d, 1.1 + b.d)); return [lerp(b.sx, x, g), lerp(b.sy, y, g)]; };
+          const [x, y] = where(Math.min(t, h)), [x2, y2] = where(Math.min(t, h) - .03), a = Math.atan2(y - y2, x - x2);
+          const gone = E.in2(prog(t, 6 + cx * .0001, 6.16 + cx * .0001)); if (gone >= 1) continue;
+          if (p > 0) { ctx.fillStyle = C.Y; const g = lerp(.3, 1, p) * (1 - gone), w = (G.w - 3) * g, h2 = (G.h - 3) * g; ctx.fillRect(cx - w / 2, cy - h2 / 2, w, h2); }
+          const big = b.last && t > 3.85 ? lerp(1, 2.6, E.out3(prog(t, 3.85, 4.05))) * lerp(1, .42, p) : b.last ? 1.1 : lerp(b.z, 1, p);
+          bug(ctx, lerp(x, cx, p), lerp(y, cy, p), lerp(a, 0, p), big * (1 - gone), t, p > 0 ? 0 : 1);
+        }
+        if (t > 6.15) for (let i = 0; i < 331; i++) { // 흰 장 331장이 깔리고, 펜이 지나가면 그 밑의 버그가 드러났다가 사라진다
+          const c = i % 26, w = Math.floor(i / 26), x = 28 + (c + .5) * 71.7, y = 228 + (w + .5) * 63.4, g = E.back(prog(t, 6.18 + (c + w) * .008, 6.34 + (c + w) * .008), 1.2); if (g <= 0) continue;
+          const at = 6.75 + .65 * (x + 60) / 2020, f = prog(t, at, at + .14), k = Math.abs(Math.cos(Math.PI * f)) * g; ctx.save(); ctx.translate(x, y); ctx.scale(k, g); ctx.fillStyle = f > .5 ? C.Y : C.P; ctx.fillRect(-33.5, -29.5, 67, 59);
+          const fixed = E.in2(prog(t, at + .32, at + .5)); if (f <= .5 || fixed > 0) { ctx.globalAlpha = f <= .5 ? 1 : fixed; ctx.fillStyle = f <= .5 ? '#C4C6C8' : C.K; for (let j = 0; j < 4; j++) ctx.fillRect(-25, -19 + j * 11, 30 + ((i * 7 + j * 13) % 21), 4); } ctx.restore(); if (f > .5 && fixed < 1) bug(ctx, x, y, 0, 1.75 * k * (1 - fixed), t, 0);
+        }
+        if (out < 1) { ctx.save(); ctx.translate(-970 * out, 0); ctx.fillStyle = C.K; ctx.fillRect(0, 0, 960, H); ctx.beginPath(); ctx.rect(0, 0, 960, H); ctx.clip(); const m = ctx.getTransform(); left ||= (() => { const o = document.createElement('canvas'); o.width = W; o.height = H; const s = FILM.codeFar; FILM.codeWall(o.getContext('2d'), 'neu', { s, cx: W / 2 / s, cy: H / 2 / s }, { ink: '#EDEEEF', to: 31 }); return o; })(); ctx.setTransform(m); ctx.drawImage(left, 0, 0); ctx.restore(); }
+        const sx = scan(t); if (t > 2.25 && t < 4.2) FILM.pen(ctx, sx + 14, 640, 1.15, .62, null, 1.2);
+        if (t > 6.7 && t < 7.5) FILM.pen(ctx, lerp(-60, 1960, prog(t, 6.75, 7.4)) + 14, 660, 1.15, .62, null, 1.2);
+        if (t > 4.12 && t < 5.2) { const [lx, ly] = lastPos(4.5), e = E.in3(prog(t, 4.12, 4.48)), o = E.in3(prog(t, 4.6, 5.2)); FILM.pen(ctx, lerp(2050, lx, e) + 700 * o, lerp(1150, ly, e) + 700 * o, 1.15, .62, null, 1.4 - .4 * e); }
+      }, (tl) => {
+        tl.fromTo('#s6-x1', { x: 0 }, { x: 1000, duration: .32, ease: 'power1.in' }, 0);
+        for (const [k, at] of [['a', .5], ['b', 4.5], ['c', 6.1]]) tl.fromTo(`#s6-${k}-in`, { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: .2, ease: 'power4.out' }, at);
+      });
+      let left = null;
+    })();
+  </script>
+</template>

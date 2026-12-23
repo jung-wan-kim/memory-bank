@@ -1,0 +1,24 @@
+<template>
+  <style>#root { position: absolute; inset: 0; }</style>
+  <div id="root" data-composition-id="s7" data-width="1920" data-height="1080">
+    <canvas id="s7-cv" class="cv" width="1920" height="1080"></canvas>
+    <div id="s7-ask" class="clip strip" data-start="0" data-duration="1.5" data-track-index="2" style="top: 405px; height: 270px"><div id="s7-ask-in" class="in"><b style="font-size: 156px">금요일 배포 해도 되나?</b></div></div>
+  </div>
+  <script>
+    (() => {
+      const { C, W, H, prog, E, lerp } = FILM;
+      FILM.scene('s7', 4, (ctx, t) => {
+        const near = FILM.wallNear(), far = FILM.wallFar();
+        const camAt = (q) => FILM.zoom(1 - E.io2(prog(q, 1.3, 2.48)), near.pt, near.s, far.s, [960, 540], far.at);
+        const mark = E.out3(prog(t, 2.52, 2.92)), moving = t > 1.3 && t < 2.48;
+        FILM.blur(ctx, t, moving ? 9 : 1, .022, (c, q) => { const u = E.io2(prog(q, 1.3, 2.48)); FILM.wall(c, camAt(q), { mark, glow: prog(q, 1.24, 1.34) * (1 - prog(u, .55, .85)), dim: lerp(.62, 1, u) }); });
+        for (let c = 0; c < 62 && t < .5; c++) { const p = E.out3(prog(t, c * .0045, c * .0045 + .16)); if (p < 1) { ctx.fillStyle = C.Y; ctx.fillRect(c * 31 + 31 * p, 0, 31.5 * (1 - p), H); } } // 노란 칸이 흰 장으로 넘어간다
+        const e = E.out3(prog(t, 2.2, 2.5)), o = E.in3(prog(t, 3.05, 3.6));
+        if (t > 2.2 && o < 1) FILM.pen(ctx, 140 + 1640 * mark + (1 - e) * 500 + o * 420, 552 + (1 - e) * 640 + o * 640, 1.25, .62, null, 1 + (1 - e) + o);
+      }, (tl) => {
+        tl.fromTo('#s7-ask-in', { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: .2, ease: 'power4.out' }, .02);
+        tl.to('#s7-ask-in', { clipPath: 'inset(0% 0% 0% 100%)', duration: .16, ease: 'power3.in' }, 1.3);
+      });
+    })();
+  </script>
+</template>

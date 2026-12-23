@@ -1,0 +1,382 @@
+{
+ "made_with": "ElevenLabs",
+ "music": {
+  "model": "music_v2_5",
+  "seed": 3,
+  "composition_plan": {
+   "chunks": [
+    {
+     "text": "[Intro]",
+     "duration_ms": 12000,
+     "positive_styles": [
+      "120 BPM",
+      "4/4",
+      "instrumental",
+      "no vocals",
+      "playful organic electronica",
+      "marimba and plucked nylon guitar carry the melody in the foreground",
+      "dry handclaps",
+      "light tight kick",
+      "fingered electric bass",
+      "pencil taps and paper flicks as percussion",
+      "bright close-miked mix",
+      "F major",
+      "sparse",
+      "one curious four-note motif repeated with gaps",
+      "soft ticking on the off beats",
+      "tension grows in the last two bars"
+     ],
+     "negative_styles": [
+      "vocals",
+      "singing",
+      "spoken word",
+      "sub bass",
+      "808",
+      "heavy kick",
+      "dark techno",
+      "ambient drone",
+      "EDM supersaw",
+      "cinematic orchestra",
+      "corporate ukulele",
+      "whistling",
+      "fade in",
+      "fade out",
+      "tempo change",
+      "full drum kit"
+     ],
+     "context_adherence": "high"
+    },
+    {
+     "text": "[Drop]",
+     "duration_ms": 16000,
+     "positive_styles": [
+      "120 BPM",
+      "4/4",
+      "instrumental",
+      "no vocals",
+      "playful organic electronica",
+      "marimba and plucked nylon guitar carry the melody in the foreground",
+      "dry handclaps",
+      "light tight kick",
+      "fingered electric bass",
+      "pencil taps and paper flicks as percussion",
+      "bright close-miked mix",
+      "F major",
+      "full band enters on the downbeat",
+      "the motif answered in full",
+      "joyful",
+      "hard accent on every beat",
+      "constant high energy"
+     ],
+     "negative_styles": [
+      "vocals",
+      "singing",
+      "spoken word",
+      "sub bass",
+      "808",
+      "heavy kick",
+      "dark techno",
+      "ambient drone",
+      "EDM supersaw",
+      "cinematic orchestra",
+      "corporate ukulele",
+      "whistling",
+      "fade in",
+      "fade out",
+      "tempo change",
+      "breakdown",
+      "sparse"
+     ],
+     "context_adherence": "high"
+    },
+    {
+     "text": "[Break]",
+     "duration_ms": 4000,
+     "positive_styles": [
+      "120 BPM",
+      "4/4",
+      "instrumental",
+      "no vocals",
+      "playful organic electronica",
+      "marimba and plucked nylon guitar carry the melody in the foreground",
+      "dry handclaps",
+      "light tight kick",
+      "fingered electric bass",
+      "pencil taps and paper flicks as percussion",
+      "bright close-miked mix",
+      "F major",
+      "full stop",
+      "one dry woodblock and silence",
+      "comic pause",
+      "short drum fill at the very end"
+     ],
+     "negative_styles": [
+      "vocals",
+      "singing",
+      "spoken word",
+      "sub bass",
+      "808",
+      "heavy kick",
+      "dark techno",
+      "ambient drone",
+      "EDM supersaw",
+      "cinematic orchestra",
+      "corporate ukulele",
+      "whistling",
+      "fade in",
+      "fade out",
+      "tempo change",
+      "bass",
+      "melody"
+     ],
+     "context_adherence": "high"
+    },
+    {
+     "text": "[Drop]",
+     "duration_ms": 16000,
+     "positive_styles": [
+      "120 BPM",
+      "4/4",
+      "instrumental",
+      "no vocals",
+      "playful organic electronica",
+      "marimba and plucked nylon guitar carry the melody in the foreground",
+      "dry handclaps",
+      "light tight kick",
+      "fingered electric bass",
+      "pencil taps and paper flicks as percussion",
+      "bright close-miked mix",
+      "F major",
+      "full band returns louder on the downbeat",
+      "busy shaker and hi-hat ratchets",
+      "constant high energy",
+      "driving"
+     ],
+     "negative_styles": [
+      "vocals",
+      "singing",
+      "spoken word",
+      "sub bass",
+      "808",
+      "heavy kick",
+      "dark techno",
+      "ambient drone",
+      "EDM supersaw",
+      "cinematic orchestra",
+      "corporate ukulele",
+      "whistling",
+      "fade in",
+      "fade out",
+      "tempo change",
+      "breakdown",
+      "sparse",
+      "quiet"
+     ],
+     "context_adherence": "high"
+    },
+    {
+     "text": "[Outro]",
+     "duration_ms": 10000,
+     "positive_styles": [
+      "120 BPM",
+      "4/4",
+      "instrumental",
+      "no vocals",
+      "playful organic electronica",
+      "marimba and plucked nylon guitar carry the melody in the foreground",
+      "dry handclaps",
+      "light tight kick",
+      "fingered electric bass",
+      "pencil taps and paper flicks as percussion",
+      "bright close-miked mix",
+      "F major",
+      "the opening four-note motif returns clearly",
+      "warm resolution",
+      "last ringing chord ends cleanly"
+     ],
+     "negative_styles": [
+      "vocals",
+      "singing",
+      "spoken word",
+      "sub bass",
+      "808",
+      "heavy kick",
+      "dark techno",
+      "ambient drone",
+      "EDM supersaw",
+      "cinematic orchestra",
+      "corporate ukulele",
+      "whistling",
+      "fade in",
+      "fade out",
+      "tempo change",
+      "new melody"
+     ],
+     "context_adherence": "high"
+    }
+   ]
+  },
+  "edit": "마디(2초) 단위로 다시 이었다: 0~32초, 32~36초, 40~52초, 0~4초, 52~58초. 6~12초는 700Hz 저역 통과, 28~31초는 무음, 130Hz 아래를 덜었다."
+ },
+ "effects": {
+  "model": "eleven_text_to_sound_v2",
+  "items": [
+   {
+    "file": "marker1.mp3",
+    "seconds": 1.0,
+    "prompt_influence": 0.6,
+    "text": "A thick felt-tip highlighter pen drawing one fast straight line on paper, close-up, dry squeaky felt stroke, single stroke, no music"
+   },
+   {
+    "file": "pullback.mp3",
+    "seconds": 2.5,
+    "prompt_influence": 0.4,
+    "text": "Long airy whoosh receding away into the distance with hundreds of loose paper pages fluttering, smooth, no impact at the end"
+   },
+   {
+    "file": "divein.mp3",
+    "seconds": 1.6,
+    "prompt_influence": 0.4,
+    "text": "Fast smooth whoosh approaching the listener and stopping close, airy, with light paper flutter, no impact"
+   },
+   {
+    "file": "stripB.mp3",
+    "seconds": 0.6,
+    "prompt_influence": 0.6,
+    "text": "A cardboard card snapped down on a table once, tight dry snap, close-up"
+   },
+   {
+    "file": "keys.mp3",
+    "seconds": 1.2,
+    "prompt_influence": 0.5,
+    "text": "Quick soft typing on a quiet laptop keyboard, about ten light key presses, close-up, no room noise"
+   },
+   {
+    "file": "thud.mp3",
+    "seconds": 1.0,
+    "prompt_influence": 0.5,
+    "text": "A huge heavy stack of paper dropping on the floor, one deep dull thud with a puff of air"
+   },
+   {
+    "file": "riser.mp3",
+    "seconds": 2.0,
+    "prompt_influence": 0.4,
+    "text": "Short tense riser, tightening airy noise sweep with fast ticking that speeds up, ends abruptly, no impact"
+   },
+   {
+    "file": "impact.mp3",
+    "seconds": 1.6,
+    "prompt_influence": 0.5,
+    "text": "Clean modern cinematic hit, tight low boom with a crisp paper snap on top, short tail, no reverb wash"
+   },
+   {
+    "file": "cards.mp3",
+    "seconds": 1.4,
+    "prompt_influence": 0.5,
+    "text": "Dozens of playing cards flipping over very rapidly in a cascade, crisp paper flicks, fast wave from left to right"
+   },
+   {
+    "file": "whirr.mp3",
+    "seconds": 2.2,
+    "prompt_influence": 0.5,
+    "text": "Small mechanical stopwatch motor running, fast tiny ratchet clicks at a constant rate, close-up, dry, no music"
+   },
+   {
+    "file": "tick.mp3",
+    "seconds": 0.5,
+    "prompt_influence": 0.6,
+    "text": "One single tiny crisp mechanical click, very short, dry, close-up"
+   },
+   {
+    "file": "tapeA.mp3",
+    "seconds": 0.7,
+    "prompt_influence": 0.6,
+    "text": "Steel tape measure retracting very fast and snapping shut once, sharp metallic zip and clack, close-up"
+   },
+   {
+    "file": "tapeB.mp3",
+    "seconds": 0.7,
+    "prompt_influence": 0.6,
+    "text": "Metal tape measure blade snapping back into its case, short zip then hard clack, dry"
+   },
+   {
+    "file": "tapeC.mp3",
+    "seconds": 0.7,
+    "prompt_influence": 0.6,
+    "text": "Quick retractable tape snap, very short zip ending in a solid metal click"
+   },
+   {
+    "file": "strain.mp3",
+    "seconds": 1.2,
+    "prompt_influence": 0.5,
+    "text": "Heavy wooden drawer that is stuck, one effortful creak, then a tiny disappointing knock, comic, dry"
+   },
+   {
+    "file": "grains.mp3",
+    "seconds": 3.4,
+    "prompt_influence": 0.4,
+    "text": "Thousands of tiny mechanical switches clicking open one after another, starting with a few and growing into a dense rustling wave"
+   },
+   {
+    "file": "cutter.mp3",
+    "seconds": 1.4,
+    "prompt_influence": 0.5,
+    "text": "Industrial paper guillotine cutter slicing through a thick stack of paper once, sharp metal shear and heavy clunk"
+   },
+   {
+    "file": "swarm.mp3",
+    "seconds": 4.6,
+    "prompt_influence": 0.5,
+    "text": "Swarm of many small insects scurrying on dry paper, light skittering legs, busy, close-up, no buzzing"
+   },
+   {
+    "file": "pins.mp3",
+    "seconds": 2.2,
+    "prompt_influence": 0.5,
+    "text": "Rapid sequence of small pins being pressed into a cork board one after another, fast regular dry ticks speeding up, ending with one firm click"
+   },
+   {
+    "file": "flood.mp3",
+    "seconds": 1.4,
+    "prompt_influence": 0.4,
+    "text": "Bright airy swoosh opening up wide, clean and warm, ends softly"
+   },
+   {
+    "file": "cap.mp3",
+    "seconds": 0.6,
+    "prompt_influence": 0.6,
+    "text": "Plastic cap of a felt marker pushed on, one satisfying click, close-up, dry"
+   },
+   {
+    "file": "stripD.mp3",
+    "seconds": 0.7,
+    "prompt_influence": 0.5,
+    "text": "One loud snap of a thick paper strip pulled tight, sharp and dry, close microphone"
+   },
+   {
+    "file": "dive2.mp3",
+    "seconds": 1.4,
+    "prompt_influence": 0.5,
+    "text": "Fast bright airy whoosh passing by, high frequency air only, no low rumble, no impact"
+   },
+   {
+    "file": "whip.mp3",
+    "seconds": 0.8,
+    "prompt_influence": 0.5,
+    "text": "Very short fast swish of a thin card through the air, light and bright, no low rumble"
+   },
+   {
+    "file": "marker3.mp3",
+    "seconds": 1.2,
+    "prompt_influence": 0.5,
+    "text": "Felt highlighter pen dragged firmly across paper in one long confident stroke, loud squeaky friction, close microphone"
+   },
+   {
+    "file": "block.mp3",
+    "seconds": 0.5,
+    "prompt_influence": 0.6,
+    "text": "One dry wooden block knock, short, comic, close-up"
+   }
+  ]
+ }
+}

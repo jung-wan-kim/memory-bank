@@ -173,9 +173,9 @@ describe('in the whole source', () => {
     expect(DETACHED.filter((program) => !fs.existsSync(path.join(REPO, program)))).toEqual([]);
   });
 
-  it('every file is text, which a search and a comparison show, unless it is a picture, a film or a font', () => {
+  it('every file is text, which a search and a comparison show, unless it is a picture, a film, a sound or a font', () => {
     const names = execFileSync('git', ['-C', REPO, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0')
-      .filter((name) => name && fs.existsSync(path.join(REPO, name)) && !/\.(png|jpe?g|gif|ico|webp|mp4|mov|woff2?|ttf|pdf)$/i.test(name));
+      .filter((name) => name && fs.existsSync(path.join(REPO, name)) && !/\.(png|jpe?g|gif|ico|webp|mp4|mov|mp3|woff2?|ttf|pdf)$/i.test(name));
     const isText = (bytes: Buffer): boolean => isUtf8(bytes) && !bytes.includes(0);
     expect(names.length).toBeGreaterThan(200);
     expect(names.filter((name) => !isText(fs.readFileSync(path.join(REPO, name))))).toEqual([]);
