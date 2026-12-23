@@ -14,7 +14,7 @@ import { ACCESS_DENIED_MESSAGE, resolveReadableConversation } from '../src/read-
 import { closestToConcepts, formatMultiConceptResults, formatResults, searchConversationsDetailed, searchMultipleConcepts, searchResultsToJson } from '../src/search.js';
 import { formatConversationAsHTML, formatConversationAsMarkdown, readConversationRange, type ConversationRangeOptions } from '../src/show.js';
 import { forAll } from './kit/property.js';
-import { anyText, anyTranscript, line, type Role } from './kit/transcript.js';
+import { anyText, anyTranscript, endsIn, line, type Role } from './kit/transcript.js';
 import { machine, REPO, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -95,7 +95,7 @@ forAll('any range is read to its end by following what each answer says, and sho
   conversation, fc.nat(16), fc.option(fc.nat(16)), fc.integer({ min: 1, max: 1500 }), fc.boolean(), fc.boolean(), fc.constantFrom('ko-KR', 'en-US', 'de-DE'),
 ], async (lines, from, to, least, full, isCompressed, locale) => {
   // A line with a separator in it takes up two numbers.
-  const starts = lines.reduce((numbers, { text }) => [...numbers, numbers.at(-1)! + 1 + (text.match(/\u2028/g)?.length ?? 0)], [1]);
+  const starts = lines.reduce((numbers, { text }) => [...numbers, numbers.at(-1)! + 1 + endsIn(text)], [1]);
   const total = starts.pop()! - 1;
   const [startLine, endLine] = [from + 1, to === null ? undefined : to + 1];
   const file = store(lines.map(({ text }) => text), isCompressed);

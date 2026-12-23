@@ -112,7 +112,7 @@ function passagesOf(message: string): Array<{ text: string; terms: string[] }> {
 }
 
 /** The words of a score by the description in passage-search.ts, for any turn of an index, with nothing looked up. */
-function judgeOf(rows: readonly Row[], query: string): (row: Row) => { words: number; isFound: boolean } {
+function judgeOf(rows: readonly Row[], query: string): ((row: Row) => { words: number; isFound: boolean }) & { asked: string[] } {
   const texts = [...new Set(rows.filter((row) => row.cut && !isNoise(row)).flatMap((row) => [row.user, row.assistant].flatMap(passagesOf)).map(({ text }) => text))]
     .map((text) => new Set(passageTerms(text)));
   const asked = [...new Set(passageTerms(query))];
@@ -157,7 +157,7 @@ function judgeOf(rows: readonly Row[], query: string): (row: Row) => { words: nu
     const project = hit > 0 ? (hit / nameWeight(said)) * (hit / nameWeight(name)) : 0;
     return [row, { words: 3.5 * best('keyword') + 1.5 * best('window') + 1.4 * best('word') + 0.9 * project, isFound: shares.length > 0 }];
   }));
-  return (row) => judged.get(row)!;
+  return Object.assign((row: Row) => judged.get(row)!, { asked: words.map(({ word }) => word) });
 }
 
 /** Whether a turn has a word as the index of whole turns finds it: with an ending when it is Korean. */
@@ -290,11 +290,10 @@ forAll('several concepts find the conversations with every word or near all of t
   const turns = passing(rows, options);
   const inOne = isBuilt ? answerOf(db, rows, query, 'every', { ...options, isBuilt, listed: new Set() }) : [];
   const judge = judgeOf(rows, query);
-  const words = [...new Set(passageWords(query))].filter((word) => word !== 'the' || !/[^the ]/.test(query));
   const spread = [...new Set(turns.map((row) => row.file))].filter((file) => {
     const own = turns.filter((row) => row.file === file && row.cut && judge(row).isFound);
     return own.length > 0 && !inOne.some((row) => row.file === file)
-      && words.every((word) => says(own[0].project, word) || own.some((row) => says(row.user, word) || says(row.assistant, word)));
+      && judge.asked.every((word) => says(own[0].project, word) || own.some((row) => says(row.user, word) || says(row.assistant, word)));
   });
   const lists = concepts.map((concept) => [...nearestTurns(db, rows, concept)].filter(([turn]) => turns.some((row) => turnOf(row) === turn)).slice(0, limit * 5)
     .map(([turn, similarity]) => ({ file: turn.replace(/^\d+:/, ''), similarity })));
@@ -311,7 +310,7 @@ forAll('several concepts find the conversations with every word or near all of t
   const closest = await closestToConcepts(concepts, options, found);
   expect(closest.map(({ exchange }) => exchange.id)).toEqual(
     answerOf(db, rows, query, 'both', { ...options, limit: limit - found.length, isBuilt, listed }).map((row) => row.id));
-}, { runs: 200, timeout: 120_000 });
+}, { runs: 200, timeout: 120_000, examples: [[[{ ...CUT_OFF[1], user: 'id7' }], ['AS', 'ID7'], { limit: 1 }, 3, false]] });
 
 /** An index of 1,300 turns, none of them cut in two ways: many hold the same words, 90 the same text, few are of the other agent. */
 const crowd = (await fc.sample(anyRows, { numRuns: 210, seed: 5 })).flatMap((rows, i) => rows.filter((row) => row.line % 10 === 1).map((row): Row => ({

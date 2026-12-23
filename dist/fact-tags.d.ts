@@ -8,7 +8,7 @@ export declare const MAX_TAG_LENGTH = 64;
 export declare const MAX_TAGS_PER_FACT = 32;
 /** Two spellings of one tag have the same key: case, the Unicode form and the kind of white space do not count. */
 export declare function tagKey(tag: string): string;
-/** What is stored for a tag that somebody typed, or null when it cannot be one: letters and digits of any script and - _ . / : */
+/** What is stored for a tag that somebody typed, or null when it cannot be one: letters, digits and - _ . / :, and no marks that some scripts put on letters. */
 export declare function normalizeTag(typed: string): string | null;
 /** Whether tags are all, or any, of the wanted ones, which are keys. */
 export declare function hasTags(tags: readonly string[], wanted: readonly string[], match?: 'all' | 'any'): boolean;

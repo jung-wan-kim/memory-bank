@@ -13,7 +13,7 @@ import { isNoiseExchange } from '../src/noise.js';
 import { parseConversation } from '../src/parser.js';
 import { cutPendingTurns, dropUnusedPassageTexts, passageBackfillPending, recordPassageLines } from '../src/passage-backfill.js';
 import {
-  asStored, isUnspaced, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_MAX_CHARS, PASSAGE_TARGET_CHARS, PASSAGE_VERSION, passageHash, passagesOfTurn,
+  isUnspaced, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_MAX_CHARS, PASSAGE_TARGET_CHARS, PASSAGE_VERSION, passageHash, passagesOfTurn,
   passageTerms, type PassageSpan, splitPassages, writePassages,
 } from '../src/passages.js';
 import { ensureSchema } from '../src/schema.js';
@@ -51,7 +51,7 @@ forAll('passages hold every character that is no space once and in order and eve
 ], (pieces) => {
   const whole = pieces.join('\n\n');
   const passages = passagesOfTurn({ userMessage: ' ', assistantMessage: whole });
-  const text = asStored(whole);
+  const text = whole.toWellFormed();
   expect(isCutWell(text, passages, PASSAGE_MAX_CHARS)).toBe(true);
   for (const { start, end, text: passage } of passages) {
     expect(passage === text.slice(start, end) && passage.isWellFormed()).toBe(true);
@@ -62,7 +62,7 @@ forAll('passages hold every character that is no space once and in order and eve
   // Only a run of letters that is longer than a passage may be is cut within a word.
   const isWhole = !text.split(/[^\p{L}\p{N}\p{M}]/u).some((run) => run.length > PASSAGE_TARGET_CHARS / 2);
   if (isWhole) expect(passages.flatMap(({ text: passage }) => passageTerms(passage))).toEqual(passageTerms(text));
-  expect([asStored(text), Buffer.from(whole).toString()]).toEqual([text, text]);
+  expect(Buffer.from(whole).toString()).toBe(text);
 }, { runs: 600 });
 
 it('texts are cut as they were when the version of the rules got its number', () => {

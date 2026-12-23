@@ -3,14 +3,14 @@ import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { EMBEDDING_VERSION, exchangeText } from './embedding-version.js';
 import { preparePrivateDbFile } from './file-perms.js';
-import { asStored, writePassages, type PreparedPassage } from './passages.js';
+import { writePassages, type PreparedPassage } from './passages.js';
 import { getDbPath } from './paths.js';
 import { autoHealScopeProjects } from './project-canon.js';
 import { buildReembedPending } from './reembed-selector.js';
 import { dropFactsActiveIndex, ensureSchema } from './schema.js';
 import { type Batches, inBatches, isLocked, pauseForOtherWriters, putRows } from './sql.js';
 import { assertNotLiveDbUnderTest } from './test-guard.js';
-import { head } from './text.js';
+import { asStored, head } from './text.js';
 import type { ConversationExchange } from './types.js';
 import { dropVector, putVector, storedVector } from './vectors.js';
 

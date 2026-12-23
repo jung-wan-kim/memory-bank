@@ -1,8 +1,8 @@
 import { isNoiseExchange } from './noise.js';
 import { parseConversation } from './parser.js';
-import { asStored, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_VERSION, passagesOfTurn, storedLines, writePassages } from './passages.js';
+import { LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_VERSION, passagesOfTurn, storedLines, writePassages } from './passages.js';
 import { inBatches } from './sql.js';
-import { messageOf } from './text.js';
+import { asStored, messageOf } from './text.js';
 /**
  * What the passage index (passages.ts) lacks of the indexed turns: those an older version has indexed, or cut by older
  * rules. First all of them are cut, which takes seconds and makes the index complete; then the transcripts are read

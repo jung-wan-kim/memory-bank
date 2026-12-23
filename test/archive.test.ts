@@ -32,7 +32,7 @@ import { parseConversation } from '../src/parser.js';
 import { parseForIndex } from '../src/session-exclusion.js';
 import { explore, sharedDb } from './kit/interleave.js';
 import { everyList, forAll } from './kit/property.js';
-import { anyLine, line, SESSION, turn } from './kit/transcript.js';
+import { anyLine, endsIn, line, SESSION, turn } from './kit/transcript.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
 vi.setConfig({ testTimeout: 240_000, hookTimeout: 240_000 }); // on a busy machine: a test that is cut off goes on, and into the next one
@@ -60,9 +60,7 @@ const compress = (content: string, checksum = false): Buffer =>
 it('a line ends at a line feed and has the number readline gives it: every text of six characters that end lines, cut in two anywhere', async () => {
   const linesIn = new Map<string, number>(); // by readline
   for (const text of everyList(['a', '\n', '\r', '\u2028', '\u2029'], 6).map((signs) => signs.join(''))) {
-    let n = 0;
-    for await (const _ of readline.createInterface({ input: Readable.from([text]), crlfDelay: Infinity })) n++;
-    linesIn.set(text, n);
+    linesIn.set(text, (await Array.fromAsync(readline.createInterface({ input: Readable.from([text]), crlfDelay: Infinity }))).length);
   }
   for (const text of linesIn.keys()) {
     let start = 0;
@@ -87,7 +85,7 @@ function turnsOf(text: string, undated: string): object[] {
   let next = 1;
   const messages = text.split('\n').flatMap((raw) => {
     const number = next;
-    next += 1 + (raw.replace(/\r$/, '').match(/[\r\u2028\u2029]/g)?.length ?? 0);
+    next += 1 + endsIn(raw.replace(/\r$/, ''));
     let entry;
     try { entry = JSON.parse(raw); } catch { return []; }
     if (!['user', 'assistant'].includes(entry?.type) || !entry.message) return [];

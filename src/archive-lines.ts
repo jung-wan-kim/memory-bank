@@ -7,7 +7,8 @@
  *
  * The NUMBER of a line still counts those characters (and a lone carriage return) as line ends. The index
  * identifies a turn by the numbers readline gave, so everything after such a message keeps its number. The
- * message itself takes up one number per piece and is known by the first.
+ * message itself takes up one number per piece and is known by the first. Before Node 24 readline ended no line at
+ * U+2028 and U+2029, and there they do not count.
  */
 
 /** Where a line begins. */
@@ -29,7 +30,7 @@ export const FILE_START: LinePosition = { line: 1, offset: 0 };
 
 const LINE_FEED = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
-const SEPARATORS = [Buffer.from('\u2028'), Buffer.from('\u2029')];
+const SEPARATORS = Number.parseInt(process.versions.node) < 24 ? [] : [Buffer.from('\u2028'), Buffer.from('\u2029')];
 
 /** Whether a line in these bytes may take up more than one number: one look at a whole chunk instead of one per line. */
 const mayHoldBreaks = (bytes: Buffer): boolean =>

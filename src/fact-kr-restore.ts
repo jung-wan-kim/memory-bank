@@ -36,12 +36,12 @@ export async function restoreKoreanFromMergedFacts(db: Database.Database, embed:
     const korean = pairOf.get(candidate) as string | undefined;
     return korean === undefined || factKrRejectReason(korean) || secretRejectReason(korean) ? [] : [{ ...candidate, korean }];
   });
-  const isAsRead = db.prepare(`SELECT 1 FROM facts WHERE id = ? AND fact = ? AND is_active = 1 AND ${NO_KOREAN}`);
+  const sentenceOf = db.prepare(`SELECT fact FROM facts WHERE id = ? AND is_active = 1 AND ${NO_KOREAN}`).pluck();
   let restored = 0;
   for (const { id, fact, korean } of restorable.slice(0, limit)) {
     const vector = await embed(korean);
     db.transaction(() => {
-      if (!isAsRead.get(id, fact)) return;
+      if (sentenceOf.get(id) !== fact) return;
       setFactKorean(db, id, korean, vector);
       restored++;
     }).immediate();

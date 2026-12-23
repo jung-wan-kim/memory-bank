@@ -1,9 +1,9 @@
 import type Database from 'better-sqlite3';
 import { isNoiseExchange } from './noise.js';
 import { parseConversation } from './parser.js';
-import { asStored, LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_VERSION, passagesOfTurn, storedLines, writePassages } from './passages.js';
+import { LINES_UNAVAILABLE, NO_PASSAGES, PASSAGE_VERSION, passagesOfTurn, storedLines, writePassages } from './passages.js';
 import { type Batches, inBatches } from './sql.js';
-import { messageOf } from './text.js';
+import { asStored, messageOf } from './text.js';
 import type { ConversationExchange } from './types.js';
 
 /**

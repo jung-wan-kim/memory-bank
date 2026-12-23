@@ -8,6 +8,8 @@ type Content = string | Array<Record<string, unknown>>;
 /** One message as a line of the file. */
 export const line = (role: Role, content: Content, extra: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ type: role, sessionId: SESSION, timestamp: '2026-10-01T00:00:00.000Z', message: { role, content }, ...extra })}\n`;
+/** How many line ends the readline of this Node sees in the text of a line: U+2028 and U+2029 are some since Node 24. */
+export const endsIn = (text: string): number => text.match(Number.parseInt(process.versions.node) < 24 ? /\r/g : /[\r\u2028\u2029]/g)?.length ?? 0;
 /** A question and its answers. */
 export const turn = (question: Content, ...answers: Content[]): string => line('user', question) + answers.map((a) => line('assistant', a)).join('');
 

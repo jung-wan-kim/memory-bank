@@ -303,7 +303,7 @@ describe('Korean sentences', () => {
       expect(saved).toBe(answers.filter(isRight).length);
       const stored = facts.map(({ id }) => get(db, 'SELECT fact_kr FROM facts WHERE id = ?', id));
       expect(stored).toEqual(answers.map((answer, i) => (isRight(answer) ? `문장 ${i}` : answer.then.fact_kr ?? null)));
-      expect(saveTranslations(db, facts, 'I cannot do that.')).toBeNull();
+      expect(['I cannot do that.', '["첫 문장", "둘째 문장"]'].map((other) => saveTranslations(db, facts, other))).toEqual([null, null]);
     });
 });
 

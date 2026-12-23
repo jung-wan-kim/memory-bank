@@ -1,4 +1,5 @@
 import { factKrRejectReason } from './fact-validity.js';
+import { parseJsonResponse } from './llm.js';
 import { secretRejectReason } from './secret-scan.js';
 const NO_KOREAN = `is_active = 1 AND trim(coalesce(fact_kr, '')) = ''`;
 export const untranslatedFacts = (db) => db.prepare(`SELECT id, fact FROM facts WHERE ${NO_KOREAN} ORDER BY consolidated_count DESC`).all();
@@ -12,14 +13,14 @@ Return ONLY a JSON object that maps the number of each text to its translation, 
 export const numbered = (facts) => JSON.stringify(Object.fromEntries(facts.map(({ fact }, i) => [i + 1, fact])));
 /** Store the translations of an answer; returns how many, or null when it holds no such object. A fact that has changed since it was asked about gets none. */
 export function saveTranslations(db, facts, answer) {
-    const object = /\{[\s\S]*\}/.exec(answer)?.[0];
-    if (!object)
+    const translations = parseJsonResponse(answer);
+    if (!translations || Array.isArray(translations))
         return null;
-    const translations = JSON.parse(object);
-    const save = db.prepare(`UPDATE facts SET fact_kr = ? WHERE id = ? AND fact = ? AND ${NO_KOREAN}`);
+    const sentenceOf = db.prepare('SELECT fact FROM facts WHERE id = ?').pluck();
+    const save = db.prepare(`UPDATE facts SET fact_kr = ? WHERE id = ? AND ${NO_KOREAN}`);
     return db.transaction(() => facts.reduce((saved, { id, fact }, i) => {
         const korean = translations[i + 1];
-        const refused = typeof korean !== 'string' || factKrRejectReason(korean) || secretRejectReason(korean);
-        return refused ? saved : saved + save.run(korean, id, fact).changes;
+        const refused = typeof korean !== 'string' || factKrRejectReason(korean) || secretRejectReason(korean) || sentenceOf.get(id) !== fact;
+        return refused ? saved : saved + save.run(korean, id).changes;
     }, 0)).immediate();
 }

@@ -89,7 +89,7 @@ forAll('however a conversation is indexed while it grows, the index is that of i
   const known = new Map<number, Seen & { waits: boolean }>();
   const state = (turn: number, seen: Seen): ConversationExchange => stateOf(turns[turn], { ...seen, turn });
   const textOf = ({ userMessage, assistantMessage, toolCalls }: ConversationExchange): string =>
-    exchangeText(userMessage, assistantMessage, toolCalls!.map((call) => call.toolName));
+    exchangeText(userMessage, assistantMessage, toolCalls!.map((call) => call.toolName)).toWellFormed();
   for (const { late, ...seen } of steps) {
     const turn = seen.turn % turns.length;
     const [before, now, asked] = [known.get(turn), state(turn, seen), embedded.length];
@@ -107,7 +107,8 @@ forAll('however a conversation is indexed while it grows, the index is that of i
     const hasVector = before && !before.waits && textOf(state(turn, before)) === textOf(now);
     expect(embedded.length - asked).toBe(hasVector || late ? 0 : 1);
     known.set(turn, { ...seen, waits: late && !hasVector });
-    expect(isExchangeCurrent(db, now.id, now)).toBe(!known.get(turn)!.waits);
+    // Its text is as every Node stores it, so that what is read later can be told from what was written.
+    expect([isExchangeCurrent(db, now.id, now), (now.userMessage + now.assistantMessage).isWellFormed()]).toEqual([!known.get(turn)!.waits, true]);
   }
   expect(await fillVectors(db)).toBe([...known.values()].filter(({ waits }) => waits).length);
   const last = [...known].map(([turn, seen]) => state(turn, seen));
@@ -253,7 +254,7 @@ const V = EMBEDDING_VERSION;
 const isStale = (version: number): boolean => version < V || (version > V && version > 999); // one of a later release stays
 const anyRow = fc.record({
   text: fc.constantFrom('one', 'two', '하나 둘', `${WORKER_PROMPT_PREFIXES[0]} x`), kr: fc.constantFrom(null, '', '사실 하나'),
-  version: fc.constantFrom(0, V - 1, V, V + 1, 999, 1000, 700_000), vector: fc.boolean(), krVector: fc.boolean(), exact: fc.boolean(), active: fc.boolean(),
+  version: fc.constantFrom(0, V - 1, V, V + 1, 999, 1000, 700_000), vector: fc.boolean(), krVector: fc.boolean(), exact: fc.boolean(), active: fc.boolean(), half: fc.boolean(),
 });
 /** What another process does while the model works on the `at`-th text: to the row it is of, or to another one. */
 const anyChange = fc.option(fc.record({
@@ -271,10 +272,12 @@ forAll('a run gives every turn and every active fact that needs one the vector o
     id: `t${n}`, userMessage, archivePath: '/f', lineStart: n, timestamp: day(n), vector: vectorOf('something else'),
     toolCalls: ['Write', 'Bash'].map((toolName, i) => ({ id: `t${n}:${1 - i}`, exchangeId: `t${n}`, toolName, isError: false, timestamp: day(0) })),
   });
-  const ids = rows.map(({ text, kr, version, vector, krVector, exact, active }, n) => {
+  const ids = rows.map(({ text, kr, version, vector, krVector, exact, active, half }, n) => {
     const id = isTurns ? write(n, text) : addFact(db, { fact: `${text} ${n}`, kr, near: 'something else', krVector });
     update(id, `embedding_version = ${version}, ${isTurns ? 'last_indexed = 5' : `is_active = ${active}${exact ? '' : ', embedding = NULL'}`}`);
     if (!vector) dropVector(db, tables[0], id);
+    // Half of a character as an older version stored it on Node 22: what is read is not what is there.
+    if (half) db.prepare(`UPDATE ${kind} SET ${isTurns ? 'user_message' : 'fact'} = CAST(? AS TEXT) WHERE id = ?`).run(Buffer.concat([Buffer.from(`${text} ${n}`), Buffer.of(0xED, 0xA0, 0xBD)]), id);
     return id;
   });
 

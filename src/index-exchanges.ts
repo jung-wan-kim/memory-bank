@@ -6,7 +6,7 @@ import { passagesOfTurn } from './passages.js';
 import { EXTRACTION_STATE } from './pending-extraction.js';
 import { buildReembedPending } from './reembed-selector.js';
 import { isLocked, listOf } from './sql.js';
-import { messageOf } from './text.js';
+import { asStored, messageOf } from './text.js';
 import type { ConversationExchange } from './types.js';
 import { putVector } from './vectors.js';
 
@@ -32,16 +32,16 @@ export async function indexExchanges(
 ): Promise<IndexExchangesResult> {
   const result: IndexExchangesResult = { indexed: 0, unchanged: 0, filtered: 0, superseded: 0 };
   const hasText = db.prepare('SELECT 1 FROM exchanges WHERE id = ? AND user_message = ? AND assistant_message = ?');
-  const store = (exchange: ConversationExchange): boolean =>
-    insertExchange(db, exchange, null, undefined, passagesOfTurn(exchange));
   const withoutVector: string[] = [];
   let failed = true;
   try {
     for (const exchange of exchanges) {
       if (codingAgent) exchange.codingAgent = codingAgent;
+      for (const message of ['userMessage', 'assistantMessage'] as const) exchange[message] = asStored(exchange[message]);
       if (!shouldIndexExchange(exchange)) result.filtered++;
       else if (isExchangeCurrent(db, exchange.id, exchange)) result.unchanged++;
-      else if (hasText.get(exchange.id, exchange.userMessage, exchange.assistantMessage) || store(exchange)) withoutVector.push(exchange.id);
+      else if (hasText.get(exchange.id, exchange.userMessage, exchange.assistantMessage)
+        || insertExchange(db, exchange, null, undefined, passagesOfTurn(exchange))) withoutVector.push(exchange.id);
       else result.superseded++;
     }
     if (!vectorsLater) await fillVectors(db, { ids: withoutVector });
@@ -72,7 +72,6 @@ export async function fillVectors(
   const read = db.prepare(`SELECT user_message, assistant_message FROM exchanges e WHERE id = ? AND ${pending.clause}`);
   // In the order they were called in: the text is the one the turn was first embedded with.
   const toolNames = db.prepare('SELECT tool_name FROM tool_calls WHERE exchange_id = ? ORDER BY rowid').pluck();
-  const stamp = db.prepare(`UPDATE exchanges AS e SET embedding_version = ? WHERE id = ? AND user_message = ? AND assistant_message = ? AND ${pending.clause}`);
   let filled = 0;
   for (const id of waiting) {
     if (filled >= limit || stop()) break;
@@ -80,7 +79,8 @@ export async function fillVectors(
     if (!turn) continue;
     const vector = await generateExchangeEmbedding(turn.user_message, turn.assistant_message, toolNames.all(id) as string[]);
     db.transaction(() => {
-      if (stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params).changes === 0) return;
+      if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify(turn)) return; // as they are read: of half a character older versions wrote bytes that are no text
+      db.prepare('UPDATE exchanges SET embedding_version = ? WHERE id = ?').run(EMBEDDING_VERSION, id);
       putVector(db, 'vec_exchanges', id, vector);
       filled++;
     }).immediate();

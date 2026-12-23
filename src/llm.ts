@@ -6,7 +6,7 @@ import { boundedCount } from './cli-args.js';
 import { noteSdkFailure } from './deps-heal.js';
 import { classifyLlmError, EmptyLlmResponseError, LlmRefusalError } from './llm-error-class.js';
 import { getProjectsDir, LLM_WORKDIR_BASENAME } from './paths.js';
-import { head, messageOf } from './text.js';
+import { asStored, head, messageOf } from './text.js';
 
 /** A full model id: what the alias 'haiku' means depends on the SDK an install carries. */
 export const DEFAULT_LLM_MODEL = 'claude-haiku-5-5';
@@ -233,7 +233,7 @@ function jsonIn(reply: string): object | undefined {
 
 function objectOf(json: string): object | undefined {
   try {
-    const value = JSON.parse(json) as unknown;
+    const value = JSON.parse(json, (_, part: unknown) => (typeof part === 'string' ? asStored(part) : part)) as unknown;
     return typeof value === 'object' && value !== null ? value : undefined;
   } catch {
     return undefined;

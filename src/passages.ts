@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { hasTable } from './sql.js';
+import { asStored } from './text.js';
 
 /**
  * The passage index: every turn cut into short passages, each found by its words, so that a search can answer with the
@@ -83,8 +84,6 @@ export const passageHash = (text: string, version: number = PASSAGE_VERSION): Bu
 
 /** An older database that is only read has none. */
 export const hasPassageTables = (db: Database.Database): boolean => hasTable(db, 'passages_fts');
-/** A text as it comes back from the database: half of a character is stored as U+FFFD. */
-export const asStored = (text: string): string => text.replace(/\p{Surrogate}/gu, '\uFFFD');
 
 export interface PreparedPassage extends PassageSpan {
   role: PassageRole;

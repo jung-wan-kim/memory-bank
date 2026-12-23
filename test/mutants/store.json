@@ -518,8 +518,8 @@
     "test": "test/exchange-store.test.ts",
     "name": "a run gives every turn",
     "source": "src/index-exchanges.ts",
-    "from": "WHERE id = ? AND user_message = ? AND assistant_message = ? AND ${pending.clause}`",
-    "to": "WHERE id = ? AND (1 OR user_message = ? OR assistant_message = ?) AND ${pending.clause}`"
+    "from": "if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify(turn)) return;",
+    "to": "if (!read.get(id, ...pending.params)) return;"
   },
   {
     "id": "vector-for-a-turn-that-is-gone",
@@ -529,8 +529,8 @@
     "test": "test/exchange-store.test.ts",
     "name": "a run gives every turn",
     "source": "src/index-exchanges.ts",
-    "from": "      if (stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params).changes === 0) return;\n",
-    "to": "      stamp.run(EMBEDDING_VERSION, id, turn.user_message, turn.assistant_message, ...pending.params);\n"
+    "from": "      if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify(turn)) return; ",
+    "to": "      "
   },
   {
     "id": "embedding-counts-as-indexing",
@@ -552,8 +552,8 @@
     "test": "test/exchange-store.test.ts",
     "name": "a run gives every turn",
     "source": "src/fact-vectors.ts",
-    "from": "AND fact = ? AND fact_kr IS ? AND",
-    "to": "AND (1 OR fact = ? OR fact_kr IS ?) AND"
+    "from": "if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify({ id, fact, fact_kr })) return;",
+    "to": "if (!read.get(id, ...pending.params)) return;"
   },
   {
     "id": "unchanged-turn-written-again",
@@ -938,5 +938,38 @@
     "from": "  ensureSchema(db);\n",
     "to": "  ensureSchema(db);\n  if (process.env.MIGRATE_TEST_INJECT_SQL) db.exec(process.env.MIGRATE_TEST_INJECT_SQL);\n",
     "built": true
+  },
+  {
+    "id": "half-of-a-character-in-a-message",
+    "bugs": [
+      "BX-094"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "however a conversation is indexed",
+    "source": "src/index-exchanges.ts",
+    "from": "exchange[message] = asStored(exchange[message]);",
+    "to": "exchange[message] += '';"
+  },
+  {
+    "id": "text-of-a-turn-compared-by-the-database",
+    "bugs": [
+      "BX-094"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/index-exchanges.ts",
+    "from": "if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify(turn)) return;",
+    "to": "if (!read.get(id, ...pending.params) || !db.prepare('SELECT 1 FROM exchanges WHERE id = ? AND user_message = ? AND assistant_message = ?').get(id, turn.user_message, turn.assistant_message)) return;"
+  },
+  {
+    "id": "text-of-a-fact-compared-by-the-database",
+    "bugs": [
+      "BX-095"
+    ],
+    "test": "test/exchange-store.test.ts",
+    "name": "a run gives every turn",
+    "source": "src/fact-vectors.ts",
+    "from": "if (JSON.stringify(read.get(id, ...pending.params)) !== JSON.stringify({ id, fact, fact_kr })) return;",
+    "to": "if (!read.get(id, ...pending.params) || !db.prepare('SELECT 1 FROM facts WHERE id = ? AND fact = ? AND fact_kr IS ?').get(id, fact, fact_kr)) return;"
   }
 ]

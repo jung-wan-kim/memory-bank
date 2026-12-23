@@ -1,14 +1,14 @@
 # 숨은 조건과 결론
 
-코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈다. 그 밖에 고치는 동안 14개, 리눅스에서 시험을 돌려 두 개, 27일치 실제 대화의 시각대로 돌려 보아 두 개, 무작위 시험을 다른 씨앗과 더 많은 입력으로 돌려 세 개를 찾았다. 다른 방법으로 볼 때마다 나왔으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
+코드가 말없이 기대던 조건을 찾아 하나씩 결론을 낸 기록이다. 조건을 찾는 일은 두 번 했다. 첫 번째가 358개, 두 번째가 30개를 냈다. 그 밖에 고치는 동안 14개, 리눅스에서 시험을 돌려 두 개, 27일치 실제 대화의 시각대로 돌려 보아 두 개, 무작위 시험을 다른 씨앗과 더 많은 입력으로 돌려 네 개, Node 22 에서 돌려 두 개를 찾았다. 다른 방법으로 볼 때마다 나왔으므로 여기 없는 조건이 더 있을 수 있다. 모두 찾았다는 증명은 할 수 없다.
 
-조건 409개의 결론:
+조건 412개의 결론:
 
 | 결론 | z3: 모든 값 | 모든 끼어들기 | 전수 | 무작위 입력 | 사례 | 코드 구조로 논증 | 합 |
 |---|---|---|---|---|---|---|---|
-| 깨져 있어서 고쳤다 | 5 | 35 | 77 | 188 | 17 | 7 | 329 |
-| 성립한다 | 1 | 11 | 27 | 1 |  | 16 | 56 |
-| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 23 | 24 |
+| 깨져 있어서 고쳤다 | 5 | 35 | 78 | 189 | 17 | 7 | 331 |
+| 성립한다 | 1 | 11 | 26 | 1 |  | 17 | 56 |
+| 반례가 있고 그대로 둔다 | 1 |  |  |  |  | 24 | 25 |
 
 "z3" 는 모든 값에 대한 증명이다. "모든 끼어들기" 와 "전수" 는 적힌 범위 안의 모든 경우를 실제 코드로 돌렸다는 뜻이다. "무작위 입력" 은 고친 뒤에 반례가 나오지 않았다는 뜻이고 증명이 아니다. "코드 구조로 논증" 은 사람이 읽고 따진 것이라 기계가 확인하지 않았다.
 
@@ -137,6 +137,8 @@
 | I-knowledge-89 | 모든 동기화 파일 A, B 에 대해 A 를 두 번 가져온 DB 는 한 번 가져온 DB 와 같고, A 다음 B 와 B 다음 A 는 같은 문장과 같은 관계를 남긴다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `sync-exchange.test.ts` two devices leave the same sentences and relations on a third in either order, but for a SUPERSEDES that goes against another one |
 | I-linux-01 | 끝난 프로세스의 pid 에 `kill(pid, 0)` 을 보내면 실패한다. | 깨져 있어서 고쳤다 | 사례 | init 이 없는 컨테이너에서는 부모를 잃고 끝난 프로세스가 좀비로 남아 언제까지나 성공한다. 잠금을 쥔 채 강제로 끝난 작업자의 일이 컨테이너를 다시 띄울 때까지 멈췄다. 이제 `ps` 가 알려 주는 상태를 함께 본다 | `pid-lock-real.test.ts` that a process has which ended, and whose parent never asks for it, is free |
 | I-linux-02 | 같은 크기로 고쳐 쓴 파일은 고치기 전과 시각이 다르다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 리눅스는 파일의 시각을 몇 ms 눈금으로 적는다. 읽거나 내보낸 뒤 그 눈금 안에 같은 크기로 고쳐 쓰면 모른다. 대화 파일은 자라기만 하고, `sync/` 의 파일을 내보낸 직후 몇 ms 안에 같은 크기로 고치는 프로그램은 없다 |  |
+| I-node-01 | DB 에서 읽은 글은 거기에 쓴 글과 같고(반쪽 문자는 U+FFFD 하나), 읽은 글이 그대로인지는 읽은 값끼리 견준다. 어느 버전의 Node 에서도 그렇다. | 깨져 있어서 고쳤다 | 무작위 입력 | 옛 버전이 Node 22 에서 남긴 바이트가 든 행도 넣는다. Node 22 와 26 에서 돌렸다 | `exchange-store.test.ts` a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else |
+| I-node-02 | 잠금을 푸는 코드가 지우는 경로는 잠금 자체이거나 그 옆에 만든 제 파일이다. 잠금 안의 파일만 따로 지우지 않으므로, 윗 경로가 폴더가 아닐 때 Node 22 와 24 의 `rmSync` 가 다르게 끝나는 자리를 밟지 않는다. | 성립한다 | 코드 구조로 논증 | 지우는 곳은 `src/pid-lock.ts` 의 두 군데다 | `pid-lock-real.test.ts` file operations have the same outcome in memory and on the disk |
 | I-process-01 | 래퍼를 지나는 모든 JSON-RPC 줄 L 과 L 의 바이트열을 파이프 조각으로 나누는 모든 방법에 대해, 래퍼가 반대쪽에 쓰는 줄은 L 과 바이트까지 같다. | 깨져 있어서 고쳤다 | 전수 |  | `wrapper.test.ts` arrive whole however their bytes are cut, up to one that is too long: every text of up to four signs |
 | I-process-02 | 모든 프롬프트에 대해, 주입 데몬이 답을 만들 때 읽는 DB·코드·주입 설정은 그 프롬프트를 낸 세션의 DB·코드·설정과 같다. 다시 말해 (색인 폴더, 버전)이 같은 두 서버는 MEMORY_BANK_DB_PATH 를 포함한 identity 환경과 dist 지문이 모두 같다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `inject-daemon.test.ts` each request has one answer, however it is cut into pieces and whatever comes after it |
 | I-process-03 | 래퍼가 오류로 답한 모든 요청 id 에 대해, 그 요청 줄은 그 뒤 어떤 자식에게도 전달되지 않고 클라이언트가 받는 응답은 정확히 하나다. | 깨져 있어서 고쳤다 | 전수 | 사건 여섯까지의 모든 순서 | `wrapper.test.ts` every order of events: one answer to each request, no request twice, the handshake first and once |
@@ -227,7 +229,7 @@
 | I-store-015 | 같은 (archive_path, line_start) 의 두 사본에서 line_end 가 큰 쪽은 작은 쪽의 글을 앞부분으로 담는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `exchange-store.test.ts` however a conversation is indexed while it grows, the index is that of its last state |
 | I-store-016 | 같은 보관 파일의 서로 다른 두 행은 줄 구간이 겹치지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `search.test.ts` each search answers what reading every turn finds, in that order |
 | I-store-017 | 모든 (archive_path, line_start) 에 대해 exchanges 의 행은 많아야 하나다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 1.7.x 가 같은 DB 에 함께 색인하면 한 턴에 두 행이 생길 수 있다. 이 판이 그 턴을 다시 색인할 때 하나가 된다 |  |
-| I-store-018 | 모든 바이트열에 대해 archiveLines 가 붙인 줄 번호는 1.10.0 이 쓰던 readline 의 번호와 같다(조각 경계와 무관하다). | 성립한다 | 전수 | 줄을 끝내는 글자 여섯 자까지의 모든 글 | `archive.test.ts` a line ends at a line feed and has the number readline gives it: every text of six characters that end lines, cut in two anywhere |
+| I-store-018 | 모든 바이트열에 대해 archiveLines 가 붙인 줄 번호는 1.10.0 이 쓰던 readline 의 번호와 같다(조각 경계와 무관하다). | 깨져 있어서 고쳤다 | 전수 | 줄을 끝내는 글자 여섯 자까지의 모든 글. readline 은 Node 24 부터 U+2028 과 U+2029 에서 줄을 끝내므로 Node 22 와 26 에서 돌렸다 | `archive.test.ts` a line ends at a line feed and has the number readline gives it: every text of six characters that end lines, cut in two anywhere |
 | I-store-019 | 같은 바이트의 파일을 언제 파싱해도 교환의 모든 필드가 같다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `archive.test.ts` are the questions with an answer, the same ones from whichever turn on it is read |
 | I-store-020 | 한 보관 파일을 가리키는 archive_path 문자열은 하나뿐이다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `repair.test.ts` verify names the conversations whose turns are not all in the index to their end, whatever times and paths say, and a repair leaves none |
 | I-store-021 | resumePoint(F)=P 이면 P 부터의 파싱 결과는 F 전체 파싱에서 시작 줄이 P.line 이상인 교환과 같고, 제외 판정도 같다. recordProgress 가 지문을 뜨는 파일은 방금 파싱한 파일이거나 그 연장이다. | 깨져 있어서 고쳤다 | 전수 | 걸음마다 다른 프로그램이 끼어듦 | `archive.test.ts` has all it had and nothing else than its source, whatever happens between any two steps, and is what it says: an older version archives more, and the source goes |
@@ -407,7 +409,7 @@
 | I-text-91 | explore_graph 가 적는 'N found' 는 그 씨앗 아래에 나열한 수와 '…and M more' 의 M 을 더한 값이다. | 깨져 있어서 고쳤다 | 무작위 입력 |  | `facts.test.ts` of what is around the facts nearest to a question is every fact once, some of each short, and how many there are |
 | I-text-92 | stats 와 analyze 가 세는 요약 없는 대화는 같은 집합이다. | 깨져 있어서 고쳤다 | 코드 구조로 논증 | 두 명령이 `totalsOf` 하나로 센다 |  |
 
-## 고치는 동안 찾은 조건 19개
+## 고치는 동안 찾은 조건 20개
 
 | 번호 | 조건 | 결론 | 방법 | 범위와 까닭 | 시험 |
 |---|---|---|---|---|---|
@@ -430,3 +432,4 @@
 | N-17 | 검색의 결과와 거기 붙는 안내는 한 시점의 색인에 대한 것이다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 걸리는 턴이 있는지를 임베딩 앞에서 한 번만 보았다. 그 사이에 다른 프로세스가 색인을 비우면 빈 색인의 답과 안내가 달랐다. 본 검색과 같은 시점에서 다시 본다. 기본 씨앗에서는 나오지 않았고 다른 씨앗으로 돌려 찾았다 | `search.test.ts` a search sees the index as it is at one moment, whatever another process writes meanwhile |
 | N-18 | 한 번 다 동기화한 뒤에는 새 소식이 없으면 아무것도 쓰지 않는다. 한 실행에서 보관 파일 하나는 원본 하나만 갖는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 두 에이전트의 폴더에 같은 이름의 같은 대화가 있고 하나씩 따로 읽힌 적이 있으면, 두 원본이 한 파일을 나눠 갖고 다음 실행이 한쪽을 새 이름으로 다시 복사했다. 입력을 8배로 늘려 돌려 찾았다 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing |
 | N-19 | 검색은 턴마다 가장 온전한 기록만 본다. 옛 버전이 남긴 짧은 기록은 답을 바꾸지 않는다. | 깨져 있어서 고쳤다 | 무작위 입력 | 반례: 낱말 가운데서 잘린 기록이 색인에 남아 있으면 온전한 글에는 없는 낱말로 그 턴이 앞에 나왔다. 실제 색인에는 그런 기록이 없었다. 입력을 8배로 늘려 돌려 찾았다 | `search.test.ts` each search answers what reading every turn finds, in that order |
+| N-20 | 글자와 숫자로 된 낱말은 어느 문자 체계의 것이든 태그가 된다. | 반례가 있고 그대로 둔다 | 코드 구조로 논증 | 반례: 힌디어나 태국어처럼 글자에 부호를 붙여 쓰는 낱말과, 소문자로 바꾸면 부호가 떨어져 나오는 `İ` 는 잘못된 태그라고 거절한다. 1.10.0 과 같은 규칙이고 거절했다고 알리므로 그대로 둔다. 입력을 8배로 늘려 돌려 찾았다 | `facts.test.ts` are labels: one written twice is one, and what cannot be one is refused |

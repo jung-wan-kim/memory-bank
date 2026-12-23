@@ -42,8 +42,6 @@ export declare const passageTerms: (text: string) => string[];
 export declare const passageHash: (text: string, version?: number) => Buffer;
 /** An older database that is only read has none. */
 export declare const hasPassageTables: (db: Database.Database) => boolean;
-/** A text as it comes back from the database: half of a character is stored as U+FFFD. */
-export declare const asStored: (text: string) => string;
 export interface PreparedPassage extends PassageSpan {
     role: PassageRole;
     text: string;

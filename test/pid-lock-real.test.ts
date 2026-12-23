@@ -20,9 +20,10 @@ const call: fc.Arbitrary<Call> = fc.oneof(
   fc.tuple(fc.constant('writeFileSync'), file, fc.constantFrom('1', '22'), fc.constantFrom({}, { flag: 'wx' })),
   fc.tuple(fc.constantFrom('linkSync', 'renameSync'), file, file).filter(([, a, b]) => a !== b && !b.startsWith(`${a}/`)),
   fc.tuple(fc.constantFrom('readFileSync', 'existsSync', 'unlinkSync'), file).map(([op, f]) => (op === 'readFileSync' ? [op, f, 'utf8'] : [op, f])),
-  fc.tuple(fc.constantFrom('mkdirSync', 'rmSync'), file, fc.constantFrom({ recursive: true, force: true })),
-  fc.tuple(fc.constant('mkdirSync'), file),
-  fc.tuple(fc.constant('statSync'), file),
+  // Not rmSync of what is in a lock: nobody does it, and where the lock is no directory Node 22 throws and Node 24 does not.
+  fc.constantFrom('mkdirSync /r/a', 'mkdirSync /r/a/pid', 'mkdirSync /r/b/pid', 'rmSync /r/a', 'rmSync /r/b').map((c) => [...c.split(' '), { recursive: true, force: true }]),
+  fc.tuple(fc.constantFrom('mkdirSync', 'statSync'), file),
+  fc.tuple(fc.constant('appendFileSync'), file, fc.constant('3')),
 ) as fc.Arbitrary<Call>;
 
 function outcomes(calls: Call[], on: Record<string, (...args: unknown[]) => unknown>, root: string): unknown[] {
@@ -45,7 +46,7 @@ describe('the lock on a real disk', () => {
     const real = outcomes(calls, fs as never, root);
     const left = ['/r', ...(fs.readdirSync(root, { recursive: true }) as string[]).map((f) => `/r/${f}`)].sort();
     expect(inMemory).toEqual([real, left]);
-  }, { runs: 500 });
+  }, { runs: 500, examples: [[[['writeFileSync', '/r/a', '1', {}], ['linkSync', '/r/a', '/r/b'], ['writeFileSync', '/r/a', '22', {}], ['readFileSync', '/r/b', 'utf8']]]] });
 
   it('that a process of another user has is not free, unless that began after the lock was written', () => {
     const lock = path.join(tempDir('lock'), 'l');

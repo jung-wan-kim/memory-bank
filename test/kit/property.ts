@@ -30,8 +30,6 @@ export function forAll<T extends [unknown, ...unknown[]]>(
 ): void {
   const property = fc.property(...arbitraries as Arbitraries<T>, ((...input: T) => holds(...input)) as never);
   // With a mistake put back (scripts/mutants.mjs) it is enough that it fails: no smaller input is looked for.
-  it(name, () => {
-    databases.length = 0; // these are not of a run
-    return fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times + examples.length, examples, endOnFailure: Boolean(process.env.MUTANT), plugins: [closeThem] });
-  }, timeout * times);
+  const how = { seed, numRuns: runs * times + examples.length, examples, endOnFailure: Boolean(process.env.MUTANT), plugins: [closeThem] };
+  it(name, () => { databases.length = 0; return fc.assert(property as fc.Property<T>, how); }, timeout * times); // what is open before is not of a run
 }

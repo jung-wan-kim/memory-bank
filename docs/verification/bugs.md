@@ -3,7 +3,7 @@
 git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새로 찾은 버그다. 버그마다 무엇이 잘못됐는지, 어느 시험이 막는지, 그 버그를 되살리는 변경(`test/mutants/`)의 이름을 적는다.
 되살리는 변경을 넣으면 그 시험이 실패한다. `node scripts/mutants.mjs` 가 모두 확인하고, `node scripts/mutants.mjs store --only <이름>` 이 하나를 확인한다.
 
-버그 651건 가운데 코드 경로가 지금도 있는 것은 612건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 193, 무작위 입력 390건이다. 되살리는 변경은 모두 1,147개다(숨은 조건의 것까지).
+버그 654건 가운데 코드 경로가 지금도 있는 것은 615건이다. 가장 센 시험의 종류로 나누면 모든 끼어들기 29, 전수 194, 무작위 입력 392건이다. 되살리는 변경은 모두 1,153개다(숨은 조건의 것까지).
 
 - 모든 끼어들기: 프로세스 몇 개의 걸음이 섞이는 모든 순서를 실제 코드로 돌린다. 범위는 시험에 적힌 프로세스 수와 걸음까지다.
 - 전수: 시험에 적힌 범위의 모든 경우를 돌린다. 화면 배치 두 건(B4-030, BX-065)은 시험이 배치를 계산하지 못하므로 모든 화면과 모든 필터 단추에 그 규칙이 있는지를 본다. 배치 자체는 브라우저에서 폭 81가지로 모든 화면을 재어 넘침과 겹침이 없음을 보았다.
@@ -623,6 +623,9 @@ git 이력과 CHANGELOG 에서 뽑은 버그, 그리고 1.11.0 을 만들며 새
 | BX-091 |  | 조건에 걸리던 대화가 검색 도중 없어지면 결과가 없는 답에 끝까지 찾지 못했다는 안내가 붙을 수 있었다 | 무작위 입력 | `search.test.ts` a search sees the index as it is at one moment, whatever another process writes meanwhile | search#tells-of-a-search-in-an-index-that-was-emptied-meanwhile |
 | BX-092 |  | 같은 대화가 두 에이전트의 폴더에 같은 이름으로 있으면, 모두 동기화한 뒤의 실행이 한쪽을 다시 보관했다 | 무작위 입력 | `sync.test.ts` nothing archived is lost, and at last the archive has all there is, the index has the archive, and a run without news writes nothing | archive#one-file-for-the-same-conversation-of-two-agents |
 | BX-093 |  | 옛 버전이 남긴, 낱말 가운데서 잘린 기록이 있으면 낱말 검색이 그 잘린 낱말로 턴을 찾아 순서가 달라졌다 | 무작위 입력 | `search.test.ts` each search answers what reading every turn finds, in that order | search#a-word-that-was-cut-off-is-found |
+| BX-094 |  | Node 22 이하에서 반쪽 문자(잘린 이모지)가 든 턴은 벡터를 얻지 못했고, 색인할 때마다 추론만 되풀이했다. SQLite 드라이버가 다른 바이트를 적어, 읽은 글이 쓴 글과 달랐다 | 무작위 입력 | `exchange-store.test.ts` a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else | store#text-of-a-turn-compared-by-the-database<br>store#half-of-a-character-in-a-message |
+| BX-095 |  | Node 22 이하에서 모델이 답한 반쪽 문자가 든 사실은 벡터를 얻지 못했다. 1.10.0 도 그랬다 | 무작위 입력 | `exchange-store.test.ts` a run gives every turn and every active fact that needs one the vector of its text, and changes nothing else | store#text-of-a-fact-compared-by-the-database<br>extract#half-of-a-character-in-a-reply |
+| BX-096 |  | Node 22 이하에서 U+2028 이 든 메시지 뒤의 턴이 1.10.0 과 다른 줄 번호를 받았다. 1.10.0 이 색인한 대화가 자라면 같은 턴이 두 번 들어갔다 | 전수 | `archive.test.ts` a line ends at a line feed and has the number readline gives it: every text of six characters that end lines, cut in two anywhere | archive#separators-end-no-line-in-any-version |
 
 ## 이제 없는 코드의 버그 39건
 

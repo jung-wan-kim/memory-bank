@@ -7,7 +7,8 @@
  *
  * The NUMBER of a line still counts those characters (and a lone carriage return) as line ends. The index
  * identifies a turn by the numbers readline gave, so everything after such a message keeps its number. The
- * message itself takes up one number per piece and is known by the first.
+ * message itself takes up one number per piece and is known by the first. Before Node 24 readline ended no line at
+ * U+2028 and U+2029, and there they do not count.
  */
 /** Where a line begins. */
 export interface LinePosition {

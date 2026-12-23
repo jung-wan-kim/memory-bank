@@ -9,6 +9,12 @@ export function head(text: string, max: number): string {
   return cut.length < text.length && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+/**
+ * A text as the database keeps it: half of a character is U+FFFD. Its driver writes the same from Node 24 on. Before, it
+ * wrote bytes that are read as another text.
+ */
+export const asStored = (text: string): string => text.replace(/\p{Surrogate}/gu, '\uFFFD');
+
 /** At most `max` characters; the last one is "…" when something is left out. */
 export const clip = (text: string, max: number): string => (text.length <= max ? text : `${head(text, max - 1)}…`);
 

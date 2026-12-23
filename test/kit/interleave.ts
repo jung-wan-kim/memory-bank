@@ -111,7 +111,10 @@ function numberOf(file: string): number {
   if (!numbers.has(key)) numbers.set(key, ++inodes);
   return numbers.get(key)!;
 }
-const put = (file: string, text: string | null, ino = numberOf(file)): void => { state.files.set(file, { text, ino, mtimeMs: now }); };
+/** Write a file, whichever of its names it is opened by. */
+const put = (file: string, text: string | null, ino = numberOf(file)): void => {
+  for (const [name, { ino: its }] of [...state.files, [file, { ino }] as const]) if (its === ino) state.files.set(name, { text, ino, mtimeMs: now });
+};
 const under = (dir: string): string[] => [...state.files.keys()].filter((f) => f.startsWith(`${dir}/`));
 
 /** The process that listens on a socket, when it is alive; a socket file is one that says `socket <pid>`. */

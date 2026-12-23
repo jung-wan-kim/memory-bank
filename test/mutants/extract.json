@@ -1276,5 +1276,16 @@
     "from": "import { startDetached",
     "to": "import '../dist/llm.js';\nimport { startDetached",
     "built": true
+  },
+  {
+    "id": "half-of-a-character-in-a-reply",
+    "bugs": [
+      "BX-095"
+    ],
+    "test": "test/llm.test.ts",
+    "name": "is found between any words",
+    "source": "src/llm.ts",
+    "from": "(typeof part === 'string' ? asStored(part) : part)",
+    "to": "part"
   }
 ]

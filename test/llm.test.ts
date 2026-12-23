@@ -256,7 +256,7 @@ describe('an answer', () => {
 });
 
 describe('the JSON of a reply', () => {
-  const PIECES = ['[ ]', '[1]', '{x}', '```json', '```', '"', '\\', '\n', '}', ']', ' 가', 'a'];
+  const PIECES = ['[ ]', '[1]', '{x}', '```json', '```', '"', '\\', '\n', '}', ']', ' 가', 'a', '\uFFFD']; // the last one stands for half of a character
   const text = fc.array(fc.constantFrom(...PIECES), { maxLength: 6 }).map((parts) => parts.join(''));
   const facts = fc.array(fc.oneof(fc.record({ fact: text, confidence: fc.constantFrom(0.5, 1) }), text), { maxLength: 3 });
   const others = fc.dictionary(fc.constantFrom('note', 'count', 'done'), fc.oneof(text, fc.integer(), fc.constantFrom(null, true)), { maxKeys: 2 });
@@ -270,7 +270,7 @@ describe('the JSON of a reply', () => {
     facts, fc.constantFrom('bare', 'wrapped', 'two lists'), others, prose, fence, prose, fc.constantFrom(0, 2),
   ], (list, shape, more, before, [open, close], after, indent) => {
     const value = { bare: list, wrapped: { ...more, facts: list }, 'two lists': { ...more, facts: list, others: [1] } }[shape];
-    const reply = `${before}${open}${JSON.stringify(value, null, indent)}${close}\n${after}`;
+    const reply = `${before}${open}${JSON.stringify(value, null, indent).replaceAll('\uFFFD', '\\ud83d')}${close}\n${after}`;
     const isWrappedAnswer = shape === 'wrapped' && (list.length > 0 || Object.keys(more).length === 0);
     expect(parseJsonResponse(reply)).toEqual(value);
     expect(parseJsonResponse(reply, 'array')).toEqual(isWrappedAnswer ? list : value);

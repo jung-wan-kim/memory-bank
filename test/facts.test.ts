@@ -457,9 +457,9 @@ describe('the tags people give to facts', () => {
     db.close();
   }, { runs: 40 });
 
-  forAll('are labels: one written twice is one, and what cannot be one is refused', [fc.oneof(fc.string({ unit: 'grapheme', maxLength: 70 }), fc.constantFrom(...STORED, 'a"b', "a'b", 'a,b', '[a]'))], (typed) => {
-    const tag = normalizeTag(typed);
-    if (tag === null) expect(typed.normalize('NFC').trim().length > 64 || /[^\p{L}\p{N}\-_./:\s]/u.test(typed.normalize('NFC')) || typed.trim() === '').toBe(true);
+  forAll('are labels: one written twice is one, and what cannot be one is refused', [fc.oneof(fc.string({ unit: 'grapheme', maxLength: 70 }), fc.constantFrom(...STORED, 'a"b', "a'b", 'a,b', '[a]', 'İ'))], (typed) => {
+    const [tag, plain] = [normalizeTag(typed), typed.normalize('NFC').trim().toLowerCase()];
+    if (tag === null) expect(plain.length > 64 || /[^\p{L}\p{N}\-_./:\s]/u.test(plain) || plain === '').toBe(true);
     else expect([normalizeTag(tag), tag.length <= 64, /[\s"',[\]]/.test(tag)]).toEqual([tag, true, false]);
   }, { runs: 500 });
 });

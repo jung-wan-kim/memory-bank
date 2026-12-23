@@ -22,7 +22,7 @@ export function tagKey(tag: string): string {
 /** Tens of thousands of facts bear the same few hundred tags. */
 const keys = new Map<string, string>();
 
-/** What is stored for a tag that somebody typed, or null when it cannot be one: letters and digits of any script and - _ . / : */
+/** What is stored for a tag that somebody typed, or null when it cannot be one: letters, digits and - _ . / :, and no marks that some scripts put on letters. */
 export function normalizeTag(typed: string): string | null {
   const tag = typeof typed === 'string' ? tagKey(typed) : '';
   return tag.length <= MAX_TAG_LENGTH && /^[\p{L}\p{N}\-_./:]+$/u.test(tag) ? tag : null;

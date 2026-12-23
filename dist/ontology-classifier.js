@@ -160,7 +160,7 @@ async function ask(db, part) {
     }
 }
 /** Whether the sentence the model was asked about is still the one of the fact: a merge can have given it another. */
-const hasStill = (db, { id, fact }) => db.prepare('SELECT 1 FROM facts WHERE id = ? AND fact = ?').get(id, fact) !== undefined;
+const hasStill = (db, { id, fact }) => db.prepare('SELECT fact FROM facts WHERE id = ?').pluck().get(id) === fact;
 /** A name the model gave, as it may be stored and shown to it again; null when it cannot be one. */
 function usableName(said) {
     const name = typeof said === 'string' ? nameLine(said) : '';

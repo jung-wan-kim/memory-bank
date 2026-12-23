@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { factKrRejectReason } from './fact-validity.js';
+import { parseJsonResponse } from './llm.js';
 import { secretRejectReason } from './secret-scan.js';
 
 /** Facts with the Korean sentence that a model has made of their sentence. */
@@ -21,13 +22,13 @@ export const numbered = (facts: readonly Untranslated[]): string => JSON.stringi
 
 /** Store the translations of an answer; returns how many, or null when it holds no such object. A fact that has changed since it was asked about gets none. */
 export function saveTranslations(db: Database.Database, facts: readonly Untranslated[], answer: string): number | null {
-  const object = /\{[\s\S]*\}/.exec(answer)?.[0];
-  if (!object) return null;
-  const translations = JSON.parse(object) as Record<string, unknown>;
-  const save = db.prepare(`UPDATE facts SET fact_kr = ? WHERE id = ? AND fact = ? AND ${NO_KOREAN}`);
+  const translations = parseJsonResponse<Record<string, unknown>>(answer);
+  if (!translations || Array.isArray(translations)) return null;
+  const sentenceOf = db.prepare('SELECT fact FROM facts WHERE id = ?').pluck();
+  const save = db.prepare(`UPDATE facts SET fact_kr = ? WHERE id = ? AND ${NO_KOREAN}`);
   return db.transaction(() => facts.reduce((saved, { id, fact }, i) => {
     const korean = translations[i + 1];
-    const refused = typeof korean !== 'string' || factKrRejectReason(korean) || secretRejectReason(korean);
-    return refused ? saved : saved + save.run(korean, id, fact).changes;
+    const refused = typeof korean !== 'string' || factKrRejectReason(korean) || secretRejectReason(korean) || sentenceOf.get(id) !== fact;
+    return refused ? saved : saved + save.run(korean, id).changes;
   }, 0)).immediate();
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { hasTable } from './sql.js';
+import { asStored } from './text.js';
 /**
  * The passage index: every turn cut into short passages, each found by its words, so that a search can answer with the
  * passage and not with the beginning of the turn. No text is copied - a passage is a range of a message in `exchanges`.
@@ -70,8 +71,6 @@ export const passageTerms = (text) => passageWords(text).flatMap(termsOfWord);
 export const passageHash = (text, version = PASSAGE_VERSION) => createHash('sha256').update(`${version} ${text.replace(/\s+/g, ' ').trim()}`).digest().subarray(0, 16);
 /** An older database that is only read has none. */
 export const hasPassageTables = (db) => hasTable(db, 'passages_fts');
-/** A text as it comes back from the database: half of a character is stored as U+FFFD. */
-export const asStored = (text) => text.replace(/\p{Surrogate}/gu, '\uFFFD');
 /** Cut a turn: the question, then the answer. */
 export const passagesOfTurn = ({ userMessage, assistantMessage }) => ROLES.flatMap((role) => {
     const text = asStored(role === 'user' ? userMessage : assistantMessage);
