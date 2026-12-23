@@ -17,6 +17,10 @@ export const everyList = <T>(of: readonly T[], longest: number): T[][] =>
 export const everyOf = <T extends object>(values: { [K in keyof T]: ReadonlyArray<T[K]> }): T[] =>
   Object.entries<readonly unknown[]>(values).reduce((all, [name, ones]) => all.flatMap((one) => ones.map((value) => ({ ...one, [name]: value }))), [{}]) as T[];
 
+/** The databases of a run, closed when it ends: nothing tells the garbage collector how large they are, and there are hundreds. */
+export const databases: Array<{ close(): unknown }> = [];
+const closeThem = fc.afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
 /** A test: `holds` must neither throw nor return false for all the examples, nor for any input the arbitraries make. */
 export function forAll<T extends [unknown, ...unknown[]]>(
   name: string,
@@ -26,5 +30,8 @@ export function forAll<T extends [unknown, ...unknown[]]>(
 ): void {
   const property = fc.property(...arbitraries as Arbitraries<T>, ((...input: T) => holds(...input)) as never);
   // With a mistake put back (scripts/mutants.mjs) it is enough that it fails: no smaller input is looked for.
-  it(name, () => fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times + examples.length, examples, endOnFailure: Boolean(process.env.MUTANT) }), timeout * times);
+  it(name, () => {
+    databases.length = 0; // these are not of a run
+    return fc.assert(property as fc.Property<T>, { seed, numRuns: runs * times + examples.length, examples, endOnFailure: Boolean(process.env.MUTANT), plugins: [closeThem] });
+  }, timeout * times);
 }

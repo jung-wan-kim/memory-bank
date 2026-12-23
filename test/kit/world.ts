@@ -4,6 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { initDatabase } from '../../src/db.js';
+import { databases } from './property.js';
 
 export const REPO = path.resolve(__dirname, '..', '..');
 
@@ -66,6 +67,7 @@ export function emptyDb(): Database.Database {
     blank[18] = blank[19] = 1; // a database in memory has no write-ahead log
   }
   const db = new Database(blank);
+  databases.push(db);
   sqliteVec.load(db);
   return db;
 }
