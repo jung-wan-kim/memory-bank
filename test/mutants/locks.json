@@ -15,7 +15,7 @@
     ],
     "test": "test/pid-lock.test.ts",
     "source": "src/pid-lock.ts",
-    "from": "      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };",
+    "from": "      return takeOver(lock, holder.pid, options) ? { ...mine, wasLeft: true } : { acquired: false };",
     "to": "      remove(lock); continue;"
   },
   {

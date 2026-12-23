@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type StdioOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -71,16 +71,25 @@ export const DETACHED = [
 ] as const;
 
 /**
- * Start one of them, `by` node or another program. Nobody waits for it or sees what it prints; without `windowsHide` it
- * would open a window. False, and only a line about it, under MEMORY_BANK_SESSION_START_SPAWN=0 (tests).
+ * Start one of them, `by` node or another program. What it prints goes into the file `log`, or nowhere: a pipe would end
+ * with the one who starts it. Without `windowsHide` it would open a window. Nobody has to wait for it. Null, and only a
+ * line about it, under MEMORY_BANK_SESSION_START_SPAWN=0 (tests).
  */
-export function startDetached(program: typeof DETACHED[number], args: string[] = [], { by = process.execPath, env }: { by?: string; env?: NodeJS.ProcessEnv } = {}): boolean {
+export function startDetached(
+  program: typeof DETACHED[number], args: string[] = [], { by = process.execPath, env, log }: { by?: string; env?: NodeJS.ProcessEnv; log?: string } = {},
+): ChildProcess | null {
   if (process.env.MEMORY_BANK_SESSION_START_SPAWN === '0') {
     console.error(`would start ${program}`);
-    return false;
+    return null;
   }
-  const child = spawn(by, [path.join(INSTALL_DIR, program), ...args], { detached: true, stdio: 'ignore', windowsHide: true, env });
-  child.on('error', (error) => console.error(`[memory-bank] ${program} could not be started: ${error.message}`));
-  child.unref();
-  return true;
+  const file = log ? fs.openSync(log, 'a', 0o600) : null;
+  try {
+    const stdio: StdioOptions = file === null ? 'ignore' : ['ignore', file, file];
+    const child = spawn(by, [path.join(INSTALL_DIR, program), ...args], { detached: true, stdio, windowsHide: true, env });
+    child.on('error', (error) => console.error(`[memory-bank] ${program} could not be started: ${error.message}`));
+    child.unref();
+    return child;
+  } finally {
+    if (file !== null) fs.closeSync(file);
+  }
 }

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as fc from 'fast-check';
 import assert from 'node:assert';
-import { spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -405,7 +405,8 @@ describe('the wrapper as a process', () => {
     const put = `/bin/mkdir -p node_modules/dep
       echo 'export default 1' > node_modules/dep/index.js
       echo '{"name":"dep","type":"module","main":"index.js"}' > node_modules/dep/package.json`;
-    const program = `#!/bin/sh\n echo "npm $1" >> "${log}"\n /bin/sleep 0.5\n ${npm === 'works' ? put : 'exit 1'}\n`;
+    const wait = npm === 'takes long' ? `n=0\n until [ -e go ] || [ $((n += 1)) -gt 600 ]; do /bin/sleep 0.1; done` : '/bin/sleep 0.5';
+    const program = `#!/bin/sh\n echo "npm $1" >> "${log}"\n ${wait}\n ${npm === 'fails' ? 'echo "no network" >&2\n exit 1' : put}\n`;
     if (npm !== 'is missing') fs.writeFileSync(path.join(tools, 'npm'), program, { mode: 0o755 });
     if (modules !== 'absent') fs.mkdirSync(path.join(root, 'node_modules'));
     if (modules === 'complete') spawnSync('/bin/sh', ['-c', put], { cwd: root });
@@ -414,7 +415,8 @@ describe('the wrapper as a process', () => {
       await import('dep').catch(() => process.exit(70));${echo()}`;
     const env = { PATH: `${tools}:/bin:/usr/bin`, MEMORY_BANK_WRAPPER_NO_NPM: '0' };
     const ran = (): string[] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
-    return { root, ran, sessions: Array.from({ length: count }, () => session(root, server, env)) };
+    const open = (): Session => session(root, server, env);
+    return { root, ran, open, env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, ...env }, sessions: Array.from({ length: count }, open) };
   }
 
   it.each<[modules: string, npm: string, runs: string[], code: number | null]>([
@@ -426,7 +428,8 @@ describe('the wrapper as a process', () => {
     const asked = [one.ask('initialize'), one.ask('tools/call', { a: 1 }), one.ask('tools/call', { a: 2 })];
     if (code !== null) expect((await one.ended).code).toBe(code);
     if (code === 1) expect(one.err).toContain(`Please run manually: cd "${root}" && npm install`);
-    else expect((await Promise.all(asked))[0]).toMatchObject(code === null ? { result: { protocolVersion: '1' } } : { error: { code: -32003 } });
+    if (npm === 'fails') expect(fs.readFileSync(/log: (\S+npm\.log)/.exec(one.err)![1], 'utf8')).toContain('no network');
+    if (code !== 1) expect((await Promise.all(asked))[0]).toMatchObject(code === null ? { result: { protocolVersion: '1' } } : { error: { code: -32003 } });
     expect(new Set(one.messages.map((m) => m.id)).size).toBe(one.messages.length);
     expect(ran()).toEqual(runs);
   }, 600_000);
@@ -438,6 +441,25 @@ describe('the wrapper as a process', () => {
     one.child.kill('SIGTERM');
     two.child.kill('SIGINT');
     expect(await Promise.all([one.ended, two.ended])).toEqual([{ code: 143, signal: null }, { code: 130, signal: null }]);
+  }, 600_000);
+
+  // A host gives a server half a minute to answer and ends it then, and closing a terminal ends all that runs in it. An install takes longer than that.
+  it.each<[signal: NodeJS.Signals, whom: string]>([
+    ['SIGTERM', 'the session'], ['SIGKILL', 'the session'], ['SIGHUP', 'all in its terminal'], ['SIGKILL', 'all in its terminal'],
+  ])('an install goes on when %s ends %s that began it: the next one waits for it, begins no other, and serves', async (signal, whom) => {
+    const { root, ran, open, env } = install('absent', 'takes long', 0);
+    putFile(path.join(root, 'package.json'), '{}');
+    putFile(path.join(root, 'dist', 'mcp-server.js'), '');
+    const first = spawn(process.execPath, [PROGRAM], { env, detached: true, stdio: ['pipe', 'ignore', 'ignore'] }); // a group of its own, as in a terminal
+    const gone = new Promise((resolve) => { first.on('close', resolve); });
+    await vi.waitFor(() => expect(ran()).toEqual(['npm install']), { timeout: 60_000 });
+    process.kill(whom === 'the session' ? first.pid! : -first.pid!, signal);
+    await gone;
+    const next = open().begin();
+    await new Promise((resolve) => { setTimeout(resolve, 1_500); }); // for one that would begin another
+    fs.writeFileSync(path.join(root, 'go'), '');
+    await next;
+    expect(ran()).toEqual(['npm install', 'server']);
   }, 600_000);
 
   it('is what the plugin starts; what ships are programs for the node they are started with, and no lock file that says whose machine it was', () => {

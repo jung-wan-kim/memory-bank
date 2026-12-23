@@ -19,7 +19,8 @@ import { messageOf } from './text.js';
 
 export interface LockHolder { pid: number; text: string; ageMs: number }
 export type LockResult =
-  | { acquired: true; release: () => void }
+  /** `wasLeft`: its last owner is gone and has not given it back, so what it did may be half done. */
+  | { acquired: true; release: () => void; wasLeft?: true }
   /** `problem`: the lock could not be set up at all, so the caller must not run and must say why. */
   | { acquired: false; holder?: LockHolder; problem?: string };
 
@@ -43,6 +44,11 @@ function read(lock: string): LockHolder {
 
 const isOwned = ({ pid, ageMs }: LockHolder): boolean =>
   (pid === 0 ? Math.abs(ageMs) < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
+
+/** Whether somebody has the lock now. For who only looks: it can be taken or given back the next moment. */
+export function isHeld(lock: string): boolean {
+  try { return isOwned(read(lock)); } catch { return false; }
+}
 
 const ownName = (lock: string): string => `${lock}.${randomUUID()}.tmp`;
 
@@ -100,7 +106,7 @@ function takeOver(lock: string, dead: number, options: LockOptions = {}): boolea
 
 /** Take the lock; the folder it goes in is made when it is not there. */
 export function takeLock(lock: string, options: LockOptions = {}): LockResult {
-  const mine: LockResult = { acquired: true, release: () => release(lock) };
+  const mine = { acquired: true, release: () => release(lock) } as const;
   try {
     privateDir(path.dirname(lock));
     for (let look = 0; look < 2; look++) {
@@ -108,7 +114,7 @@ export function takeLock(lock: string, options: LockOptions = {}): LockResult {
       let holder: LockHolder;
       try { holder = read(lock); } catch { continue; } // given back between the two looks
       if (isOwned(holder)) return { acquired: false, holder };
-      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };
+      return takeOver(lock, holder.pid, options) ? { ...mine, wasLeft: true } : { acquired: false };
     }
     return { acquired: false };
   } catch (error) {

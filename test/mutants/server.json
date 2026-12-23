@@ -602,6 +602,64 @@
     "to": "  let lock: ReturnType<typeof takeLock> = { acquired: true, release() {} };\n"
   },
   {
+    "id": "an-install-ends-with-the-session-that-began-it",
+    "bugs": [
+      "BX-001"
+    ],
+    "test": "test/wrapper.test.ts",
+    "name": "an install goes on when",
+    "source": "src/npm.ts",
+    "built": true,
+    "from": "    const child = startDetached('scripts/deps-heal.js', [folder, what, why], { log });\n",
+    "to": "    if (folder) return (await npm(folder, what, why, say)) !== false;\n    const child = startDetached('scripts/deps-heal.js', [folder, what, why], { log });\n"
+  },
+  {
+    "id": "an-install-ends-with-the-terminal-it-was-begun-in",
+    "bugs": [
+      "BX-001"
+    ],
+    "test": "test/wrapper.test.ts",
+    "name": "an install goes on when",
+    "source": "src/proc.ts",
+    "built": true,
+    "from": "...args], { detached: true, stdio, windowsHide: true, env }",
+    "to": "...args], { stdio, windowsHide: true, env }"
+  },
+  {
+    "id": "nothing-is-indexed-after-an-install",
+    "bugs": [
+      "BX-001"
+    ],
+    "test": "test/node-abi.test.ts",
+    "name": "takes over what was said before",
+    "source": "scripts/deps-heal.js",
+    "built": true,
+    "from": "if (worked && fs.realpathSync(folder)",
+    "to": "if (!worked && fs.realpathSync(folder)"
+  },
+  {
+    "id": "an-install-that-was-ended-counts-as-done",
+    "bugs": [
+      "I-process-37"
+    ],
+    "test": "test/node-abi.test.ts",
+    "name": "is not taken for done",
+    "source": "src/npm.ts",
+    "from": "  if (isSecond && !lock.wasLeft) {",
+    "to": "  if (isSecond) {"
+  },
+  {
+    "id": "what-the-ended-install-had-unpacked-stays-half-made",
+    "bugs": [
+      "I-process-37"
+    ],
+    "test": "test/node-abi.test.ts",
+    "name": "is not taken for done",
+    "source": "src/npm.ts",
+    "from": "  if (worked && what === 'install' && lock.wasLeft)",
+    "to": "  if (worked && what !== 'install' && lock.wasLeft)"
+  },
+  {
     "id": "the-end-of-a-server-takes-the-socket-of-the-next",
     "bugs": [
       "I-process-57",

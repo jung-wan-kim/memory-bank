@@ -14,9 +14,12 @@ export interface LockHolder {
     text: string;
     ageMs: number;
 }
-export type LockResult = {
+export type LockResult = 
+/** `wasLeft`: its last owner is gone and has not given it back, so what it did may be half done. */
+{
     acquired: true;
     release: () => void;
+    wasLeft?: true;
 }
 /** `problem`: the lock could not be set up at all, so the caller must not run and must say why. */
  | {
@@ -30,6 +33,8 @@ interface LockOptions {
     /** The form builds up to 1.10.0 use for a sync and a live-apply: they and this one keep each other out. */
     directory?: boolean;
 }
+/** Whether somebody has the lock now. For who only looks: it can be taken or given back the next moment. */
+export declare function isHeld(lock: string): boolean;
 /** Take the lock; the folder it goes in is made when it is not there. */
 export declare function takeLock(lock: string, options?: LockOptions): LockResult;
 export {};

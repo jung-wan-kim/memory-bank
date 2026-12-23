@@ -112,6 +112,7 @@ function privateDir(dir) {
   fs2.mkdirSync(dir, { recursive: true, mode: 448 });
   return dir;
 }
+var getIndexDir = () => privateDir(indexDirOf(process.env));
 
 // src/proc.ts
 import { spawn, spawnSync as spawnSync2 } from "node:child_process";
@@ -152,6 +153,22 @@ function isProgram(url) {
   }
 }
 var INSTALL_DIR = path4.join(path4.dirname(fileURLToPath(import.meta.url)), "..");
+function startDetached(program, args = [], { by = process.execPath, env, log } = {}) {
+  if (process.env.MEMORY_BANK_SESSION_START_SPAWN === "0") {
+    console.error(`would start ${program}`);
+    return null;
+  }
+  const file = log ? fs3.openSync(log, "a", 384) : null;
+  try {
+    const stdio = file === null ? "ignore" : ["ignore", file, file];
+    const child = spawn(by, [path4.join(INSTALL_DIR, program), ...args], { detached: true, stdio, windowsHide: true, env });
+    child.on("error", (error) => console.error(`[memory-bank] ${program} could not be started: ${error.message}`));
+    child.unref();
+    return child;
+  } finally {
+    if (file !== null) fs3.closeSync(file);
+  }
+}
 
 // src/pid-lock.ts
 var UNNAMED_GRACE_MS = 6e4;
@@ -165,6 +182,13 @@ function read(lock) {
   return { pid: Number(/\d+/.exec(text)?.[0] ?? 0), text, ageMs: Date.now() - stat.mtimeMs };
 }
 var isOwned = ({ pid, ageMs }) => pid === 0 ? Math.abs(ageMs) < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs);
+function isHeld(lock) {
+  try {
+    return isOwned(read(lock));
+  } catch {
+    return false;
+  }
+}
 var ownName = (lock) => `${lock}.${randomUUID()}.tmp`;
 var TAKEN = ["EEXIST", "ENOTEMPTY", "ENOTDIR"];
 function create(lock, { text = String(process.pid), directory }) {
@@ -232,7 +256,7 @@ function takeLock(lock, options = {}) {
         continue;
       }
       if (isOwned(holder)) return { acquired: false, holder };
-      return takeOver(lock, holder.pid, options) ? mine : { acquired: false };
+      return takeOver(lock, holder.pid, options) ? { ...mine, wasLeft: true } : { acquired: false };
     }
     return { acquired: false };
   } catch (error) {
@@ -924,49 +948,33 @@ var Relay = class {
 };
 
 // src/npm.ts
-import { spawn as spawn3 } from "node:child_process";
+import fs8 from "node:fs";
 import path9 from "node:path";
 import { setTimeout as sleep2 } from "node:timers/promises";
-var ARGS = {
-  install: ["install", "--prefer-offline", "--no-audit", "--no-fund"],
-  rebuild: ["rebuild"]
-  // compiles anew the native modules an install left broken
-};
 var npmLock = (folder) => path9.join(folder, ".npm.lock");
-async function npm(folder, what, why, say2) {
-  let lock = takeLock(npmLock(folder));
-  const isSecond = !lock.acquired && !lock.problem;
-  while (!lock.acquired && !lock.problem) {
-    await sleep2(250);
-    lock = takeLock(npmLock(folder));
+async function npmThatGoesOn(folder, what, why, say2) {
+  try {
+    const lock = npmLock(folder);
+    if (isHeld(lock)) {
+      say2("npm is at work here already: waiting for it");
+      do
+        await sleep2(250);
+      while (isHeld(lock));
+      if (!fs8.existsSync(lock)) return true;
+    }
+    const log = path9.join(privateDir(path9.join(getIndexDir(), "logs")), "npm.log");
+    say2(`npm ${what} (${why}) runs in the background and goes on when this session ends, log: ${log}`);
+    const child = startDetached("scripts/deps-heal.js", [folder, what, why], { log });
+    child?.ref();
+    const code = child && await new Promise((resolve) => {
+      child.on("close", resolve);
+    });
+    say2(code === 0 ? `npm ${what} done.` : `npm ${what} FAILED.`);
+    return code === 0;
+  } catch (error) {
+    say2(`npm ${what} cannot be started: ${messageOf(error)}`);
+    return false;
   }
-  if (!lock.acquired) return false;
-  if (isSecond) {
-    lock.release();
-    return true;
-  }
-  say2(`running npm ${what} (${why})...`);
-  const shell = process.platform === "win32";
-  const child = spawn3(shell ? `npm ${ARGS[what].join(" ")}` : "npm", shell ? [] : ARGS[what], {
-    cwd: folder,
-    stdio: ["ignore", "ignore", "inherit"],
-    shell,
-    windowsHide: true,
-    timeout: 3e5
-  });
-  const stop = () => {
-    child.kill();
-  };
-  process.on("exit", stop);
-  child.on("error", () => {
-  });
-  const code = await new Promise((resolve) => {
-    child.on("close", resolve);
-  });
-  process.off("exit", stop);
-  lock.release();
-  say2(code === 0 ? `npm ${what} done.` : `npm ${what} FAILED.`);
-  return code === 0;
 }
 
 // src/mcp-server.ts
@@ -1029,8 +1037,8 @@ export {
   compatibleNodeFor,
   joinSharedServer,
   modeOfThisSession,
-  npm,
   npmLock,
+  npmThatGoesOn,
   onLines,
   packageAt,
   positiveMs,
