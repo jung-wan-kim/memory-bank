@@ -1,11 +1,12 @@
 import { Marked } from 'marked';
 import { readArchiveLineRange } from './archive-io.js';
+import { asMessage } from './parser.js';
 import { head } from './text.js';
 function messagesOf(lines) {
     return lines.flatMap(({ line, text }) => {
         let entry;
         try {
-            entry = JSON.parse(text);
+            entry = asMessage(JSON.parse(text));
         }
         catch {
             return [];

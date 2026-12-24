@@ -1,5 +1,6 @@
 import { Marked } from 'marked';
 import { readArchiveLineRange } from './archive-io.js';
+import { asMessage } from './parser.js';
 import { head } from './text.js';
 
 /** Conversations as Markdown (the `read` tool, `memory-bank show`) and as an HTML page. */
@@ -23,7 +24,7 @@ type Lines = ReadonlyArray<{ line: number; text: string }>;
 function messagesOf(lines: Lines): Message[] {
   return lines.flatMap(({ line, text }): Message[] => {
     let entry;
-    try { entry = JSON.parse(text); } catch { return []; }
+    try { entry = asMessage(JSON.parse(text)); } catch { return []; }
     if (entry?.type !== 'user' && entry?.type !== 'assistant') return [];
     const content = entry.message?.content || [];
     const blocks: Block[] = typeof content === 'string' ? [{ type: 'text', text: content }] : [...content].filter(Boolean);

@@ -18,7 +18,7 @@ import { buildPollutionWhere } from '../src/pollution-predicate.js';
 import { exchangeProjectKeys } from '../src/project-canon.js';
 import { NOISE_EXCHANGE_SQL } from '../src/search.js';
 import { forAll } from './kit/property.js';
-import { anyText, line } from './kit/transcript.js';
+import { anyText, line, queued } from './kit/transcript.js';
 import { emptyDb, REPO, tempDir } from './kit/world.js';
 
 /** A text that marks such a turn, and texts that only look like it. */
@@ -64,7 +64,7 @@ describe('what no person wrote', () => {
 });
 
 /** By the version of the records in the index: what is made of the transcripts below. Records of another version do not count. */
-const TAKEN: Record<number, string> = { 2: '4cff21e92bae8ed4' };
+const TAKEN: Record<number, string> = { 3: 'dc7b638615be5f5a' };
 it('of the same transcripts the same turns are taken as long as the records have the same version', async () => {
   const file = path.join(tempDir(), 'x.jsonl');
   const taken = async (content: string): Promise<unknown> => {
@@ -77,6 +77,7 @@ it('of the same transcripts the same turns are taken as long as the records have
   const rules = textOf(['src/noise.ts', 'src/conversation-guard.ts']);
   const marks = [...WORKER_PROMPT_PREFIXES, ...[...rules.matchAll(/'([^'.\n][^'\n]{4,})'/g)].map(([, text]) => text)];
   const found = [await taken(textOf(['tiny', 'short', 'medium'].map((name) => `test/fixtures/${name}-conversation.jsonl`)))];
+  found.push(await taken(line('user', 'a') + queued('b') + line('assistant', 'c') + queued('d', 'task-notification') + queued('e')));
   for (const text of marks.flatMap((mark) => changes.map((change) => change(mark)))) for (const isSidechain of [true, false]) {
     const answer = line('assistant', [{ type: 'text', text }, { type: 'tool_use', name: 'Read', input: { text } }]);
     found.push(await taken(line('user', text, { isSidechain }) + answer));

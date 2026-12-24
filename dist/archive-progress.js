@@ -14,7 +14,7 @@ import { columnsOf } from './sql.js';
  * Raise it when other turns are taken from the same bytes, be it by the parser or by the rules for what is left out
  * (test/noise.test.ts knows when). Then no record counts, and every conversation is read again.
  */
-export const RECORD_VERSION = 2;
+export const RECORD_VERSION = 3;
 const TABLE = `
   CREATE TABLE archive_progress (
     archive_path TEXT PRIMARY KEY,

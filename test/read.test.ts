@@ -14,7 +14,7 @@ import { ACCESS_DENIED_MESSAGE, resolveReadableConversation } from '../src/read-
 import { closestToConcepts, formatMultiConceptResults, formatResults, searchConversationsDetailed, searchMultipleConcepts, searchResultsToJson } from '../src/search.js';
 import { formatConversationAsHTML, formatConversationAsMarkdown, readConversationRange, type ConversationRangeOptions } from '../src/show.js';
 import { forAll } from './kit/property.js';
-import { anyText, anyTranscript, endsIn, line, type Role } from './kit/transcript.js';
+import { anyText, anyTranscript, endsIn, line, queued, type Role } from './kit/transcript.js';
 import { machine, REPO, tempDir } from './kit/world.js';
 
 vi.mock('../src/embeddings.js', () => import('./kit/embeddings.js'));
@@ -29,9 +29,9 @@ const said = fc.oneof(
 );
 const blockText = fc.tuple(fc.constantFrom('z', '가 ', '😀'), fc.oneof(fc.nat(30), fc.integer({ min: 900, max: 2600 }))).map(([word, n]) => word.repeat(n + 1));
 const act = fc.record({
-  kind: fc.constantFrom('ask', 'answer', 'answer', 'call', 'call', 'result', 'result', 'note', 'other'),
+  kind: fc.constantFrom('ask', 'queued', 'answer', 'answer', 'call', 'call', 'result', 'result', 'note', 'other'),
   text: said, more: said, block: blockText, side: fc.boolean(), isObject: fc.boolean(),
-  other: fc.constantFrom('', 'null', '[]', '7', '{broken', '{"type":"summary","summary":"s"}', '{"type":"user"}', '{"type":"assistant","message":null}'),
+  other: fc.constantFrom('', 'null', '[]', '7', '{broken', '{"type":"summary","summary":"s"}', '{"type":"user"}', '{"type":"assistant","message":null}', '{"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"hidden"}}'),
 });
 /** A conversation whose calls get their results, some of them late or never. */
 const conversation = fc.array(act, { minLength: 1, maxLength: 14 }).map((acts) => {
@@ -45,6 +45,9 @@ const conversation = fc.array(act, { minLength: 1, maxLength: 14 }).map((acts) =
     };
     if (kind === 'other') lines.push({ text: other, shows: [], isMessage: false, blocks: [] });
     if (kind === 'ask') add('user', [{ type: 'text', text }, { type: 'text', text: more }], [text, more]);
+    if (kind === 'queued') {
+      lines.push({ text: queued([{ type: 'text', text }, { type: 'text', text: more }], 'prompt', { timestamp: TIME, isSidechain: side, uuid: `u${n}` }).trimEnd(), shows: [text, more], isMessage: true, blocks: [] });
+    }
     if (kind === 'answer') add('assistant', [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text }], [text]);
     if (kind === 'call') {
       const input = isObject ? { given: block } : block;
@@ -91,6 +94,12 @@ async function follow(file: string, options: ConversationRangeOptions): Promise<
 
 /** Read with every other limit there is for so short a conversation. */
 const TALK = (['user', 'assistant'] as const).map((role): Line => ({ text: line(role, `배포 😀 ${role} one`, { timestamp: TIME }).trimEnd(), shows: [`배포 😀 ${role} one`], isMessage: true, blocks: [] }));
+/** The same after a result whose call is not read. */
+const LOOSE: Line[] = [
+  { text: line('assistant', [{ type: 'tool_use', id: 't0', name: 'Tool0', input: {} }], { timestamp: TIME }).trimEnd(), shows: ['Tool0'], isMessage: true, blocks: [] },
+  { text: line('user', [{ type: 'tool_result', tool_use_id: 't0', content: 'z' }]).trimEnd(), shows: [], isMessage: false, blocks: [] },
+  ...TALK,
+];
 forAll('any range is read to its end by following what each answer says, and shows all that is in it', [
   conversation, fc.nat(16), fc.option(fc.nat(16)), fc.integer({ min: 1, max: 1500 }), fc.boolean(), fc.boolean(), fc.constantFrom('ko-KR', 'en-US', 'de-DE'),
 ], async (lines, from, to, least, full, isCompressed, locale) => {
@@ -144,7 +153,7 @@ forAll('any range is read to its end by following what each answer says, and sho
     if (skipTo) await read({ startLine: Number(skipTo), maxChars });
     else if (/up to character/.test(answer)) expect(answer).toMatch(/nothing follows it in the requested range/);
   }
-}, { runs: 250, timeout: 120_000, examples: Array.from({ length: 250 }, (_, n) => [TALK, 0, null, 2 * n + 1, false, false, 'ko-KR']) });
+}, { runs: 250, timeout: 120_000, examples: [TALK, LOOSE].flatMap((lines, from) => Array.from({ length: 250 }, (_, n) => [lines, from, null, 2 * n + 1, false, false, 'ko-KR'])) });
 
 it('what one call reads of a file is bounded, says so, and names a line that is there', async () => {
   const big = 'y'.repeat(2_700_000);
