@@ -11,8 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  INSTALL_DIR, LastingSession, Supervisor, answersWithinMs, compatibleNodeFor, joinSharedServer, modeOfThisSession, npm, npmLock, onLines, packageAt,
-  positiveMs, relayTimes,
+  INSTALL_DIR, LastingSession, Supervisor, answersWithinMs, compatibleNodeFor, joinSharedServer, modeOfThisSession, npmLock, npmThatGoesOn, onLines,
+  packageAt, positiveMs, relayTimes,
 } from '../dist/mcp-server.js';
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || INSTALL_DIR;
@@ -24,7 +24,7 @@ if (!fs.existsSync(SERVER_PATH)) {
 const isOwnInstall = fs.realpathSync(PLUGIN_ROOT) === fs.realpathSync(INSTALL_DIR);
 const say = (text) => console.error(`memory-bank wrapper: ${text}`);
 const mayInstall = process.env.MEMORY_BANK_WRAPPER_NO_NPM !== '1';
-const repair = async (what, why) => mayInstall && npm(PLUGIN_ROOT, what, why, say);
+const repair = async (what, why) => mayInstall && npmThatGoesOn(PLUGIN_ROOT, what, why, say);
 
 const session = new LastingSession((line) => { process.stdout.write(`${line}\n`); });
 let ownIdentity;

@@ -1,3 +1,4 @@
+import { type ChildProcess } from 'node:child_process';
 /** Whether there is a process with that pid. One of another user (started with sudo) must not be signalled, but it is there. */
 export declare function isRunning(pid: number): boolean;
 /** The command line of a process, whole. */
@@ -23,10 +24,12 @@ export declare function ownVersion(): string | null;
 /** What goes on after the program that started it. Those of an older version are ended after an update (scripts/version-drift-check.js). */
 export declare const DETACHED: readonly ["dist/sync-cli.js", "scripts/backfill-extract-worker.js", "scripts/backfill-ontology-worker.js", "scripts/build-native-client.sh", "scripts/deps-heal.js", "scripts/fact-consolidate-worker.js", "scripts/fact-extract-worker.js", "scripts/passage-backfill-worker.js", "scripts/reembed-worker.js", "scripts/session-start-maintenance.js", "scripts/sync-import-hook.js"];
 /**
- * Start one of them, `by` node or another program. Nobody waits for it or sees what it prints; without `windowsHide` it
- * would open a window. False, and only a line about it, under MEMORY_BANK_SESSION_START_SPAWN=0 (tests).
+ * Start one of them, `by` node or another program. What it prints goes into the file `log`, or nowhere: a pipe would end
+ * with the one who starts it. Without `windowsHide` it would open a window. Nobody has to wait for it. Null, and only a
+ * line about it, under MEMORY_BANK_SESSION_START_SPAWN=0 (tests).
  */
-export declare function startDetached(program: typeof DETACHED[number], args?: string[], { by, env }?: {
+export declare function startDetached(program: typeof DETACHED[number], args?: string[], { by, env, log }?: {
     by?: string;
     env?: NodeJS.ProcessEnv;
-}): boolean;
+    log?: string;
+}): ChildProcess | null;

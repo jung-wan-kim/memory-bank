@@ -17,6 +17,15 @@ function read(lock) {
     return { pid: Number(/\d+/.exec(text)?.[0] ?? 0), text, ageMs: Date.now() - stat.mtimeMs };
 }
 const isOwned = ({ pid, ageMs }) => (pid === 0 ? Math.abs(ageMs) < UNNAMED_GRACE_MS : isRunning(pid) && !startedAfter(pid, Date.now() - ageMs));
+/** Whether somebody has the lock now. For who only looks: it can be taken or given back the next moment. */
+export function isHeld(lock) {
+    try {
+        return isOwned(read(lock));
+    }
+    catch {
+        return false;
+    }
+}
 const ownName = (lock) => `${lock}.${randomUUID()}.tmp`;
 /** What linking or renaming onto an existing lock fails with. Windows has its own codes, so there the lock is looked for. */
 const TAKEN = ['EEXIST', 'ENOTEMPTY', 'ENOTDIR'];
@@ -104,7 +113,7 @@ export function takeLock(lock, options = {}) {
             } // given back between the two looks
             if (isOwned(holder))
                 return { acquired: false, holder };
-            return takeOver(lock, holder.pid, options) ? mine : { acquired: false };
+            return takeOver(lock, holder.pid, options) ? { ...mine, wasLeft: true } : { acquired: false };
         }
         return { acquired: false };
     }

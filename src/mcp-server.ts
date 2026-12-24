@@ -16,7 +16,7 @@ import { LastingSession, onLines } from './wrapper-core.js';
 
 // All the wrapper needs besides, in this one file.
 export { compatibleNodeFor } from './node-abi.js';
-export { npm, npmLock } from './npm.js';
+export { npmLock, npmThatGoesOn } from './npm.js';
 export { INSTALL_DIR, packageAt } from './proc.js';
 export { answersWithinMs, relayTimes } from './relay.js';
 export { positiveMs } from './shared-protocol.js';

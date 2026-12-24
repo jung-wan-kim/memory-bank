@@ -3,7 +3,7 @@ import { Relay, type Shared } from './relay.js';
 import { type SharedMode } from './shared-mode.js';
 import { LastingSession, onLines } from './wrapper-core.js';
 export { compatibleNodeFor } from './node-abi.js';
-export { npm, npmLock } from './npm.js';
+export { npmLock, npmThatGoesOn } from './npm.js';
 export { INSTALL_DIR, packageAt } from './proc.js';
 export { answersWithinMs, relayTimes } from './relay.js';
 export { positiveMs } from './shared-protocol.js';
