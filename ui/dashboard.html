@@ -168,7 +168,7 @@ async function loadProjects() {
 }
 const folderOf = (project) => folders.get(project) ?? project;
 const shortPath = (project) => folderOf(project).replace(/^\/(?:Users|home)\/[^/]+\//, '~/');
-const GROUPS = { 'bs-hanyang': 'BS Hanyang', bs: 'BS Hanyang', 'hugh-soft': 'Hugh Soft', hugh: 'Hugh Soft' };
+const GROUPS = { 'hugh-soft': 'Hugh Soft', hugh: 'Hugh Soft' };
 function groupOf(project) {
   const name = /\/Project\/([^/]+)/.exec(folderOf(project))?.[1];
   return name ? GROUPS[name] ?? name : /plugins|\.claude/.test(folderOf(project)) ? 'Plugins' : 'Other';
